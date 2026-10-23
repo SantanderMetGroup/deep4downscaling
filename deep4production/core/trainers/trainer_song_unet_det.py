@@ -171,33 +171,8 @@ class trainer_custom(trainer):
             )
         else:
             # ── Whole-domain branch ──────────────────────────────────────────
-            if self.pad_multiple and self.padder is None:
-                self.padder = build_padder(self.pad_multiple, y.shape[-2:])
-                if self.padder is not None:
-                    self.metadata_dict["padding"] = self.padder.as_config()
-                    log.info("Reflection padding: %dx%d -> %dx%d (pad %s)",
-                             self.padder.H, self.padder.W, self.padder.padded_H,
-                             self.padder.padded_W, self.padder.amounts)
-            t = torch.zeros(B, device=device)
-            # When padding, the model runs on the padded grid and the prediction is
-            # cropped back before the loss, so the rim contributes no gradient.
-            if self.padder is not None:
-                x_in = torch.zeros(
-                    self.padder.padded_shape(B, y.shape[1]),
-                    device=device, dtype=y.dtype,
-                )
-                cond_low = self.padder.apply_cond_low(x)
-                cond_high = self.padder.apply(f) if use_cond_high else None
-            else:
-                x_in = torch.zeros_like(y)  # model conditions via cond_low/high
-                cond_low, cond_high = x, (f if use_cond_high else None)
-            # Forward + loss under AMP autocast when enabled (bf16/fp16). cond_high
-            # carries any high-res forcing already at predictand resolution (None
-            # when no forcings are configured); cond_low is the low-res stream.
             with self._amp_ctx():
-                prediction = model(x=x_in, t=t, cond_low=cond_low, cond_high=cond_high)
-                if self.padder is not None:
-                    prediction = self.padder.crop(prediction)
+                prediction = self._forward_whole(model, x, y, f if use_cond_high else None)
                 loss = loss_function(target=y, output=prediction)
 
         if is_this_training:
@@ -207,6 +182,60 @@ class trainer_custom(trainer):
                 loss.backward()
 
         return loss.detach()
+
+    # ─────────────────────────────────────────────────────────────────────────
+    def _forward_whole(self, model, x, y, f):
+        """Whole-domain deterministic forward; ``f`` is the normalized forcing or None. Call under autocast."""
+        B = y.shape[0]
+        if self.pad_multiple and self.padder is None:
+            self.padder = build_padder(self.pad_multiple, y.shape[-2:])
+            if self.padder is not None:
+                self.metadata_dict["padding"] = self.padder.as_config()
+                log.info("Reflection padding: %dx%d -> %dx%d (pad %s)",
+                         self.padder.H, self.padder.W, self.padder.padded_H,
+                         self.padder.padded_W, self.padder.amounts)
+        t = torch.zeros(B, device=y.device)
+        # When padding, the model runs on the padded grid and the prediction is
+        # cropped back before the loss, so the rim contributes no gradient.
+        if self.padder is not None:
+            x_in = torch.zeros(
+                self.padder.padded_shape(B, y.shape[1]),
+                device=y.device, dtype=y.dtype,
+            )
+            cond_low = self.padder.apply_cond_low(x)
+            cond_high = self.padder.apply(f) if f is not None else None
+        else:
+            x_in = torch.zeros_like(y)  # model conditions via cond_low/high
+            cond_low, cond_high = x, f
+        # cond_high carries any high-res forcing already at predictand resolution
+        # (None when no forcings are configured); cond_low is the low-res stream.
+        prediction = model(x=x_in, t=t, cond_low=cond_low, cond_high=cond_high)
+        if self.padder is not None:
+            prediction = self.padder.crop(prediction)
+        return prediction
+
+    # ─────────────────────────────────────────────────────────────────────────
+    def _check_metrics_support(self):
+        super()._check_metrics_support()
+        if self.patcher is not None:
+            raise ValueError("training_params.metrics is not supported with patched regressor training.")
+
+    # ─────────────────────────────────────────────────────────────────────────
+    def predict_batch(self, model, data, device):
+        """(prediction, target) in normalized space for the training-time metrics (whole domain only)."""
+        x, y, f = data
+        non_blocking = self.device_type == "cuda"
+        x = x.to(device, non_blocking=non_blocking)
+        y = y.to(device, non_blocking=non_blocking)
+        use_cond_high = torch.is_tensor(f)
+        if use_cond_high:
+            f = f.to(device, non_blocking=non_blocking)
+            x, y, f = self._normalize_inputs(x=x, y=y, f=f)
+        else:
+            x, y, _ = self._normalize_inputs(x=x, y=y)
+        with self._amp_ctx():
+            prediction = self._forward_whole(model, x, y, f if use_cond_high else None)
+        return prediction, y
 
     # ─────────────────────────────────────────────────────────────────────────
     def _patched_forward_loss(self, model, x, y, f, loss_function):

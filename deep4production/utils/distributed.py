@@ -192,6 +192,18 @@ def all_reduce_mean(tensor: torch.Tensor) -> torch.Tensor:
 
 
 # ----------------------------------------------------------------------------
+def all_reduce_sum(tensor: torch.Tensor) -> torch.Tensor:
+    """All-reduce a tensor across ranks by summation (e.g. metric accumulators).
+
+    Operates in place; also returns the tensor. No-op outside DDP.
+    """
+    if not is_distributed():
+        return tensor
+    dist.all_reduce(tensor, op=dist.ReduceOp.SUM)
+    return tensor
+
+
+# ----------------------------------------------------------------------------
 def unwrap_model(model: torch.nn.Module) -> torch.nn.Module:
     """Return the underlying module from torch.compile and/or DDP wrappers (or the model itself)."""
     while True:

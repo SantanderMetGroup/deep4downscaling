@@ -143,6 +143,7 @@ def save_model(
     valid_losses,
     metadata=None,
     scheduler=None,
+    extra=None,
 ):
     """
     Saves model checkpoint to disk, including optimizer, scheduler, losses, and metadata.
@@ -156,6 +157,7 @@ def save_model(
         valid_losses (list): Validation losses.
         metadata (dict, optional): Metadata dictionary.
         scheduler (optional): Learning rate scheduler.
+        extra (dict, optional): Additional top-level entries (e.g. metrics_history).
     Returns:
         None
     """
@@ -169,6 +171,8 @@ def save_model(
         "scheduler_state_dict": scheduler.state_dict() if scheduler else None,
         "metadata": metadata,
     }
+    if extra:
+        checkpoint.update(extra)
     torch.save(checkpoint, path)
 
 

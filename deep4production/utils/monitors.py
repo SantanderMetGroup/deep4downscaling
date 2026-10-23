@@ -52,6 +52,9 @@ class Monitor:
     def log_losses(self, epoch, train_losses, valid_losses):
         """Record the epoch's train/val losses."""
 
+    def log_metrics(self, epoch, values):
+        """Record the epoch's training-time metrics (``training_params.metrics``)."""
+
     def should_save_checkpoint(self, epoch):
         """Return True on epochs where a backend wants a checkpoint logged."""
         return False
@@ -115,6 +118,11 @@ class MLflowMonitor(Monitor, _CadenceMixin):
         mlflow.log_metric("train_loss_epoch", float(train_losses[-1]), step=int(epoch))
         if valid_losses:
             mlflow.log_metric("val_loss_epoch", float(valid_losses[-1]), step=int(epoch))
+
+    def log_metrics(self, epoch, values):
+        import mlflow
+
+        mlflow.log_metrics({k: float(v) for k, v in values.items()}, step=int(epoch))
 
     def should_save_checkpoint(self, epoch):
         if self._due(epoch, self._ckpt_ref, self.save_ckpt_every):

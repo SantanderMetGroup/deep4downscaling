@@ -148,7 +148,7 @@ model_info:
       skip_rescale: true
       progressive_input: true
       cond_upsample: nearest
-      spatial_pe_freqs: 1        # NeRF-style 4-channel spatial PE
+      spatial_pe_freqs: 0        # no spatial PE in the regressor (only the diffusion stage uses it)
 
   training_params:
     amp: false

@@ -1,5 +1,6 @@
 ## Load libraries
 import os
+import csv
 import math
 import time
 import inspect
@@ -8,7 +9,7 @@ import contextlib
 import numpy as np
 from functools import partial
 from torch_geometric.loader import DataLoader as PyGDataLoader
-from torch.utils.data import DataLoader as TorchDataLoader
+from torch.utils.data import DataLoader as TorchDataLoader, Subset
 from torch.utils.data.distributed import DistributedSampler
 from torch.nn.parallel import DistributedDataParallel as DDP
 
@@ -22,6 +23,7 @@ from deep4production.core.pydatasets.pydataset_multi import (
 )
 from deep4production.utils.general import get_func_from_string
 from deep4production.utils.monitors import build_monitor
+from deep4production.utils.metrics import build_metrics, check_constraints, summarize
 from deep4production.utils.log import get_logger
 from deep4production.utils.paths import models_dir, aux_dir as aux_dir_for
 from deep4production.utils.distributed import (
@@ -775,26 +777,7 @@ class trainer:
         Returns:
             float: Loss value for the batch.
         """
-        # --- Get arrays as defined in the pydataset class. ---
-        x, y, f = data
-        non_blocking = self.device_type == "cuda"
-        x = x.to(device, non_blocking=non_blocking)
-        y = y.to(device, non_blocking=non_blocking)
-
-        if f[0] != "N/A":
-            f = f.to(device, non_blocking=non_blocking)
-            f_is_real = True
-        else:
-            B, Cy, *spatial = y.shape
-            f = torch.zeros(B, Cy, *spatial, device=device)
-            f_is_real = False
-
-        # --- GPU-side normalization (replaces per-sample CPU loop in pydataset) ---
-        # Only normalize the forcing tensor when it carries real data; the
-        # zeros sentinel for "no forcing" stays as zeros.
-        x, y, _ = self._normalize_inputs(x=x, y=y)
-        if f_is_real:
-            _, _, f = self._normalize_inputs(f=f)
+        x, y, f = self._prepare_batch(data, device)
 
         # --- Zero grads first (outside autocast) ---
         optimizer.zero_grad(set_to_none=True)
@@ -814,6 +797,101 @@ class trainer:
         # Return the detached loss tensor — the training loop accumulates
         # without calling .item() on every batch (avoids per-step GPU sync).
         return loss.detach()
+
+    # -------------------------------------------------------------------------
+    def _prepare_batch(self, data, device):
+        """Move (x, y, f) to ``device`` and normalize them; f is a zeros sentinel when no forcing is configured."""
+        x, y, f = data
+        non_blocking = self.device_type == "cuda"
+        x = x.to(device, non_blocking=non_blocking)
+        y = y.to(device, non_blocking=non_blocking)
+
+        if f[0] != "N/A":
+            f = f.to(device, non_blocking=non_blocking)
+            f_is_real = True
+        else:
+            B, Cy, *spatial = y.shape
+            f = torch.zeros(B, Cy, *spatial, device=device)
+            f_is_real = False
+
+        # --- GPU-side normalization (replaces per-sample CPU loop in pydataset) ---
+        # Only normalize the forcing tensor when it carries real data; the
+        # zeros sentinel for "no forcing" stays as zeros.
+        x, y, _ = self._normalize_inputs(x=x, y=y)
+        if f_is_real:
+            _, _, f = self._normalize_inputs(f=f)
+        return x, y, f
+
+    # -------------------------------------------------------------------------
+    def predict_batch(self, model, data, device):
+        """
+        Forward pass without loss/backward for the training-time metrics.
+        Returns (prediction, target), both in normalized model space. Trainers
+        that override ``model_backprop`` must override this too.
+        """
+        x, y, f = self._prepare_batch(data, device)
+        with self._amp_ctx():
+            prediction = model(x, f)
+        return prediction, y
+
+    # -------------------------------------------------------------------------
+    def _check_metrics_support(self):
+        """Fail early when a trainer with a custom forward has no ``predict_batch``."""
+        cls = type(self)
+        if cls.model_backprop is not trainer.model_backprop and cls.predict_batch is trainer.predict_batch:
+            raise NotImplementedError(
+                f"training_params.metrics: {cls.__module__} overrides model_backprop but "
+                "not predict_batch, so its predictions cannot be scored."
+            )
+
+    # -------------------------------------------------------------------------
+    def _build_train_eval_loader(self, train_data, n):
+        """Fixed, evenly spaced training subset that the training-time metrics score in eval mode."""
+        dataset = train_data.dataset
+        n = max(1, min(int(n), len(dataset)))
+        idx = sorted(set(np.linspace(0, len(dataset) - 1, n).round().astype(int).tolist()))
+        subset = Subset(dataset, idx)
+        num_workers = min(4, self.dataloader.get("num_workers", 0) or 0)
+        kwargs = {"batch_size": train_data.batch_size, "shuffle": False, "num_workers": num_workers}
+        if self.device_type == "cuda":
+            kwargs["pin_memory"] = True
+        if num_workers > 0:
+            kwargs["persistent_workers"] = True
+        if self._distributed:
+            kwargs["sampler"] = DistributedSampler(
+                subset, num_replicas=self._world_size, rank=self._rank, shuffle=False, drop_last=False
+            )
+        DL = PyGDataLoader if self.graph is not None else TorchDataLoader
+        log.info("Training-time metrics: scoring %d fixed training samples per epoch", len(idx))
+        return DL(subset, **kwargs)
+
+    # -------------------------------------------------------------------------
+    def _compute_training_metrics(self, model, metrics, loaders, device):
+        """One eval pass per split needed by ``metrics``; returns the merged ``{name: value}``."""
+        for m in metrics:
+            m.reset()
+        model.eval()
+        with torch.no_grad():
+            for split, loader in loaders.items():
+                users = [m for m in metrics if split in m.splits]
+                for batch_data in loader if users else []:
+                    prediction, target = self.predict_batch(model, batch_data, device)
+                    for m in users:
+                        m.update(split, prediction, target)
+        values = {}
+        for m in metrics:
+            values.update(m.compute())
+        return values
+
+    # -------------------------------------------------------------------------
+    @staticmethod
+    def _write_metrics_csv(path, history):
+        """Rewrite ``<model>_metrics.csv`` (one row per epoch) from the full history."""
+        columns = list(dict.fromkeys(k for row in history for k in row))
+        with open(os.path.expanduser(path), "w", newline="") as f:
+            writer = csv.DictWriter(f, fieldnames=columns)
+            writer.writeheader()
+            writer.writerows(history)
 
     # -------------------------------------------------------------------------
     def update_params(self, optimizer, lr, scheduler=None):
@@ -932,6 +1010,28 @@ class trainer:
         early_stopping_counter = 0
         use_early_stopping = patience_early_stopping is not None
 
+        # --- Training-time metrics (training_params.metrics, utils/metrics.py) ----
+        # Scored every epoch in eval mode; epochs violating `constraints` never
+        # become the best checkpoint, and `constraint_patience` consecutive
+        # violations stop training.
+        metrics_cfg = training_params.get("metrics") or {}
+        metrics = build_metrics(metrics_cfg.get("monitor"), self.metadata_dict["vars_y"])
+        constraints = metrics_cfg.get("constraints") or {}
+        constraint_patience = metrics_cfg.get("constraint_patience", None)
+        metric_loaders, metrics_history = {}, []
+        violation_counter = 0
+        metrics_csv = f"{self.model_path[:-3]}_metrics.csv"
+        if constraints and not metrics:
+            raise ValueError("training_params.metrics.constraints needs training_params.metrics.monitor.")
+        if metrics:
+            self._check_metrics_support()
+            if valid_data is None:
+                raise ValueError("training_params.metrics needs a validation_period.")
+            metric_loaders["validation"] = valid_data
+            if any("train" in m.splits for m in metrics):
+                n_train = metrics_cfg.get("train_subset_size") or len(valid_data.dataset)
+                metric_loaders["train"] = self._build_train_eval_loader(train_data, n_train)
+
         # --- Loss tracking --------------------------------------------------------
         train_losses = []
         valid_losses = []
@@ -1009,6 +1109,21 @@ class trainer:
                     early_stopping_counter = (
                         len(valid_losses_arr) - 1 - int(np.argmin(valid_losses_arr))
                     )
+                # With training-time metrics, the best epoch is the lowest validation
+                # loss among the epochs that met the constraints.
+                if metrics and checkpoint.get("metrics_history"):
+                    metrics_history = [r for r in checkpoint["metrics_history"] if r["epoch"] < epoch_init]
+                    ok_rows = [r for r in metrics_history if r["constraints_ok"]]
+                    best_row = min(ok_rows, key=lambda r: r["val_loss"]) if ok_rows else None
+                    best_val_loss = best_row["val_loss"] if best_row else math.inf
+                    early_stopping_counter = sum(
+                        1 for r in metrics_history if best_row is None or r["epoch"] > best_row["epoch"]
+                    )
+                    violation_counter = 0
+                    for r in reversed(metrics_history):
+                        if r["constraints_ok"]:
+                            break
+                        violation_counter += 1
                 if self._is_main:
                     log.info(
                         "Resume training: checkpoint=%s epoch=%d global_step=%d",
@@ -1148,6 +1263,18 @@ class trainer:
                     val_loss = val_loss_local.item()
                 valid_losses.append(val_loss)
 
+            # --- Training-time metrics + constraints --------------------------
+            constraints_ok, violated, metric_values = True, [], {}
+            if metrics:
+                metric_values = self._compute_training_metrics(model, metrics, metric_loaders, device)
+                constraints_ok, violated = check_constraints(metric_values, constraints)
+                row = {"epoch": epoch, "train_loss": train_loss, "val_loss": val_loss,
+                       **metric_values, "constraints_ok": constraints_ok}
+                metrics_history.append(row)
+                self.monitor.log_metrics(epoch, metric_values)
+                if self._is_main:
+                    self._write_metrics_csv(metrics_csv, metrics_history)
+
             # --- Monitoring: record epoch losses (backend-agnostic) -----------
             # No-op on non-main ranks; MLflow logs the scalars, d4p-tracker
             # refreshes its losses.csv (the figure renders with the snapshot).
@@ -1168,14 +1295,26 @@ class trainer:
             )
             if val_loss is not None:
                 log_msg += f" | Val Loss: {val_loss:.5f}"
+            if metrics:
+                log_msg += f" | {summarize(metrics, metric_values)}"
+                if violated:
+                    log_msg += f" (over: {', '.join(violated)})"
 
             # --- Early stopping ----------------------------------
+            # An epoch violating a metric constraint cannot become the best one.
             save_model_or_not = False
             if use_early_stopping and val_loss is not None:
-                if val_loss < best_val_loss:
+                if val_loss < best_val_loss and constraints_ok:
                     best_val_loss = val_loss
                     early_stopping_counter = 0
                     save_model_or_not = True
+                    if metrics and metadata is not None:
+                        metadata["selection"] = {
+                            "constraints": constraints,
+                            "epoch_best": epoch,
+                            "val_loss": val_loss,
+                            "values_at_best": metric_values,
+                        }
                 else:
                     early_stopping_counter += 1
                     if early_stopping_counter >= patience_early_stopping:
@@ -1186,6 +1325,20 @@ class trainer:
                                 epoch,
                             )
                         break
+
+            # --- Stop when the metric constraints stay violated ----------------
+            if metrics and constraint_patience is not None:
+                violation_counter = 0 if constraints_ok else violation_counter + 1
+                if violation_counter >= constraint_patience:
+                    if self._is_main:
+                        log.info("%s", log_msg)
+                        log.info(
+                            "[%s] Constraint(s) %s violated for %d consecutive epochs: stopping.",
+                            timestamp,
+                            ", ".join(violated),
+                            violation_counter,
+                        )
+                    break
 
             # --- Save model (general info & checks) ----------------------------------
             # If EMA is active, apply shadow weights before ALL save calls so every
@@ -1208,6 +1361,7 @@ class trainer:
                 "optimizer": optimizer,
                 "scheduler": scheduler if scheduler else None,
                 "metadata": metadata,
+                "extra": {"metrics_history": metrics_history} if metrics else None,
             }
             if (
                 valid_data is None
@@ -1284,6 +1438,13 @@ class trainer:
             # --- Per-epoch summary line --------------------------------------------
             if self._is_main:
                 log.info("%s", log_msg)
+
+        if metrics and use_early_stopping and math.isinf(best_val_loss) and self._is_main:
+            log.warning(
+                "No epoch met the metric constraints %s: no %s_best.pt was written.",
+                constraints,
+                self.model_save_name,
+            )
 
         # --- Monitoring: end-of-training hook (best checkpoint / on-best figures)
         self.monitor.on_training_end(
