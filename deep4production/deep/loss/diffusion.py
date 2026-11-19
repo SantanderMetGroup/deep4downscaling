@@ -1,37 +1,36 @@
+# SPDX-License-Identifier: MIT
+
 """
 Diffusion model loss functions (EDM-weighted denoising score matching).
 
-Authors:
-    Jose González-Abad
-    Alfonso Hernanz
-    Jorge Baño-Medina
+Author: Jorge Baño-Medina
 """
 
 import torch
 import torch.nn as nn
 
 
-### -------------------------------------------------------------------------------- ###
-### -------------------- Weighted Denoising Score Matching Loss -------------------- ###
 class WeightedDenoisingScoreMatchingLoss(nn.Module):
     """
-    EDM-weighted denoising score-matching loss (Karras et al. 2022).
+    EDM-weighted denoising score-matching loss (Karras et al. 2022)::
 
         L(theta) = E[ lambda(sigma) * || D_theta - target ||^2 ]
         lambda(sigma) = 1 / c_out^2 = (sigma_data^2 + sigma^2) / (sigma_data * sigma)^2
 
-    Expects `output` to be the *denoised* prediction D_theta (i.e. the backbone
+    Expects ``output`` to be the denoised prediction D_theta, i.e. the backbone
     has already been wrapped by an EDM preconditioner such as
-    `deep4production.deep.models.diffusion.edm_precond.EDMPrecond`). This loss
-    does NOT apply any c_skip / c_out rescaling itself — preconditioning lives
-    inside the preconditioner module, not here.
+    ``deep4production.deep.models.diffusion.edm_precond.EDMPrecond``. This loss
+    does not apply any c_skip / c_out rescaling itself.
 
     Parameters
     ----------
-    ignore_nans : bool
-        Drop NaN entries from the per-element loss before averaging.
-    sigma_data : float
-        Data sigma; must match the value used by the EDM preconditioner.
+    ignore_nans : bool, optional
+        Drop NaN entries from the per-element loss before averaging. By
+        default False.
+
+    sigma_data : float, optional
+        Standard deviation of the data; must match the value used by the EDM
+        preconditioner. By default 0.5.
     """
 
     def __init__(self, ignore_nans: bool = False, sigma_data: float = 0.5) -> None:
@@ -43,18 +42,26 @@ class WeightedDenoisingScoreMatchingLoss(nn.Module):
         self, target: torch.Tensor, output: torch.Tensor, sigma_t: torch.Tensor
     ) -> torch.Tensor:
         """
+        Compute the EDM-weighted squared error between output and target.
+
         Parameters
         ----------
-        target : (B, C, H, W)
-            Clean signal (residual r or full field, depending on the trainer).
-        output : (B, C, H, W)
-            Denoised prediction D_theta from the EDM preconditioner.
-        sigma_t : (B, 1, 1, 1) or broadcastable
-            Per-sample noise level used when corrupting `target`.
+        target : torch.Tensor
+            Clean signal (residual or full field, depending on the trainer),
+            shape (B, C, H, W).
+
+        output : torch.Tensor
+            Denoised prediction D_theta from the EDM preconditioner, shape
+            (B, C, H, W).
+
+        sigma_t : torch.Tensor
+            Per-sample noise level used when corrupting ``target``, shape
+            (B, 1, 1, 1) or broadcastable to the target.
 
         Returns
         -------
-        Scalar loss.
+        torch.Tensor
+            Scalar loss value.
         """
         weight = (self.sigma_data**2 + sigma_t**2) / (self.sigma_data * sigma_t) ** 2
         loss = weight * (output - target) ** 2

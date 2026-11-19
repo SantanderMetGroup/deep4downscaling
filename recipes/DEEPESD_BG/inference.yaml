@@ -1,7 +1,7 @@
-# Same run directory as training: id_dir = output_dir/run_ID. Both keys REQUIRED
-# (no standalone id_dir key). Must match this variant's train.yaml.
+# Same run directory as training: id_dir = output_dir/run_ID. Both keys are
+# required and must match this variant's train.yaml.
 run_ID: DEEPESD_BG
-output_dir: path/to/your/project        # e.g. /gpfs/.../projects/CORDEX-BENCH
+output_dir: path/to/your/project        # parent folder of the run directory
 
 input_data:
   paths:
@@ -14,11 +14,11 @@ input_data:
 graph:
 ensemble_size: 1
 
-model_file: DeepESD_BerGamma_best.pt # Model at: id_dir/outputs/models/
+model_file: DeepESD_BerGamma_best.pt # model read from id_dir/outputs/models/
 
 saving_info:
-  file: 1980.nc # Predictions will be saved at: id_dir/outputs/predictions/
-  template: path_to_your_template.nc # Optional, if not returns a xr with dims: time, point
+  file: 1980.nc # predictions saved at id_dir/outputs/predictions/
+  template: path_to_your_template.nc # optional; without it the output has dims (time, point)
   # formatting:
   #   name: null # e.g., cordex_ml
   #   kwargs:

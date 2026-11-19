@@ -1,272 +1,127 @@
-# deep4production
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/logo-dark.svg" width="450">
+    <source media="(prefers-color-scheme: light)" srcset="docs/logo-light.svg" width="450">
+    <img alt="deep4production logo" src="docs/logo-light.svg" width="450">
+  </picture>
+</p>
 
-[![License: GPL v3](https://img.shields.io/badge/License-GPLv3-blue.svg)](https://www.gnu.org/licenses/gpl-3.0)
+[![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://opensource.org/licenses/MIT)
 
 ## Description
 
-![Deep4Production framework](./images/framework.png)
+`deep4production` is a command-line library for deep learning statistical downscaling in
+production settings. Every step is driven by a YAML recipe: raw NetCDF files are turned into
+AI-ready Zarr datasets, models (CNNs, U-Nets, graph neural networks and diffusion models) are
+trained on those datasets, the trained models downscale new inputs to NetCDF, and gradient
+input attribution shows which predictors a model relies on. Training is monitored with a
+built-in file-based tracker that writes loss curves, validation metrics and sample maps to
+the run directory, so no tracking server is needed.
 
-`deep4production` is a command-line framework designed to streamline the **end-to-end workflow for deep learning–based climate downscaling in production environments**. It provides tools to transform raw climate datasets into AI-ready formats, train deep learning models, and perform inference in a reproducible and scalable way.
+`deep4production` is the production counterpart of
+[deep4downscaling](https://github.com/SantanderMetGroup/deep4downscaling), which provides the
+building blocks (data preprocessing, architectures, losses, evaluation) for developing
+downscaling models in Python. `deep4production` packages those ideas into a reproducible,
+recipe-driven workflow that scales from a laptop to multi-GPU HPC jobs.
 
-### Workflow Overview
-
-The typical workflow consists of four main steps:
-
-1. **Create AI-ready datasets (`d4p-create`)**
-
-   Raw climate datasets (e.g., NetCDF `.nc` files) are converted into **AI-ready datasets stored in the Zarr format**.
-   This step standardizes data structures, preprocessing, and chunking to enable efficient deep learning training.
-
-   ```bash
-   d4p-create config.yaml
-   ```
-
-1. **Inspect AI-ready datasets (`d4p-inspect`)**
-
-   The generated Zarr datasets can be inspected to verify structure, metadata, variables, and chunking before training.
-
-   ```bash
-   d4p-inspect dataset.zarr
-   ```
-
-1. **Train a deep learning model (`d4p-train`)**
-
-   Models implemented in `deep4production` (CNNs, GNNs, U-Nets and diffusion models) are trained on the prepared datasets.
-   Training configurations are defined through YAML configuration files.
-
-   ```bash
-   d4p-train train_config.yaml
-   ```
-
-   During training, experiments can be **tracked with MLflow**, allowing users to store:
-
-   - model artifacts
-   - training metrics
-   - logs
-   - configuration files
-
-   This makes it possible to compare experiments and select the best-performing model.
-
-1. **Run inference (`d4p-downscale`)**
-
-   Once a model is selected, predictions can be generated using the trained model and new input data.
-
-   ```bash
-   d4p-downscale predict_config.yaml
-   ```
-
-Example YAML configuration files are available in the `recipes` directory and can be used as templates for your own configurations.
-
-### Model Selection and Experiment Tracking
-
-`deep4production` integrates with **MLflow** for experiment tracking and model management. By synchronizing training artifacts and logs with MLflow, users can:
-
-- compare different training runs
-- inspect metrics and performance
-- select the best-performing model
-- manage model versions
-
-This enables a **reproducible and production-ready machine learning workflow**.
-
-### Supported Data Formats
-
-- **Input data:** NetCDF (`.nc`)
-- **AI-ready datasets:** Zarr (`.zarr`)
-
-Zarr datasets allow efficient **parallel I/O and chunked storage**, which is well suited for large climate datasets and distributed training.
-
-### Command-Line Interface
-
-The framework provides four main console commands:
-
-| Command       | Purpose                                             |
-| ------------- | --------------------------------------------------- |
-| `d4p-create`  | Convert raw NetCDF datasets to AI-ready Zarr format |
-| `d4p-inspect` | Inspect generated AI-ready datasets                 |
-| `d4p-train`   | Train deep learning models                          |
-| `d4p-downscale` | Generate predictions using trained models           |
-
-Together, these commands implement a **complete pipeline for preparing data, training models, and deploying predictions in operational workflows**.
-
-## Table of Contents
-
-- [Installation](#installation)
-- [Usage](#usage)
-- [Documentation](#documentation)
-- [Contributing](#contributing)
+**Documentation:** [deep4production.readthedocs.io](https://deep4production.readthedocs.io/en/latest/) (or build locally with `mkdocs serve`)
 
 ## Installation
 
-### 1. Clone the Repository
+Install with pip inside any virtual environment (venv, conda, ...):
 
 ```bash
 git clone https://github.com/SantanderMetGroup/deep4production/
 cd deep4production
-```
-
-### 2. Environment Setup
-
-You can set up the environment and install dependencies using either **Pixi** or **Conda/venv**.
-
-#### Option A: Using Pixi
-
-Pixi handles environment creation and installs all dependencies (including the package itself) in one step.
-
-```bash
-pixi install
-```
-
-*(Note: If you use Pixi, it installs the library in editable mode automatically. You can skip Steps 3 and 4).*
-
-#### Option B: Using Conda
-
-If you prefer a traditional environment, create and activate a clean environment:
-
-```bash
-conda create -n deep4production python=3.12
-conda activate deep4production
-```
-
-### 3. Install dependencies (Conda/venv only)
-
-If you are using Conda or venv, a stable set of library versions is provided in `requirements.txt`. To reproduce the tested environment, install them with:
-
-```bash
-pip install -r requirements.txt
-```
-
-### 4. Install the library
-
-Install the package from the repository:
-
-```bash
+pip install --upgrade pip setuptools wheel
 pip install .
 ```
 
-For development purposes, install the library in editable mode so that changes in the source code are immediately reflected:
+The package installs as `d4p` and is imported as `deep4production` (Python >= 3.12).
+
+With conda, `environment.yml` creates an environment with Python, `cartopy` and `cftime`
+from conda-forge; pip installs the rest:
 
 ```bash
-pip install -e .
+conda env create -f environment.yml
+conda activate d4p
+pip install .
 ```
 
-### 5. Enable GPU support (Optional)
-
-If you plan to run deep learning models on GPUs, install the CUDA-enabled version of PyTorch. For example for CUDA 11.8
+To reproduce the tested set of versions, install the pinned dependencies first:
 
 ```bash
-pip install torch==2.7.1+cu118 torchvision==0.22.1+cu118 torchaudio==2.7.1+cu118 --index-url https://download.pytorch.org/whl/cu118
+pip install -r requirements.txt
+pip install .
 ```
 
-You can verify that PyTorch detects the GPU with:
+Optional extras: `.[docs]` adds the documentation tools and `.[anemoi]` adds
+`anemoi-datasets`, needed only to build anemoi stores. For development, install in
+editable mode:
 
 ```bash
-python
-import torch
-print(torch.cuda.is_available())
+pip install -e ".[docs]"
 ```
 
-## Usage
+For GPU training, install the PyTorch build that matches your CUDA version (see
+[pytorch.org](https://pytorch.org/get-started/locally/)).
 
-We provide a set of Jupyter notebooks in the `notebooks` directory that demonstrate the basic functionality of the `deep4production` library. These notebooks cover topics such as:
+## Quickstart
 
-- Production of AI-ready datasets in Zarr format
-- Model training and integration with Mlflow
-- Model inference
-- Data visualization
+The library provides five console commands, each taking a YAML recipe (or a Zarr store for
+`d4p-inspect`):
 
-As new features are developed and added to `deep4production`, additional example notebooks will be included to help you stay up-to-date with the latest capabilities.
+| Command | Purpose |
+| --- | --- |
+| `d4p-create` | Convert raw NetCDF files into an AI-ready Zarr dataset |
+| `d4p-inspect` | Print the structure, variables and shapes of a Zarr dataset |
+| `d4p-train` | Train a model; outputs go to `<output_dir>/<run_ID>/outputs/` |
+| `d4p-downscale` | Downscale new inputs with a trained model and write NetCDF |
+| `d4p-explain` | Compute gradient input-attribution maps for a trained model |
+
+```bash
+d4p-create recipes/create_datasets/template.yaml   # NetCDF -> Zarr
+d4p-inspect path/to/your/x.zarr                    # check variables and shapes
+d4p-train train.yaml                               # train, monitored by the tracker
+d4p-downscale inference.yaml                       # predictions in outputs/predictions/
+d4p-explain explain.yaml                           # attribution maps in outputs/xai/
+```
+
+Ready-to-copy recipes for every model are in [`recipes/`](recipes/). Set the log level with
+the `D4P_LOG_LEVEL` environment variable (for example `D4P_LOG_LEVEL=DEBUG`).
 
 ## Documentation
 
-While `deep4production` does not currently offer a formal documentation website, all library functions include comprehensive `docstrings` describing their purpose, parameters, and return values. This ensures that the code is self-explanatory for developers who want to use or extend the library.
+| Resource | Description |
+| --- | --- |
+| [Documentation site](https://deep4production.readthedocs.io/en/latest/) | User guide, recipe reference, API reference |
+| [`recipes/`](recipes/) | YAML recipes for dataset creation, training, inference and attribution |
+| [`notebooks/`](notebooks/) | End-to-end tutorials on the CORDEX-BENCH Alps case study |
+| [Contributing](https://deep4production.readthedocs.io/en/latest/) | Branching model and pull request guidelines |
 
-For further guidance on how to use `deep4production`, please refer to:
+Build the docs locally:
 
-- The notebooks in `notebooks`, which provide example workflows.
-- The `docstrings` in the source code, which offer detailed explanations of functions and classes.
-
-Should you have any questions or need clarifications, feel free to open an issue or contribute to improving the documentation.
+```bash
+pip install -e ".[docs]"
+mkdocs serve
+```
 
 ## Contributing
 
-We use two main branches:
+Pull requests target the `devel` branch. Create one `feature/<name>` branch per change from
+`devel`; external contributors work from a fork and open the pull request against
+`SantanderMetGroup/deep4production`, base branch `devel`. Do not commit data, checkpoints or
+run outputs.
 
-- `main`: stable, release-ready code (default branch when cloning).
-- `devel`: active development / integration branch.
+| Branch | Purpose |
+| --- | --- |
+| `main` | Stable, release-ready code |
+| `devel` | Active development and integration |
+| `feature/<name>` | One branch per change, created from `devel` |
 
-All pull requests must target `devel`. Direct pushes to `main` and `devel` are restricted to the maintainers. Maintainers periodically merge `devel` into `main` and create new tagged releases from `main`.
+Questions and bug reports go to the
+[GitHub issues](https://github.com/SantanderMetGroup/deep4production/issues).
 
-______________________________________________________________________
+## License
 
-### For collaborators (with write access)
-
-1. Clone the repository:
-
-   ```bash
-   git clone https://github.com/SantanderMetGroup/deep4production.git
-   cd deep4production
-   ```
-
-1. Create a `feature`/`fix` branch from `devel`:
-
-   ```bash
-   git checkout devel
-   git pull origin devel
-   git checkout -b feature/my-change
-   ```
-
-1. Work and keep in sync with `devel` (optional but recommended):
-
-   ```bash
-   git checkout devel
-   git pull origin devel
-   git checkout feature/my-change
-   git merge devel
-   ```
-
-1. Push and open a pull request into `devel`:
-
-   ```bash
-   git push -u origin feature/my-change
-   ```
-
-On GitHub, open a PR with base branch `devel` (not `main`).
-
-### For external contributors (no write access)
-
-1. Fork this repository on GitHub to your own account.
-
-1. Clone your fork:
-
-   ```bash
-   git clone https://github.com/<your-username>/deep4production.git
-   cd deep4production
-   ```
-
-1. Add the original repo as upstream and fetch:
-
-   ```bash
-   git remote add upstream https://github.com/SantanderMetGroup/deep4production.git
-   git fetch upstream
-   ```
-
-1. Create a `feature`/`fix` branch from `upstream/devel`:
-
-   ```bash
-   git checkout -b feature/my-change upstream/devel
-   ```
-
-1. Commit your changes and push to your fork:
-
-   ```bash
-   git add ...
-   git commit -m "Describe your change"
-   git push -u origin feature/my-change
-   ```
-
-1. Open a pull request to this repository:
-
-   - base repository: `SantanderMetGroup/deep4production`
-   - base branch: `devel`
-   - head repository: `<your-username>/deep4production`
-   - compare branch: `feature/my-change`
+MIT

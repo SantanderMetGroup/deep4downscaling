@@ -1,49 +1,87 @@
+# SPDX-License-Identifier: MIT
+
+"""
+Line plots of power spectral densities (PSD), temporal or spatial, of one or
+more fields.
+
+Author: Jorge Baño-Medina
+"""
+
 import matplotlib.pyplot as plt
+import xarray as xr
+from matplotlib.axes import Axes
+from matplotlib.figure import Figure
+
 from deep4production.utils.general import get_func_from_string
 
 
-# ------------------------------------------------------------------------------------------
 def plot_psd(
-    data,
-    compute_psd_func,
-    compute_psd_kwargs={},
-    loglog=True,
-    ax=None,
-    title=None,
-    labels=None,
-    colors=None,
-):
+    data: list[xr.DataArray],
+    compute_psd_func: str,
+    compute_psd_kwargs: dict | None = None,
+    loglog: bool = True,
+    ax: Axes | None = None,
+    title: str | None = None,
+    labels: list[str] | None = None,
+    colors: list[str] | None = None,
+) -> Figure:
     """
-    Plot PSD for multiple xarray DataArrays in one figure.
+    Plot the power spectral density of several fields in one figure.
+
+    The PSD of each field is computed with a function of
+    ``deep4production.utils.diagnostics`` and averaged over every dimension
+    other than ``freq`` or ``wavenumber`` before plotting.
 
     Parameters
     ----------
     data : list[xr.DataArray]
-        List of data arrays to compute PSD on.
+        Fields to compute the PSD on.
+
+    compute_psd_func : str
+        Name of the PSD function in ``deep4production.utils.diagnostics``, e.g.
+        ``"power_spectral_density"`` or
+        ``"radially_averaged_power_spectral_density"``. It is called as
+        ``func(da=field, **compute_psd_kwargs)`` and must return a DataArray
+        with a ``freq`` or ``wavenumber`` dimension.
+
+    compute_psd_kwargs : dict, optional
+        Extra keyword arguments of the PSD function. By default None (no extra
+        arguments).
+
     loglog : bool, optional
-        Use log–log axes.
-    ax : matplotlib Axes, optional
-        Axis to plot on.
+        If True, use logarithmic x and y axes. By default True.
+
+    ax : matplotlib.axes.Axes, optional
+        Axes to plot on. By default None, which creates a new figure of size
+        ``(7, 4)``.
+
     title : str, optional
-        Title of the figure.
+        Title of the plot. By default None (no title).
+
+    labels : list[str], optional
+        Legend label of each field. By default None, which uses ``["PSD"]``
+        (enough for a single field only).
+
+    colors : list[str], optional
+        Line colour of each field. By default None, which uses ``["blue"]``
+        (enough for a single field only).
 
     Returns
     -------
-    ax : matplotlib Axes
+    matplotlib.figure.Figure
+        The figure that holds the plot.
     """
-
-    # --- Colors and labels ---
+    if compute_psd_kwargs is None:
+        compute_psd_kwargs = {}
     if colors is None:
         colors = ["blue"]
     if labels is None:
         labels = ["PSD"]
 
-    # --- Import PSD function ---
     psd_func = get_func_from_string(
         module_string="deep4production.utils.diagnostics", func_string=compute_psd_func
     )
 
-    # --- Compute PSDs for all datasets ---
     psd_list = []
     for da in data:
         aux = psd_func(da=da, **compute_psd_kwargs)
@@ -52,44 +90,54 @@ def plot_psd(
             aux = aux.mean(dim=dim_avg)
         psd_list.append(aux)
 
-    # ---Create axis if needed ---
     if ax is None:
-        fig, ax = plt.subplots(figsize=(7, 4))
+        _, ax = plt.subplots(figsize=(7, 4))
 
-    # --- Plot each PSD ---
     for i, psd in enumerate(psd_list):
-        # Frequency dimension
         if "freq" in psd.dims:
             x_vals = psd["freq"].values
             x_label = "Frequency"
         elif "wavenumber" in psd.dims:
             x_vals = psd["wavenumber"].values
             x_label = "Wavenumber"
-        # psd values
         y = psd.values
         ax.plot(x_vals, y, label=labels[i], color=colors[i])
 
-    # --- Plotting details ---
-    ## Axis
     if loglog:
         ax.set_xscale("log")
         ax.set_yscale("log")
-    ## Labels
     ax.set_xlabel(x_label)
     ax.set_ylabel("Power Spectral Density")
-    ## Title
     if title is not None:
         ax.set_title(title)
-    ## Grid
     ax.grid(True, which="both", ls="--", alpha=0.5)
     ax.legend()
-    ## Return
-    fig = ax.figure
-    return fig
+
+    return ax.figure
 
 
-# ------------------------------------------------------------------------------------------
-def plot_psd_spatial(data, reshape_spatial_dims):
+def plot_psd_spatial(
+    data: list[xr.DataArray], reshape_spatial_dims: list[int] | tuple[int, int]
+) -> Figure:
+    """
+    Plot the radially averaged spatial PSD of a target and a prediction.
+
+    Parameters
+    ----------
+    data : list[xr.DataArray]
+        Target and prediction, in this order.
+
+    reshape_spatial_dims : list[int] or tuple[int, int]
+        Grid shape ``(nx, ny)`` passed to
+        ``radially_averaged_power_spectral_density`` in
+        ``deep4production.utils.diagnostics`` to reshape the gridpoint dimension
+        into a 2D grid.
+
+    Returns
+    -------
+    matplotlib.figure.Figure
+        The figure with the two PSD curves on log-log axes.
+    """
     return plot_psd(
         data=data,
         compute_psd_func="radially_averaged_power_spectral_density",
@@ -102,8 +150,20 @@ def plot_psd_spatial(data, reshape_spatial_dims):
     )
 
 
-# ------------------------------------------------------------------------------------------
-def plot_psd_temporal(data):
+def plot_psd_temporal(data: list[xr.DataArray]) -> Figure:
+    """
+    Plot the temporal PSD of a target and a prediction.
+
+    Parameters
+    ----------
+    data : list[xr.DataArray]
+        Target and prediction, in this order.
+
+    Returns
+    -------
+    matplotlib.figure.Figure
+        The figure with the two PSD curves on log-log axes.
+    """
     return plot_psd(
         data=data,
         compute_psd_func="power_spectral_density",

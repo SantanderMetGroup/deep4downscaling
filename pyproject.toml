@@ -4,34 +4,46 @@ requires = ["setuptools>=61.0"]
 
 [project]
 authors = [{name = "Santander MetGroup"}]
+classifiers = [
+  "Programming Language :: Python :: 3",
+  "License :: OSI Approved :: MIT License",
+  "Operating System :: OS Independent"
+]
 dependencies = [
   # Core libraries
-  "anemoi-datasets==0.5.36",
   "numpy",
   "pandas<3.0",
   "scikit-learn",
   "scipy",
   "xarray",
   "netcdf4",
-  "h5py",
   "zarr<=2.18.7",
   "cftime",
-  "numcodecs",
+  "numcodecs<0.16",
   "cartopy",
   "matplotlib",
   "pyyaml",
-  # Deep Learning
+  # Deep learning
   "torch",
-  "torchvision",
-  "torch-geometric",
-  # ML / Analytics
-  "mlflow"
+  "torch-geometric"
 ]
-description = ""
+description = "Dataset creation, training and inference of deep learning models for statistical downscaling, driven by YAML recipes."
+license = {text = "MIT"}
 name = "d4p"
 readme = "README.md"
 requires-python = ">=3.12"
 version = "0.0.1"
+
+[project.optional-dependencies]
+anemoi = [
+  "anemoi-datasets==0.5.36"
+]
+docs = [
+  "mkdocs>=1.6",
+  "mkdocs-material>=9.5",
+  "mkdocstrings[python]>=0.26",
+  "griffe>=1.0"
+]
 
 [project.scripts]
 d4p-create = "deep4production.cli.create:main"
@@ -48,5 +60,5 @@ version_files = [
   "pyproject.toml:version"
 ]
 
-[tool.setuptools]
-packages = ["deep4production"]
+[tool.setuptools.packages.find]
+include = ["deep4production*"]

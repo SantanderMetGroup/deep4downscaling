@@ -1,6 +1,6 @@
 # Loss Functions
 
-This package contains all loss functions available in **deep4production**, organized by family. Every class is re-exported from the top-level `__init__.py`, so YAML recipes can always reference them as `module: deep4production.deep.loss` regardless of which file they live in.
+This package contains all loss functions available in **deep4production**, organized by family. Every class is re-exported from `__init__.py` (and listed in `__all__`), so YAML recipes can always reference them as `module: deep4production.deep.loss` regardless of which file they live in.
 
 ______________________________________________________________________
 
@@ -14,7 +14,9 @@ Point-estimate losses for deterministic downscaling.
 |---|---|
 | `MaeLoss` | Mean Absolute Error. Supports NaN masking. |
 | `MseLoss` | Mean Squared Error. Supports NaN masking. |
-| `QuantisedMSELoss` | MSE + quantile-weighted MSE (QMSE). Penalises errors in extreme quantile bins more heavily. Requires a reference Zarr path to compute bin edges. |
+| `QuantisedMSELoss` | MSE + quantile-weighted MSE (QMSE), univariate targets only. Penalises errors in sparsely populated quantile bins more heavily. Requires a reference Zarr path to compute bin edges. |
+| `WeightedMseLoss` | Per-channel MSE combined with fixed per-channel weights (optionally normalised by their sum). For multivariate targets. |
+| `DWAWeightedMseLoss` | Per-channel MSE with Dynamic Weight Averaging (Liu et al. 2019): weights are recomputed each epoch from each channel's loss descent rate. Needs `on_epoch_end()` to be called once per epoch (the base trainer does it). |
 
 ______________________________________________________________________
 
@@ -24,8 +26,8 @@ Probabilistic losses for models that output distribution parameters rather than 
 
 | Class | Description |
 |---|---|
-| `NLLGaussianLoss` | NLL for a Gaussian distribution. Expects the model to output `(mean, log_var)` per grid point. |
-| `NLLBerGammaLoss` | NLL for a Bernoulli-Gamma distribution. Suitable for precipitation: models the occurrence probability jointly with the intensity distribution. Expects `(p, log_shape, log_scale)` per grid point. |
+| `NLLGaussianLoss` | NLL for a Gaussian distribution. Expects the model output to have shape `(B, C, 2, ...)` with `(mean, log_var)` along the third dimension. |
+| `NLLBerGammaLoss` | NLL for a Bernoulli-Gamma distribution. Suitable for precipitation: models the occurrence probability jointly with the intensity distribution. Expects output shape `(B, 3, ...)` with `(p, log_shape, log_scale)` along the second dimension. The optional `threshold` is subtracted from the target, so it is in the units of the target the loss receives: normalized units when the predictand has a normalizer. |
 
 ______________________________________________________________________
 
@@ -35,7 +37,7 @@ Specialized loss for precipitation downscaling that applies higher penalties on 
 
 | Class | Description |
 |---|---|
-| `Asym` | Combines MAE with a CDF-weighted asymmetric penalty term. Gamma distribution parameters are fitted once from a reference dataset (Zarr or NetCDF) and cached on disk. Supports `per_year` or `full`-period fitting. |
+| `Asym` | Combines MAE with a CDF-weighted asymmetric penalty term. Gamma distribution parameters are fitted once from a reference dataset (Zarr or NetCDF) and cached on disk as `.npy` files. Supports `per_year` or `full`-period fitting. The parameters follow the device of the input tensors. |
 
 ______________________________________________________________________
 
@@ -61,12 +63,12 @@ ______________________________________________________________________
 
 ### Binary classification losses (`classification.py`)
 
-Losses for models that predict precipitation occurrence or other binary fields.
+Losses for models that predict precipitation occurrence or other binary fields. The model output is interpreted as logits.
 
 | Class | Description |
 |---|---|
-| `BinaryCrossEntropyLoss` | Binary cross-entropy with logits. Binarizes the target at a configurable threshold (single value or per-channel list). Supports NaN masking. |
-| `BernoulliFocalLoss` | Focal loss variant of BCE (Lin et al. 2017). Down-weights easy negatives via a focusing parameter `gamma`. Suitable for datasets with heavy class imbalance between wet and dry days. |
+| `BinaryCrossEntropyLoss` | Binary cross-entropy with logits. Binarizes the target at a threshold (single value or per-channel list, required argument). |
+| `BernoulliFocalLoss` | Focal loss variant of BCE (Lin et al. 2017). Down-weights easy examples via a focusing parameter `gamma`. Suitable for datasets with heavy class imbalance between wet and dry days. |
 
 ______________________________________________________________________
 
@@ -86,4 +88,4 @@ model_info:
       asym_path: /path/to/output/asym_params
 ```
 
-For losses with a non-standard `forward` signature (e.g. `WeightedDenoisingScoreMatchingLoss` takes `sigma_t`), the trainer is responsible for supplying the extra arguments — no change is needed in the recipe.
+For losses with a non-standard `forward` signature (e.g. `WeightedDenoisingScoreMatchingLoss` takes `sigma_t`), the trainer is responsible for supplying the extra arguments; no change is needed in the recipe.

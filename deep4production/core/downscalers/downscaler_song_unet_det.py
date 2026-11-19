@@ -1,57 +1,106 @@
+# SPDX-License-Identifier: MIT
+
 """
-Deterministic SongUNet downscaler for precipitation downscaling.
+Deterministic SongUNet downscaler.
 
-Mirrors the inference-side logic of trainer_song_unet_det:
-  - x_in = zeros(1, C_y, H_y, W_y)  — no noise
-  - t    = zeros(1,)                  — noise label fixed at 0
-  - cond_low = preprocessed low-resolution predictor fields
+Mirrors the inference side of ``trainer_song_unet_det``: the SongUNet is
+called with zeros as the noisy input (``x``), a noise label fixed at 0 (``t``)
+and the preprocessed low-resolution predictors as ``cond_low``. Optional
+patched (tiled) and padded inference are rebuilt from the checkpoint
+metadata. Preprocessing and postprocessing are inherited from the base
+downscaler.
 
-All preprocessing (operators, normalizers, 2D reshape) and postprocessing
-(denormalise, de-operator, xarray formatting) are inherited from the base
-downscaler unchanged.
-
-Authors:
-    Jorge Baño-Medina
+Author: Jorge Baño-Medina
 """
 
-import numpy as np
+import logging
+
 import torch
 import torch.nn.functional as F
-from deep4production.core.downscalers.downscaler import downscaler
-from deep4production.deep.models.unet.padding import build_padder
+
+from deep4production.core.downscalers.downscaler import Downscaler
 from deep4production.deep.models.diffusion.patching import (
     build_grid_patcher,
     run_regressor_patched,
 )
-from deep4production.utils.log import get_logger
+from deep4production.deep.models.unet.padding import build_padder
 
-log = get_logger("downscaler.songunet")
+logger = logging.getLogger(__name__)
 
 
-class downscaler_custom(downscaler):
+class SongUNetDetDownscaler(Downscaler):
     """
     Deterministic SongUNet downscaler.
 
-    Inherits all dataset / preprocessing / postprocessing logic from the base
-    downscaler.  Only ``downscale`` is overridden to call the SongUNet with
-    zeros for the noisy-input slot and a constant t = 0.
+    Inherits all data, preprocessing and postprocessing logic from
+    :class:`~deep4production.core.downscalers.downscaler.downscaler` and only
+    overrides the forward step (:meth:`_predict_batch`). The model is
+    deterministic, so ``ensemble_size > 1`` replicates the single prediction.
+
+    Parameters
+    ----------
+    id_dir : str
+        Run directory.
+
+    input_data : dict
+        Predictor configuration.
+
+    model_file : str, optional
+        Checkpoint filename. By default None.
+
+    saving_info : dict, optional
+        Output configuration. By default None.
+
+    ensemble_size : int, optional
+        Number of ensemble members. By default 1.
+
+    graph : dict, optional
+        Graph configuration (unused by this model). By default None.
+
+    forcing_data : dict, optional
+        Forcing configuration, used as high-resolution conditioning
+        (``cond_high``, e.g. orography). By default None.
+
+    physical_bounds : dict, optional
+        Per-variable clamp in physical space. By default None.
+
+    unit_conversion : dict, optional
+        Per-variable unit conversion at write time. By default None.
+
+    normalizer_x : dict, optional
+        Predictor normalizer override. By default None.
+
+    normalizer_y : dict, optional
+        Predictand normalizer override. By default None.
+
+    normalizer_f : dict, optional
+        Forcing normalizer override. By default None.
+
+    Notes
+    -----
+    See the base class for the full description of the parameters. Patched
+    inference is enabled when the checkpoint metadata has an enabled
+    ``patching`` block, and padded inference when it has a ``padding`` block.
     """
 
     def __init__(
         self,
-        id_dir,
-        input_data,
-        model_file=None,
-        saving_info=None,
-        ensemble_size=1,
-        graph=None,
-        forcing_data=None,
-        physical_bounds=None,
-        unit_conversion=None,
-        normalizer_x=None,
-        normalizer_y=None,
-        normalizer_f=None,
-    ):
+        id_dir: str,
+        input_data: dict,
+        model_file: str | None = None,
+        saving_info: dict | None = None,
+        ensemble_size: int = 1,
+        graph: dict | None = None,
+        forcing_data: dict | None = None,
+        physical_bounds: dict | None = None,
+        unit_conversion: dict | None = None,
+        normalizer_x: dict | None = None,
+        normalizer_y: dict | None = None,
+        normalizer_f: dict | None = None,
+    ) -> None:
+        """
+        Initialize the downscaler. See the class docstring for the parameters.
+        """
         super().__init__(
             id_dir=id_dir,
             input_data=input_data,
@@ -66,144 +115,115 @@ class downscaler_custom(downscaler):
             normalizer_y=normalizer_y,
             normalizer_f=normalizer_f,
         )
+        self._setup_patching()
+        self._setup_padding()
+        logger.info("Deterministic SongUNet downscaler ready")
 
-        # --- Optional CorrDiff-style patched (tiled) inference ---------------
-        # Active when the checkpoint carries a `patching` block (i.e. the model
-        # was trained patched). Reconstruct the deterministic grid patcher for
-        # the full domain; the regressor is then tiled apply→forward→fuse.
+    def _setup_patching(self) -> None:
+        """
+        Rebuild the CorrDiff-style grid patcher when the model was trained
+        patched (enabled ``patching`` block in the metadata).
+
+        Sets ``patcher`` (None when disabled) and ``K_pe``.
+
+        Raises
+        ------
+        ValueError
+            If patching is enabled but the predictand is not 2D.
+        """
         self.patcher = None
         self.K_pe = 0
         patch_cfg = self.metadata.get("patching")
-        if patch_cfg and patch_cfg.get("enabled", False):
-            if not self.transform_to_2D_y:
-                raise ValueError("patched inference requires transform_to_2D_y (2D fields).")
-            self.patcher, self.K_pe = build_grid_patcher(patch_cfg, (self.H_y, self.W_y))
-            log.info(
-                "Patched inference: %d patches of %dx%d over %dx%d domain",
-                self.patcher.patch_num, self.patcher.Py, self.patcher.Px,
-                self.H_y, self.W_y,
-            )
+        if not (patch_cfg and patch_cfg.get("enabled", False)):
+            return
+        if not self.transform_to_2D_y:
+            raise ValueError("patched inference requires transform_to_2D_y (2D fields).")
+        self.patcher, self.K_pe = build_grid_patcher(patch_cfg, (self.H_y, self.W_y))
+        logger.info(
+            "Patched inference: %d patches of %dx%d over %dx%d domain",
+            self.patcher.patch_num,
+            self.patcher.Py,
+            self.patcher.Px,
+            self.H_y,
+            self.W_y,
+        )
 
-        # --- Optional reflection padding -------------------------------------
-        # Active when the checkpoint carries a `padding` block: the forward runs
-        # on the padded grid and the prediction is cropped back to (H_y, W_y).
+    def _setup_padding(self) -> None:
+        """
+        Rebuild the reflection padder from the ``padding`` metadata block.
+
+        Sets ``padder`` (None when padding is disabled). With a padder, the
+        forward runs on the padded grid and the prediction is cropped back to
+        ``(H_y, W_y)``.
+        """
         self.padder = build_padder(self.metadata.get("padding"), (self.H_y, self.W_y))
         if self.padder is not None:
-            log.info(
+            logger.info(
                 "Padded inference: %dx%d -> %dx%d (pad %s)",
-                self.padder.H, self.padder.W, self.padder.padded_H,
-                self.padder.padded_W, self.padder.amounts,
+                self.padder.H,
+                self.padder.W,
+                self.padder.padded_H,
+                self.padder.padded_W,
+                self.padder.amounts,
             )
 
-        log.info("Deterministic SongUNet downscaler ready")
-
-    # ─────────────────────────────────────────────────────────────────────────
-    def _predict_block(self, dates, model, batch_size=1, verbose=True):
+    def _predict_batch(
+        self, batch_dates: list[str], model: torch.nn.Module
+    ) -> torch.Tensor:
         """
-        Deterministic SongUNet inference loop over ``dates``. Date-outer; no
-        member loop (the model is deterministic, so ``ensemble_size > 1`` is
-        broadcast by ``_build_dataset``). Returns ``(1, T, C, G)``.
+        Preprocess a batch of dates and run the deterministic SongUNet on it.
 
-        Chunking, dataset construction and writing are handled by the base
-        class ``downscale``.
+        Parameters
+        ----------
+        batch_dates : list[str]
+            Target dates of the batch.
+
+        model : torch.nn.Module
+            SongUNet model.
+
+        Returns
+        -------
+        torch.Tensor
+            ``(B, C_y, H_y, W_y)`` (or ``(B, C_y, G_y)``) output in normalized
+            space, on the device.
+
+        Notes
+        -----
+        The predictors are always normalized with ``norm_x``, as in
+        ``trainer_song_unet_det``. ``cond_high`` is None when the model was
+        trained without forcings.
         """
         C_y = len(self.vars_y)
-        spatial = [self.H_y, self.W_y] if self.transform_to_2D_y else [self.G_y]
+        B = len(batch_dates)
+        inp = self._prepare_predictors(batch_dates)  # (B, C_x, H_x, W_x)
+        f_cond = self._prepare_forcings(batch_dates)  # (B, C_f, H_y, W_y) or None
 
-        T = len(dates)
-        n_batches = (T + batch_size - 1) // batch_size
-
-        # -- Pipelined date loop (async D2H overlap) --
-        all_preds = []
-        pending_cpu = None
-        for b_idx in range(n_batches):
-            i = b_idx * batch_size
-            batch_dates = dates[i : i + batch_size]
-            B = len(batch_dates)
-            if verbose:
-                log.info(
-                    "Batch %d/%d: %s → %s (%d dates)",
-                    b_idx + 1,
-                    n_batches,
-                    batch_dates[0],
-                    batch_dates[-1],
-                    B,
+        with torch.inference_mode(), self._amp_ctx():
+            if self.patcher is not None:
+                # Upsample cond_low to the high-resolution grid once, then
+                # apply, forward and fuse over the deterministic patch grid.
+                inp_hr = F.interpolate(
+                    inp,
+                    size=(self.H_y, self.W_y),
+                    mode="bilinear",
+                    align_corners=False,
+                )
+                return run_regressor_patched(
+                    model, inp_hr, f_cond, self.patcher, self.K_pe, C_y
                 )
 
-            # ── Preprocess low-res conditioning ──────────────────────────
-            inp = self._stack_to_device(
-                [self._preprocess_single_date(d) for d in batch_dates]
-            )  # (B, C_x, H_x, W_x)
+            if self.padder is not None:
+                t = torch.zeros(B, device=self.device)
+                x_in = torch.zeros(self.padder.padded_shape(B, C_y), device=self.device)
+                out = model(
+                    x=x_in,
+                    t=t,
+                    cond_low=self.padder.apply_cond_low(inp),
+                    cond_high=self.padder.apply(f_cond),
+                )
+                return self.padder.crop(out)
 
-            # ── GPU-side input normalization (mirrors trainer_song_unet_det) ──
-            # Deterministic models always condition on normalized predictors;
-            # the trainer applies _normalize_inputs(x=x, y=y) and inference must
-            # match. norm_x is None only if the user trained without an
-            # x-normalizer, which is non-standard for these architectures.
-            if self.norm_x is not None:
-                inp = self.norm_x(inp)
-
-            # ── High-res conditioning (cond_high), e.g. orography ─────────
-            # Preprocessed per date batch and normalized with norm_f, mirroring
-            # trainer_song_unet_det. None when the model was trained without
-            # forcings (cond_high_channels=0).
-            f_cond = None
-            if self.forcing_data is not None:
-                f_cond = self._stack_to_device(
-                    [self._preprocess_forcing_date(d) for d in batch_dates]
-                )  # (B, C_f, H_y, W_y)
-                if self.norm_f is not None:
-                    f_cond = self.norm_f(f_cond)
-
-            # ── Deterministic forward pass ────────────────────────────────
-            with torch.inference_mode(), self._amp_ctx():
-                if self.patcher is not None:
-                    # Tiled forward: upsample cond_low to HR once, then
-                    # apply→forward→fuse over the deterministic patch grid.
-                    inp_hr = F.interpolate(
-                        inp, size=(self.H_y, self.W_y),
-                        mode="bilinear", align_corners=False,
-                    )
-                    p_torch = run_regressor_patched(
-                        model, inp_hr, f_cond, self.patcher, self.K_pe, C_y
-                    )
-                elif self.padder is not None:
-                    # Padded forward: model on the padded grid, crop back after.
-                    t = torch.zeros(B, device=self.device)
-                    x_in = torch.zeros(
-                        self.padder.padded_shape(B, C_y), device=self.device
-                    )
-                    p_torch = self.padder.crop(
-                        model(
-                            x=x_in, t=t,
-                            cond_low=self.padder.apply_cond_low(inp),
-                            cond_high=self.padder.apply(f_cond),
-                        )
-                    )
-                else:
-                    t = torch.zeros(B, device=self.device)
-                    x_in = torch.zeros(B, C_y, *spatial, device=self.device)
-                    p_torch = model(x=x_in, t=t, cond_low=inp, cond_high=f_cond)
-
-            # ── GPU-side denormalization of the prediction ─────────────────
-            # Predictand normalization is loss-dependent: MseLoss recipes
-            # normalize y (norm_y is set), Asym/NLL recipes operate in raw
-            # operator-space (norm_y is None). The guard preserves both paths.
-            if self.norm_y is not None:
-                p_torch = self.norm_y.inverse_transform(p_torch.float())
-
-            # ── Async D2H + flush previous ────────────────────────────────
-            if pending_cpu is not None:
-                if self._cuda:
-                    torch.cuda.synchronize()
-                all_preds.append(self._postprocess_numpy(pending_cpu.numpy()))
-            pending_cpu = self._async_d2h(p_torch.float())
-            del inp, p_torch
-
-        # Final flush
-        if pending_cpu is not None:
-            if self._cuda:
-                torch.cuda.synchronize()
-            all_preds.append(self._postprocess_numpy(pending_cpu.numpy()))
-
-        return np.concatenate(all_preds, axis=0)[None]  # (1, T, C, G)
+            spatial = [self.H_y, self.W_y] if self.transform_to_2D_y else [self.G_y]
+            t = torch.zeros(B, device=self.device)
+            x_in = torch.zeros(B, C_y, *spatial, device=self.device)
+            return model(x=x_in, t=t, cond_low=inp, cond_high=f_cond)

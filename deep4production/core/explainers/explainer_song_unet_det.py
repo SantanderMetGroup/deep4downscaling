@@ -1,43 +1,57 @@
+# SPDX-License-Identifier: MIT
+
 """
 Gradient explainer for the deterministic SongUNet downscaler.
 
-Mirrors the forward of ``downscaler_song_unet_det``: the model conditions
-entirely through ``cond_low`` (the normalised predictors), with the noisy-input
-slot fed zeros and the noise label fixed at t = 0. Everything else (model /
-metadata / normalizer / preprocessing / region machinery) is inherited from
+Mirrors the forward of ``downscaler_song_unet_det``: the model conditions only
+through ``cond_low`` (the normalised predictors), with the noisy-input slot fed
+zeros and the noise label fixed at t = 0. Everything else (model, metadata,
+normalizers, preprocessing and target-region handling) is inherited from
 ``Explainer``.
 
-Authors
--------
-    Jorge Baño-Medina
+Author: Jorge Baño-Medina
 """
 
 import torch
 
 from deep4production.core.explainers.explainer import Explainer
-from deep4production.utils.log import get_logger
-
-log = get_logger("explainer.songunet")
 
 
 class ExplainerSongUNetDet(Explainer):
-    """Gradient explainer for deterministic SongUNet regressors."""
+    """
+    Gradient explainer for deterministic SongUNet regressors.
 
-    def _attribution_forward(self, inp_norm, batch_dates):
+    Parameters
+    ----------
+    id_dir : str
+        Run directory (``output_dir/run_ID``).
+
+    input_data : dict
+        Predictor configuration, as for ``Explainer``.
+
+    **kwargs : Any
+        Forwarded to ``Explainer.__init__``.
+    """
+
+    def _attribution_forward(
+        self, inp_norm: torch.Tensor, batch_dates: list
+    ) -> torch.Tensor:
         """
         Deterministic SongUNet forward attached to the autograd graph.
 
         Parameters
         ----------
         inp_norm : torch.Tensor
-            (B, C_x, H_x, W_x) normalised predictor leaf tensor.
+            (B, C_x, H_x, W_x) normalised predictor tensor.
+
         batch_dates : list
-            Unused (deterministic model conditions only on ``cond_low``); kept
-            for signature compatibility with the base ``Explainer``.
+            Unused (the deterministic model conditions only on ``cond_low``);
+            kept for signature compatibility with ``Explainer``.
 
         Returns
         -------
-        torch.Tensor : (B, C_y, H_y, W_y) prediction in normalised space.
+        torch.Tensor
+            (B, C_y, H_y, W_y) prediction in normalised space.
         """
         B = inp_norm.shape[0]
         C_y = len(self.vars_y)

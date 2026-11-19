@@ -13,7 +13,7 @@
 #
 # ``srun`` spawns one task per GPU; each task imports d4p, reads SLURM_PROCID
 # / SLURM_LOCALID, joins the NCCL process group, and trains a shard of the
-# dataset. Rank 0 owns checkpoints / MLflow.
+# dataset. Rank 0 writes the checkpoints, the tracker outputs and the log.
 # ============================================================================
 
 #SBATCH --job-name=d4p-ddp

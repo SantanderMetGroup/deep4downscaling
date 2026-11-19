@@ -1,21 +1,21 @@
+# SPDX-License-Identifier: MIT
+
 """
 d4p-tracker: in-house, dependency-free training monitor.
 
-A lightweight alternative to the MLflow integration (see
-``deep4production/utils/mlflow.py``). Instead of logging to an MLflow server,
-d4p-tracker writes monitoring artifacts (figures + CSV) straight to
-``<output_dir>/<run_ID>/outputs/tracker/`` on the local filesystem.
-
-The two backends are mutually exclusive — exactly zero or one may be configured
-in the recipe (enforced in ``cli/train.py``). This module mirrors the
-``default`` + per-variable config convention and the ``get_func_from_string``
-diagnostic-resolution pattern used by ``mlflow.py`` so both feel the same.
+d4p-tracker writes monitoring artifacts (figures and CSV) straight to
+``<output_dir>/<run_ID>/outputs/tracker/`` on the local filesystem. Metrics
+follow the ``default`` + per-variable configuration convention and are resolved
+by name from ``deep4production.utils.diagnostics`` with ``get_func_from_string``.
 
 Output layout
 -------------
-Persistent CSV state lives at the ``tracker/`` root (appended over training);
-every diagnostic epoch gets a self-contained snapshot folder holding *all* of
-that epoch's figures (no extra nesting — the filename carries the detail)::
+Persistent CSV state lives at the ``tracker/`` root (appended over training;
+at the start of a run, ``tracker_truncate_metrics`` removes the metric rows of
+the epochs that will be trained again, so a resumed or rerun training does not
+duplicate them); every diagnostic epoch gets a self-contained snapshot folder
+holding *all* of that epoch's figures (no extra nesting, the filename carries
+the detail)::
 
     tracker/
         losses.csv                       # one row per epoch (data, continuous)
@@ -23,30 +23,33 @@ that epoch's figures (no extra nesting — the filename carries the detail)::
         epoch_0000/
             loss_curve.png
             evolution_<name>_<var>.png   # per-gridpoint min/mean/max so far
+            group_<name>.png             # cross-variable panel (group: true)
             map_<var>_<date>.png         # ground truth vs prediction
         epoch_0010/
             ...
 
-Only three scalars per epoch per metric are persisted (min/mean/max) — never
-the gridpoint fields — so the on-disk footprint stays bounded; each logged
+Only three scalars per epoch per metric are persisted (min/mean/max), never
+the gridpoint fields, so the on-disk footprint stays bounded; each logged
 epoch is drawn as a vertical min->max line with a marker at the spatial mean.
+
+Author: Jorge Baño-Medina
 """
 
-import os
 import csv
+import logging
+import os
 
+import matplotlib
 import numpy as np
+import xarray as xr
 
 # Headless-safe backend: training typically runs on HPC nodes with no display.
-import matplotlib
-
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 
 from deep4production.utils.general import get_func_from_string
-from deep4production.utils.log import get_logger
 
-log = get_logger("tracker")
+logger = logging.getLogger(__name__)
 
 DIAGNOSTIC_MODULE = "deep4production.utils.diagnostics"
 
@@ -55,25 +58,230 @@ DIAGNOSTIC_MODULE = "deep4production.utils.diagnostics"
 _THRESHOLD_INDICES = {"R01", "R20", "Rx1day", "SDII", "P98Wet"}
 
 
-# -------------------------------------------------------------------------
-def _epoch_dir(tracker_dir, epoch):
-    """Create and return the per-epoch snapshot folder ``tracker/epoch_XXXX``."""
+def tracker_write_losses(
+    train_losses: list[float], valid_losses: list[float] | None, tracker_dir: str
+) -> None:
+    """
+    Persist the per-epoch train/validation losses to ``tracker/losses.csv``.
+
+    The file is fully rewritten, one row per epoch. This is cheap, so it is
+    refreshed every epoch; the matching figure is only rendered on diagnostic
+    epochs (see ``tracker_epoch_logs``).
+
+    Parameters
+    ----------
+    train_losses : list[float]
+        Training loss of every epoch so far, indexed by epoch. Epochs whose
+        loss is not available (NaN, e.g. the early epochs of a run resumed from
+        an old checkpoint that kept only the last 100 losses) are written as
+        ``nan``.
+
+    valid_losses : list[float] or None
+        Validation loss of every epoch so far. If None or empty, the
+        ``val_loss`` column is left empty.
+
+    tracker_dir : str
+        Root folder of the tracker. Created if it does not exist.
+    """
+    os.makedirs(tracker_dir, exist_ok=True)
+    have_val = valid_losses is not None and len(valid_losses) > 0
+    with open(os.path.join(tracker_dir, "losses.csv"), "w", newline="") as f:
+        writer = csv.writer(f)
+        writer.writerow(["epoch", "train_loss", "val_loss"])
+        for epoch, tr in enumerate(train_losses):
+            val = valid_losses[epoch] if have_val and epoch < len(valid_losses) else ""
+            writer.writerow([epoch, tr, val])
+
+
+def tracker_truncate_metrics(tracker_dir: str, epoch_init: int) -> None:
+    """
+    Remove the rows with ``epoch >= epoch_init`` from every ``metric_*.csv`` file.
+
+    Called at the start of a training run, so the epochs trained again after a
+    resume, or the rows of a previous run in the same run directory, are not
+    appended a second time.
+
+    Parameters
+    ----------
+    tracker_dir : str
+        Root folder of the tracker. Nothing is done if it does not exist.
+
+    epoch_init : int
+        First epoch of the training run. With 0 every file keeps only its
+        header.
+
+    Returns
+    -------
+    None
+
+    Notes
+    -----
+    Each file is read with the ``csv`` module and written again (to a temporary
+    file that then replaces it) only when at least one row is removed. Rows
+    that are empty or whose ``epoch`` is not an integer (e.g. a line cut by an
+    interrupted run) are removed too. Empty files are left untouched.
+    """
+    if not os.path.isdir(tracker_dir):
+        return
+    for file_name in sorted(os.listdir(tracker_dir)):
+        if not (file_name.startswith("metric_") and file_name.endswith(".csv")):
+            continue
+        csv_path = os.path.join(tracker_dir, file_name)
+        if not os.path.isfile(csv_path):
+            continue
+        with open(csv_path, "r", newline="") as f:
+            rows = list(csv.reader(f))
+        if not rows:
+            continue
+        header, body = rows[0], rows[1:]
+        kept = []
+        for row in body:
+            row_epoch = _metric_row_epoch(row)
+            if row_epoch is not None and row_epoch < epoch_init:
+                kept.append(row)
+        if len(kept) == len(body):
+            continue
+        tmp_path = f"{csv_path}.tmp"
+        with open(tmp_path, "w", newline="") as f:
+            writer = csv.writer(f)
+            writer.writerow(header)
+            writer.writerows(kept)
+        os.replace(tmp_path, csv_path)
+        logger.info(
+            "Tracker: removed %d row(s) with epoch >= %d from %s",
+            len(body) - len(kept),
+            epoch_init,
+            file_name,
+        )
+
+
+def _metric_row_epoch(row: list[str]) -> int | None:
+    """
+    Read the epoch of one row of a metric CSV.
+
+    Parameters
+    ----------
+    row : list[str]
+        Row as returned by ``csv.reader``; the epoch is the first field.
+
+    Returns
+    -------
+    int or None
+        The epoch, or None when the row is empty or its first field is not an
+        integer.
+    """
+    if not row:
+        return None
+    try:
+        return int(row[0])
+    except ValueError:
+        return None
+
+
+def tracker_epoch_logs(
+    tgt: xr.Dataset,
+    prd: xr.Dataset,
+    vars: list[str],
+    tracker_dir: str,
+    epoch: int,
+    train_losses: list[float],
+    valid_losses: list[float] | None = None,
+    metrics_info: dict | None = None,
+    maps_info: dict | None = None,
+    tgt_model: xr.Dataset | None = None,
+    prd_model: xr.Dataset | None = None,
+) -> None:
+    """
+    Render a full per-epoch snapshot into ``tracker/epoch_XXXX/``.
+
+    The snapshot holds the loss curve, the per-gridpoint metric-evolution
+    figures and the random-date ground-truth vs. prediction maps. Persistent
+    metric CSVs are appended at the tracker root. Called on diagnostic epochs
+    only.
+
+    Parameters
+    ----------
+    tgt : xr.Dataset
+        Target fields in physical units.
+
+    prd : xr.Dataset
+        Predicted fields in physical units.
+
+    vars : list[str]
+        Variables to log.
+
+    tracker_dir : str
+        Root folder of the tracker.
+
+    epoch : int
+        Current epoch.
+
+    train_losses : list[float]
+        Training loss of every epoch so far.
+
+    valid_losses : list[float], optional
+        Validation loss of every epoch so far. If not provided, only the
+        training curve is drawn.
+
+    metrics_info : dict, optional
+        Metric configuration (``default`` + per-variable entries, see
+        ``_parse_metric_entry``). If not provided, no metric is logged.
+
+    maps_info : dict, optional
+        Map configuration (``num_dates``, ``seed``, ``diff``, ``cmap``,
+        ``set_extent``). If not provided, no map is drawn.
+
+    tgt_model : xr.Dataset, optional
+        Target fields in the model's normalized [-1,1] space, used by metrics
+        declared with ``space: model``.
+
+    prd_model : xr.Dataset, optional
+        Predicted fields in the model's normalized space. Maps always use the
+        physical fields.
+    """
+    fig_dir = _epoch_dir(tracker_dir, epoch)
+    _plot_losses(train_losses, valid_losses, fig_dir)
+    if metrics_info is not None:
+        _metric_logs(
+            tgt, prd, tgt_model, prd_model, vars, metrics_info, tracker_dir, fig_dir, epoch
+        )
+    if maps_info is not None:
+        _map_logs(tgt, prd, vars, maps_info, fig_dir, epoch)
+
+
+def _epoch_dir(tracker_dir: str, epoch: int) -> str:
+    """
+    Create the per-epoch snapshot folder ``tracker/epoch_XXXX``.
+
+    Parameters
+    ----------
+    tracker_dir : str
+        Root folder of the tracker.
+
+    epoch : int
+        Current epoch.
+
+    Returns
+    -------
+    str
+        Path of the snapshot folder.
+    """
     path = os.path.join(tracker_dir, f"epoch_{epoch:04d}")
     os.makedirs(path, exist_ok=True)
     return path
 
 
-# -------------------------------------------------------------------------
-def _parse_metric_entry(entry):
+def _parse_metric_entry(entry: str | list | tuple | dict) -> tuple:
     """
-    Translate one configured metric entry into
-    ``(display_name, diagnostic, index, take_abs, space, group)``.
+    Translate one configured metric entry into its components.
 
-    Accepted forms (same ``default`` + per-variable convention as MLflow):
-      * ``"rmse"``                       -> diagnostic only
-      * ``["Mean", "bias"]``             -> [index, diagnostic]
-      * ``{diagnostic: bias, index: Mean, abs: true, space: model, group: true}``
-        (dict form, the only one exposing ``abs`` / ``space`` / ``group`` / ``name``)
+    Accepted forms:
+
+    - ``"rmse"``: diagnostic only.
+    - ``["Mean", "bias"]``: [index, diagnostic].
+    - ``{diagnostic: bias, index: Mean, abs: true, space: model, group: true}``:
+      dict form, the only one exposing ``abs``, ``space``, ``group`` and
+      ``name``.
 
     ``abs`` takes the absolute value of the per-gridpoint field *before* the
     spatial min/mean/max reduction (e.g. mean |bias| instead of mean signed
@@ -85,6 +293,16 @@ def _parse_metric_entry(entry):
 
     ``group`` (model-space cross-variable metrics) replaces the per-variable
     panel with a single combined panel overlaying every variable.
+
+    Parameters
+    ----------
+    entry : str, list, tuple or dict
+        The configured metric entry.
+
+    Returns
+    -------
+    tuple
+        ``(display_name, diagnostic, index, take_abs, space, group)``.
     """
     name = None
     take_abs = False
@@ -111,9 +329,24 @@ def _parse_metric_entry(entry):
     return name, str(diagnostic), index, take_abs, space, group
 
 
-# -------------------------------------------------------------------------
-def _resolve_metric_entries(metrics_info, var):
-    """Collect the metric entries applying to ``var`` (default + per-variable)."""
+def _resolve_metric_entries(metrics_info: dict, var: str) -> list:
+    """
+    Collect the metric entries applying to a variable.
+
+    Parameters
+    ----------
+    metrics_info : dict
+        Metric configuration with an optional ``default`` list and optional
+        per-variable lists.
+
+    var : str
+        Variable name.
+
+    Returns
+    -------
+    list
+        The ``default`` entries followed by the entries of ``var``.
+    """
     entries = []
     if "default" in metrics_info:
         entries.extend(metrics_info["default"])
@@ -122,26 +355,25 @@ def _resolve_metric_entries(metrics_info, var):
     return entries
 
 
-# -------------------------------------------------------------------------
-def tracker_write_losses(train_losses, valid_losses, tracker_dir):
+def _plot_losses(
+    train_losses: list[float], valid_losses: list[float] | None, fig_dir: str
+) -> None:
     """
-    Persist per-epoch train/val losses to ``tracker/losses.csv`` (full rewrite,
-    one row per epoch). Cheap, so it is refreshed every epoch — the matching
-    figure is only rendered on diagnostic epochs (see ``tracker_epoch_logs``).
+    Render the loss curve (train and optional validation) into
+    ``fig_dir/loss_curve.png``.
+
+    Parameters
+    ----------
+    train_losses : list[float]
+        Training loss of every epoch so far, indexed by epoch. NaN entries
+        (epochs whose loss is not available) leave a gap in the curve.
+
+    valid_losses : list[float] or None
+        Validation loss of every epoch so far. Not drawn if None or empty.
+
+    fig_dir : str
+        Snapshot folder of the epoch.
     """
-    os.makedirs(tracker_dir, exist_ok=True)
-    have_val = valid_losses is not None and len(valid_losses) > 0
-    with open(os.path.join(tracker_dir, "losses.csv"), "w", newline="") as f:
-        writer = csv.writer(f)
-        writer.writerow(["epoch", "train_loss", "val_loss"])
-        for epoch, tr in enumerate(train_losses):
-            val = valid_losses[epoch] if have_val and epoch < len(valid_losses) else ""
-            writer.writerow([epoch, tr, val])
-
-
-# -------------------------------------------------------------------------
-def _plot_losses(train_losses, valid_losses, fig_dir):
-    """Render the loss curve (train + optional val) into the snapshot folder."""
     have_val = valid_losses is not None and len(valid_losses) > 0
     fig, ax = plt.subplots(figsize=(8, 5))
     ax.plot(np.arange(len(train_losses)), train_losses, label="train", color="tab:blue")
@@ -161,9 +393,29 @@ def _plot_losses(train_losses, valid_losses, fig_dir):
     plt.close(fig)
 
 
-# -------------------------------------------------------------------------
-def _append_metric_row(csv_path, epoch, vmin, vmean, vmax):
-    """Append one (epoch, min, mean, max) row, writing the header once."""
+def _append_metric_row(
+    csv_path: str, epoch: int, vmin: float, vmean: float, vmax: float
+) -> None:
+    """
+    Append one (epoch, min, mean, max) row, writing the header once.
+
+    Parameters
+    ----------
+    csv_path : str
+        Path of the metric CSV.
+
+    epoch : int
+        Current epoch.
+
+    vmin : float
+        Minimum across gridpoints.
+
+    vmean : float
+        Mean across gridpoints.
+
+    vmax : float
+        Maximum across gridpoints.
+    """
     new_file = not os.path.exists(csv_path)
     with open(csv_path, "a", newline="") as f:
         writer = csv.writer(f)
@@ -172,9 +424,22 @@ def _append_metric_row(csv_path, epoch, vmin, vmean, vmax):
         writer.writerow([epoch, vmin, vmean, vmax])
 
 
-# -------------------------------------------------------------------------
-def _read_metric_csv(csv_path):
-    """Read back the full (epoch, min, mean, max) history for plotting."""
+def _read_metric_csv(
+    csv_path: str,
+) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+    """
+    Read back the full (epoch, min, mean, max) history of a metric.
+
+    Parameters
+    ----------
+    csv_path : str
+        Path of the metric CSV.
+
+    Returns
+    -------
+    tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]
+        Epochs, minima, means and maxima.
+    """
     epochs, mins, means, maxs = [], [], [], []
     with open(csv_path, "r", newline="") as f:
         for row in csv.DictReader(f):
@@ -185,11 +450,21 @@ def _read_metric_csv(csv_path):
     return np.array(epochs), np.array(mins), np.array(means), np.array(maxs)
 
 
-# -------------------------------------------------------------------------
-def _plot_metric_evolution(csv_path, png_path, title):
+def _plot_metric_evolution(csv_path: str, png_path: str, title: str) -> None:
     """
     Draw the metric history: one vertical line per logged epoch spanning
     min->max across gridpoints, with a marker at the spatial mean.
+
+    Parameters
+    ----------
+    csv_path : str
+        Path of the metric CSV.
+
+    png_path : str
+        Path of the output figure.
+
+    title : str
+        Metric label, used for the y axis and the title.
     """
     epochs, mins, means, maxs = _read_metric_csv(csv_path)
     fig, ax = plt.subplots(figsize=(8, 5))
@@ -221,14 +496,31 @@ def _plot_metric_evolution(csv_path, png_path, title):
     plt.close(fig)
 
 
-# -------------------------------------------------------------------------
-def _plot_metric_group(name, group_vars, tracker_dir, fig_dir):
+def _plot_metric_group(
+    name: str, group_vars: list[str], tracker_dir: str, fig_dir: str
+) -> None:
     """
-    Combined cross-variable panel: overlay the spatial-MEAN evolution of every
-    variable that shares this metric (one colored line per variable, legend by
-    variable name). Reuses the already-persisted ``metric_<name>_<var>.csv``
-    files. Only meaningful for dimensionless (model-space) metrics, where the
-    variables live on a common scale.
+    Draw the combined cross-variable panel ``fig_dir/group_<name>.png``.
+
+    It overlays the spatial-mean evolution of every variable that shares this
+    metric (one line per variable), reusing the already persisted
+    ``metric_<name>_<var>.csv`` files. Only meaningful for dimensionless
+    (model-space) metrics, where the variables live on a common scale. Nothing
+    is written if none of the CSVs exists.
+
+    Parameters
+    ----------
+    name : str
+        Display name of the metric.
+
+    group_vars : list[str]
+        Variables to overlay.
+
+    tracker_dir : str
+        Root folder of the tracker.
+
+    fig_dir : str
+        Snapshot folder of the epoch.
     """
     fig, ax = plt.subplots(figsize=(9, 5))
     plotted = False
@@ -254,18 +546,54 @@ def _plot_metric_group(name, group_vars, tracker_dir, fig_dir):
     plt.close(fig)
 
 
-# -------------------------------------------------------------------------
 def _metric_logs(
-    tgt, prd, tgt_model, prd_model, vars, metrics_info, tracker_dir, fig_dir, epoch
-):
+    tgt: xr.Dataset,
+    prd: xr.Dataset,
+    tgt_model: xr.Dataset | None,
+    prd_model: xr.Dataset | None,
+    vars: list[str],
+    metrics_info: dict,
+    tracker_dir: str,
+    fig_dir: str,
+    epoch: int,
+) -> None:
     """
-    For each variable/diagnostic, compute the per-gridpoint field, reduce it to
-    (min, mean, max) across gridpoints, append those to the persistent per-metric
-    CSV at the tracker root, and (re)draw the evolution figure into ``fig_dir``.
+    Log every configured metric of every variable.
 
-    ``space: model`` entries are computed on the normalized [-1,1] fields
-    (``tgt_model``/``prd_model``). ``group: true`` entries skip the per-variable
-    panel and are instead drawn as one combined cross-variable panel per metric.
+    For each variable/diagnostic, compute the per-gridpoint field, reduce it to
+    (min, mean, max) across gridpoints, append those to the persistent
+    per-metric CSV at the tracker root, and (re)draw the evolution figure into
+    ``fig_dir``. ``group: true`` entries skip the per-variable panel and are
+    instead drawn as one combined cross-variable panel per metric.
+
+    Parameters
+    ----------
+    tgt : xr.Dataset
+        Target fields in physical units.
+
+    prd : xr.Dataset
+        Predicted fields in physical units.
+
+    tgt_model : xr.Dataset or None
+        Target fields in the normalized model space.
+
+    prd_model : xr.Dataset or None
+        Predicted fields in the normalized model space.
+
+    vars : list[str]
+        Variables to log.
+
+    metrics_info : dict
+        Metric configuration.
+
+    tracker_dir : str
+        Root folder of the tracker.
+
+    fig_dir : str
+        Snapshot folder of the epoch.
+
+    epoch : int
+        Current epoch.
     """
     grouped = {}  # metric name -> [vars successfully written], for combined panels
     for var in vars:
@@ -274,41 +602,18 @@ def _metric_logs(
             name, diagnostic, index, take_abs, space, group = _parse_metric_entry(
                 entry
             )
+            fields = _select_space(
+                var, name, diagnostic, index, space, tgt, prd, tgt_model, prd_model
+            )
+            if fields is None:
+                continue
+            t_ds, p_ds = fields
 
-            # --- Pick the field space (physical vs normalized model space) ---
-            if space == "model":
-                if index in _THRESHOLD_INDICES or diagnostic in _THRESHOLD_INDICES:
-                    log.warning(
-                        "[%s] metric %s uses a physical-threshold index in model "
-                        "space; skipping.",
-                        var,
-                        name,
-                    )
-                    continue
-                if tgt_model is None or prd_model is None:
-                    log.warning(
-                        "[%s] metric %s requested model space but none is "
-                        "available; skipping.",
-                        var,
-                        name,
-                    )
-                    continue
-                t_ds, p_ds = tgt_model, prd_model
-            else:
-                t_ds, p_ds = tgt, prd
-
-            kwargs = {"target": t_ds[var], "prediction": p_ds[var], "spatial": True}
-            if index is not None:
-                kwargs["index"] = index
-            field = get_func_from_string(DIAGNOSTIC_MODULE, diagnostic, kwargs=kwargs)
-            values = np.asarray(getattr(field, "values", field), dtype=float)
-            if take_abs:
-                values = np.abs(values)
-            # Drop non-finite gridpoints (e.g. relbias -> inf where target ~ 0)
-            # so a single bad point doesn't blow up the min/max markers.
-            values = np.where(np.isfinite(values), values, np.nan)
+            values = _gridpoint_values(
+                t_ds[var], p_ds[var], diagnostic, index, take_abs
+            )
             if values.size == 0 or np.all(np.isnan(values)):
-                log.warning("[%s] metric %s is empty/all-NaN; skipping.", var, name)
+                logger.warning("[%s] metric %s is empty/all-NaN; skipping.", var, name)
                 continue
 
             csv_path = os.path.join(tracker_dir, f"metric_{name}_{var}.csv")
@@ -327,21 +632,206 @@ def _metric_logs(
                 _plot_metric_evolution(csv_path, png_path, f"{name} [{var}]")
             logged.append(name)
         if logged:
-            log.info("[%s] Tracker metrics logged: %s", var, logged)
+            logger.info("[%s] Tracker metrics logged: %s", var, logged)
 
-    # --- Combined cross-variable panels (one line per variable) ---
     for name, gvars in grouped.items():
         _plot_metric_group(name, gvars, tracker_dir, fig_dir)
-        log.info("Tracker grouped panel: %s (%d vars)", name, len(gvars))
+        logger.info("Tracker grouped panel: %s (%d vars)", name, len(gvars))
 
 
-# -------------------------------------------------------------------------
-def _map_logs(tgt, prd, vars, maps_info, fig_dir, epoch):
+def _select_space(
+    var: str,
+    name: str,
+    diagnostic: str,
+    index: str | None,
+    space: str,
+    tgt: xr.Dataset,
+    prd: xr.Dataset,
+    tgt_model: xr.Dataset | None,
+    prd_model: xr.Dataset | None,
+) -> tuple[xr.Dataset, xr.Dataset] | None:
+    """
+    Pick the target/prediction fields of a metric (physical or model space).
+
+    Parameters
+    ----------
+    var : str
+        Variable name, used in the log messages.
+
+    name : str
+        Display name of the metric, used in the log messages.
+
+    diagnostic : str
+        Name of the diagnostic.
+
+    index : str or None
+        Name of the index, if any.
+
+    space : str
+        ``"model"`` for the normalized fields; any other value selects the
+        physical fields.
+
+    tgt : xr.Dataset
+        Target fields in physical units.
+
+    prd : xr.Dataset
+        Predicted fields in physical units.
+
+    tgt_model : xr.Dataset or None
+        Target fields in the normalized model space.
+
+    prd_model : xr.Dataset or None
+        Predicted fields in the normalized model space.
+
+    Returns
+    -------
+    tuple[xr.Dataset, xr.Dataset] or None
+        Target and prediction, or None (with a warning) when a model-space
+        metric uses a physical-threshold index or no model-space fields are
+        available.
+    """
+    if space != "model":
+        return tgt, prd
+    if index in _THRESHOLD_INDICES or diagnostic in _THRESHOLD_INDICES:
+        logger.warning(
+            "[%s] metric %s uses a physical-threshold index in model "
+            "space; skipping.",
+            var,
+            name,
+        )
+        return None
+    if tgt_model is None or prd_model is None:
+        logger.warning(
+            "[%s] metric %s requested model space but none is "
+            "available; skipping.",
+            var,
+            name,
+        )
+        return None
+    return tgt_model, prd_model
+
+
+def _gridpoint_values(
+    target: xr.DataArray,
+    prediction: xr.DataArray,
+    diagnostic: str,
+    index: str | None,
+    take_abs: bool,
+) -> np.ndarray:
+    """
+    Compute the per-gridpoint field of a diagnostic as a float array.
+
+    Parameters
+    ----------
+    target : xr.DataArray
+        Target field.
+
+    prediction : xr.DataArray
+        Predicted field.
+
+    diagnostic : str
+        Name of a function of ``deep4production.utils.diagnostics``, called
+        with ``spatial=True``.
+
+    index : str or None
+        Name of the index passed to the diagnostic, if any.
+
+    take_abs : bool
+        Whether to take the absolute value of the field.
+
+    Returns
+    -------
+    np.ndarray
+        The field values, with non-finite values replaced by NaN.
+    """
+    prediction = _align_time_stamps(target, prediction)
+    kwargs = {"target": target, "prediction": prediction, "spatial": True}
+    if index is not None:
+        kwargs["index"] = index
+    field = get_func_from_string(DIAGNOSTIC_MODULE, diagnostic, kwargs=kwargs)
+    values = np.asarray(getattr(field, "values", field), dtype=float)
+    if take_abs:
+        values = np.abs(values)
+    # Drop non-finite gridpoints (e.g. relbias -> inf where target ~ 0)
+    # so a single bad point doesn't blow up the min/max markers.
+    values = np.where(np.isfinite(values), values, np.nan)
+    return values
+
+
+def _align_time_stamps(target: xr.DataArray, prediction: xr.DataArray) -> xr.DataArray:
+    """
+    Give the prediction the time stamps of the target when both hold the same
+    calendar days.
+
+    The targets are stamped at midnight and the predictions keep the stamp of
+    their input store (for example 12:00). Diagnostics that subtract the two
+    fields step by step (``rmse``) align them on ``time``, so different stamps
+    would leave no common steps and give NaN.
+
+    Parameters
+    ----------
+    target : xr.DataArray
+        Target field.
+
+    prediction : xr.DataArray
+        Predicted field.
+
+    Returns
+    -------
+    xr.DataArray
+        ``prediction`` with the ``time`` coordinate of ``target`` when the two
+        have the same days in the same order but different stamps; otherwise
+        ``prediction`` unchanged.
+    """
+    if "time" not in target.coords or "time" not in prediction.coords:
+        return prediction
+    t_time = np.atleast_1d(target["time"].values)
+    p_time = np.atleast_1d(prediction["time"].values)
+    if t_time.shape != p_time.shape or np.array_equal(t_time, p_time):
+        return prediction
+    same_days = np.array_equal(
+        t_time.astype("datetime64[D]"), p_time.astype("datetime64[D]")
+    )
+    if not same_days or "time" not in prediction.dims:
+        return prediction
+    return prediction.assign_coords(time=target["time"].values)
+
+
+def _map_logs(
+    tgt: xr.Dataset,
+    prd: xr.Dataset,
+    vars: list[str],
+    maps_info: dict,
+    fig_dir: str,
+    epoch: int,
+) -> None:
     """
     Plot ground-truth vs. prediction maps for a few random validation dates.
 
     The dates are drawn with a fixed seed so the *same* dates are reused every
     epoch, making snapshots directly comparable across training.
+
+    Parameters
+    ----------
+    tgt : xr.Dataset
+        Target fields in physical units.
+
+    prd : xr.Dataset
+        Predicted fields in physical units.
+
+    vars : list[str]
+        Variables to plot.
+
+    maps_info : dict
+        Map configuration: ``num_dates`` (default 3), ``seed`` (default 42),
+        ``diff`` (default True), ``cmap`` (default ``"YlGnBu"``) and
+        ``set_extent`` (default False).
+
+    fig_dir : str
+        Snapshot folder of the epoch.
+
+    epoch : int
+        Current epoch, shown in the figure title.
     """
     from deep4production.viz.spatial import plot_date_from_1D_spatial_field
 
@@ -356,13 +846,15 @@ def _map_logs(tgt, prd, vars, maps_info, fig_dir, epoch):
         times = np.asarray(tgt_da["time"].values)
         n = min(num_dates, len(times))
         rng = np.random.default_rng(seed)
-        dates = times[np.sort(rng.choice(len(times), size=n, replace=False))]
-        for date in dates:
-            date_str = str(date)[:10]
+        # Target and prediction are aligned by position, so the time step is
+        # selected by index: their time coordinates may not match exactly.
+        time_indices = np.sort(rng.choice(len(times), size=n, replace=False))
+        for time_index in time_indices:
+            date_str = str(times[time_index])[:10]
             fig = plot_date_from_1D_spatial_field(
                 data=[tgt_da, prd_da],
                 set_extent=set_extent,
-                date=date,
+                time_index=int(time_index),
                 cmap=cmap,
                 titles=["Ground truth", "Prediction"],
                 suptitle=f"{var} — {date_str} (epoch {epoch})",
@@ -374,38 +866,4 @@ def _map_logs(tgt, prd, vars, maps_info, fig_dir, epoch):
                 dpi=150,
             )
             plt.close(fig)
-        log.info("[%s] Tracker maps logged: %d dates", var, n)
-
-
-# -------------------------------------------------------------------------
-def tracker_epoch_logs(
-    tgt,
-    prd,
-    vars,
-    tracker_dir,
-    epoch,
-    train_losses,
-    valid_losses=None,
-    metrics_info=None,
-    maps_info=None,
-    tgt_model=None,
-    prd_model=None,
-):
-    """
-    Render a full per-epoch snapshot into ``tracker/epoch_XXXX/``: the loss
-    curve, the per-gridpoint metric-evolution figures, and the random-date
-    ground-truth vs. prediction maps. Persistent metric CSVs are appended at
-    the tracker root. Called on diagnostic epochs only.
-
-    ``tgt_model``/``prd_model`` are the same fields in the model's normalized
-    [-1,1] space, used by metrics declared with ``space: model``. Maps always use
-    the physical fields.
-    """
-    fig_dir = _epoch_dir(tracker_dir, epoch)
-    _plot_losses(train_losses, valid_losses, fig_dir)
-    if metrics_info is not None:
-        _metric_logs(
-            tgt, prd, tgt_model, prd_model, vars, metrics_info, tracker_dir, fig_dir, epoch
-        )
-    if maps_info is not None:
-        _map_logs(tgt, prd, vars, maps_info, fig_dir, epoch)
+        logger.info("[%s] Tracker maps logged: %d dates", var, n)

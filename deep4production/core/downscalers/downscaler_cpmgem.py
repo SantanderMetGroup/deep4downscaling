@@ -1,90 +1,134 @@
-"""
-Downscaler for CPMGEM: diffusion-based climate downscaling via reverse sub-VP SDE.
+# SPDX-License-Identifier: MIT
 
-Implements the Euler-Maruyama reverse-SDE sampler that is the exact time-reversal
-of the forward process used in trainer_cpmgem.  Sub-VP SDE (Song et al. 2021,
-Appx. B / Addison et al. 2024, arXiv:2407.14158 / mlde):
+"""
+Downscaler for CPMGEM: diffusion-based downscaling through a reverse sub-VP SDE.
+
+Implements the Euler-Maruyama reverse-SDE sampler that is the time reversal of
+the forward process used in ``trainer_cpmgem``. Sub-VP SDE (Song et al. 2021,
+Appx. B; Addison et al. 2024, arXiv:2407.14158, mlde):
 
     B(t)    = β_min·t + ½(β_max − β_min)·t²
     f(y, t) = −½ β(t) y                              (forward drift)
     g²(t)   = β(t)·(1 − e^{−2B(t)})                  (forward diffusion², sub-VP)
-    σ(t)    = 1 − e^{−B(t)}                           (marginal std, sub-VP)
+    σ(t)    = 1 − e^{−B(t)}                          (marginal std, sub-VP)
 
 The reverse SDE drift is f − g²·∇log p with score = −ε̂/σ, giving
 
     drift_rev = −½β y + g²·ε̂/σ
-              = −½β y + β·(1 + e^{−B})·ε̂                (using 1−e^{−2B} = (1−e^{−B})(1+e^{−B}))
+              = −½β y + β·(1 + e^{−B})·ε̂   (using 1−e^{−2B} = (1−e^{−B})(1+e^{−B}))
 
 Reverse Euler-Maruyama step (time decreasing, step size h > 0; equivalent to
-yang-song's EulerMaruyamaPredictor with dt = −1/N):
+Song's EulerMaruyamaPredictor with dt = −1/N):
 
-    y_{t-h} = y_t  +  h · [+½β(t) y_t  −  β(t)(1 + e^{−B(t)}) ε̂]  +  √(g²(t)·h) · z
+    y_{t-h} = y_t + h · [+½β(t) y_t − β(t)(1 + e^{−B(t)}) ε̂] + √(g²(t)·h) · z
 
-where ε̂ = CPMGEM(y_t, x_cond, t · 999),  z ∼ N(0, I).
-The 999 factor matches the score_sde_pytorch / mlde convention for continuous
-sub-VP positional embeddings (the network's noise label is rescaled to span the
-[0, 999] grid the sinusoidal PE was designed for) and must agree with the
-rescaling applied at training time in trainer_cpmgem.
+where ε̂ = CPMGEM(y_t, x_cond, t · 999) and z ∼ N(0, I). The 999 factor matches
+the score_sde_pytorch / mlde convention for continuous sub-VP positional
+embeddings (the noise label is rescaled to the [0, 999] grid the sinusoidal
+embedding was designed for) and must agree with the rescaling applied at
+training time in ``trainer_cpmgem``.
 
-Authors:
-    Jorge Baño-Medina
+Author: Jorge Baño-Medina
 """
+
+import logging
 
 import numpy as np
 import torch
 
-## Deep4production
-from deep4production.core.downscalers.downscaler import downscaler
-from deep4production.utils.log import get_logger
+from deep4production.core.downscalers.downscaler import Downscaler
 
-log = get_logger("downscaler.cpmgem")
+logger = logging.getLogger(__name__)
 
 
-##################################################################################################################################
-class downscaler_custom(downscaler):
+class CPMGEMDownscaler(Downscaler):
     """
-    CPMGEM downscaler: replaces the single deterministic forward pass of the base
-    class with a full reverse-diffusion sampling chain.
+    CPMGEM downscaler: replaces the single deterministic forward pass of the
+    base class with a reverse-diffusion sampling chain per ensemble member.
 
-    Inherits all dataset / preprocessing / postprocessing logic from the base
-    downscaler.  Only ``downscale`` and the sampling helpers are new.
+    Inherits all data, preprocessing and postprocessing logic from
+    :class:`~deep4production.core.downscalers.downscaler.Downscaler`.
 
-    Extra constructor argument (forwarded via ``d4p_downscaler.kwargs`` in the
-    inference YAML):
+    Parameters
+    ----------
+    id_dir : str
+        Run directory.
 
-        sampling_params (dict, optional):
-            num_steps (int)   – number of reverse SDE steps       (default: 500)
-            beta_min  (float) – β at t=0; must match training      (from metadata)
-            beta_max  (float) – β at t=1; must match training      (from metadata)
-            t_min     (float) – lower bound for t at sampling      (default: 1e-3)
-            denoise   (bool)  – noise-free final step for sharper output (default: True)
+    input_data : dict
+        Predictor configuration.
+
+    model_file : str, optional
+        Checkpoint filename. By default None.
+
+    saving_info : dict, optional
+        Output configuration. By default None.
+
+    ensemble_size : int, optional
+        Number of ensemble members (independent sampling chains). By default 1.
+
+    graph : dict, optional
+        Graph configuration (unused by this model). By default None.
+
+    forcing_data : dict, optional
+        Forcing configuration, used as high-resolution conditioning
+        (``cond_high``, e.g. orography). By default None.
+
+    sampling_params : dict, optional
+        Sampler options, passed through ``d4p_downscaler.kwargs`` in the
+        inference recipe:
+
+        - ``num_steps`` (int): number of reverse SDE steps. Default 500.
+        - ``beta_min`` (float): β at t=0; must match training. Default from
+          the metadata (``training_params.noise_params``), else 0.1.
+        - ``beta_max`` (float): β at t=1; must match training. Default from
+          the metadata, else 20.0.
+        - ``t_min`` (float): lowest t reached by the sampler. Default 1e-3.
+        - ``denoise`` (bool): noise-free final step for a sharper output.
+          Default True.
+
+        By default None (all defaults).
+
+    physical_bounds : dict, optional
+        Per-variable clamp in physical space. By default None.
+
+    unit_conversion : dict, optional
+        Per-variable unit conversion at write time. By default None.
+
+    normalizer_x : dict, optional
+        Predictor normalizer override. By default None.
+
+    normalizer_y : dict, optional
+        Predictand normalizer override. By default None.
+
+    normalizer_f : dict, optional
+        Forcing normalizer override. By default None.
 
     Notes
     -----
-    ``beta_min`` and ``beta_max`` are read automatically from the checkpoint
-    metadata saved by ``trainer_cpmgem``; override only if you know what you
-    are doing. ``t_min`` is *decoupled* from training: at training time the
-    SDE is sampled down to 1e-5, but the score correction g²·ε̂/σ blows up as
-    σ → 0, so reverse sampling stops early at 1e-3 (mlde / score_sde_pytorch
-    default). Override via ``sampling_params.t_min`` if needed.
+    ``t_min`` is decoupled from training: at training time the SDE is sampled
+    down to 1e-5, but the score correction g²·ε̂/σ blows up as σ → 0, so the
+    reverse sampling stops at 1e-3 (mlde / score_sde_pytorch default).
     """
 
     def __init__(
         self,
-        id_dir,
-        input_data,
-        model_file=None,
-        saving_info=None,
-        ensemble_size=1,
-        graph=None,
-        forcing_data=None,
-        sampling_params=None,
-        physical_bounds=None,
-        unit_conversion=None,
-        normalizer_x=None,
-        normalizer_y=None,
-        normalizer_f=None,
-    ):
+        id_dir: str,
+        input_data: dict,
+        model_file: str | None = None,
+        saving_info: dict | None = None,
+        ensemble_size: int = 1,
+        graph: dict | None = None,
+        forcing_data: dict | None = None,
+        sampling_params: dict | None = None,
+        physical_bounds: dict | None = None,
+        unit_conversion: dict | None = None,
+        normalizer_x: dict | None = None,
+        normalizer_y: dict | None = None,
+        normalizer_f: dict | None = None,
+    ) -> None:
+        """
+        Initialize the downscaler. See the class docstring for the parameters.
+        """
         super().__init__(
             id_dir=id_dir,
             input_data=input_data,
@@ -100,12 +144,6 @@ class downscaler_custom(downscaler):
             normalizer_f=normalizer_f,
         )
 
-        # ── SDE / sampler parameters ──────────────────────────────────────────
-        # beta_min/beta_max are read from training metadata (must match) but
-        # t_min is *decoupled*: training samples t ∈ [1e-5, 1] for coverage,
-        # while reverse sampling stops at 1e-3 to avoid the σ → 0 blow-up of
-        # the score correction g²·ε̂/σ (mlde / score_sde_pytorch convention).
-        # YAML sampling_params can override any of these.
         meta_noise = self.metadata.get("training_params", {}).get("noise_params", {})
         sp = sampling_params or {}
 
@@ -115,7 +153,7 @@ class downscaler_custom(downscaler):
         self.num_steps = int(sp.get("num_steps", 500))
         self.denoise = bool(sp.get("denoise", True))
 
-        log.info(
+        logger.info(
             "CPMGEM sampler: beta_min=%g beta_max=%g t_min=%g steps=%d denoise=%s",
             self.beta_min,
             self.beta_max,
@@ -124,103 +162,35 @@ class downscaler_custom(downscaler):
             self.denoise,
         )
 
-    # ─────────────────────────────────────────────────────────────────────────
-    def _sde_coeffs(self, t: torch.Tensor):
-        """
-        Sub-VP SDE coefficients at a scalar time t.
-
-        Returns
-        -------
-        beta_t : scalar – β(t)
-        g2     : scalar – g²(t) = β(t)(1 − e^{−2B(t)})            (sub-VP)
-        std_t  : scalar – σ(t)  = 1 − e^{−B(t)}                   (sub-VP)
-        """
-        beta_t = self.beta_min + (self.beta_max - self.beta_min) * t
-        B_t = self.beta_min * t + 0.5 * (self.beta_max - self.beta_min) * t**2
-        exp_neg_B = torch.exp(-B_t)
-        std_t = (1.0 - exp_neg_B).clamp(min=1e-10)
-        g2 = beta_t * (1.0 - exp_neg_B * exp_neg_B)
-        return beta_t, g2, std_t
-
-    # ─────────────────────────────────────────────────────────────────────────
-    @torch.inference_mode()
-    def _reverse_step(
-        self,
-        y_t: torch.Tensor,
-        x_cond: torch.Tensor,
-        t_scalar: torch.Tensor,
-        dt: float,
-        model,
-        add_noise: bool = True,
-        f_cond: torch.Tensor = None,
-    ) -> torch.Tensor:
-        """
-        One Euler-Maruyama reverse-SDE step: t → t − dt.
-
-        Parameters
-        ----------
-        y_t      : (B, C_y, H_y, W_y)  noisy sample at time t
-        x_cond   : (B, C_x, H_x, W_x)  low-res conditioning (constant across steps)
-        t_scalar : scalar tensor         current time
-        dt       : float                 step size (positive)
-        model    : CPMGEM instance
-        add_noise: bool                  whether to add stochastic noise term
-        f_cond   : (B, C_f, H_y, W_y) or None  high-res conditioning (cond_high,
-                   e.g. orography); constant across steps. None when the model
-                   was trained without forcings (cond_high_channels=0).
-
-        Returns
-        -------
-        y_{t-dt} : (B, C_y, H_y, W_y)
-        """
-        B = y_t.shape[0]
-        t_batch = t_scalar.expand(B)  # (B,)
-
-        # Predict noise  ε̂ = model(y_t, cond_low=x_cond, cond_high=f_cond, t · 999)
-        # SongUNet signature: (x, t, cond_low, cond_high). The 999 factor
-        # rescales the continuous noise label to the integer-positional-encoding
-        # grid the network was trained on (mlde / score_sde_pytorch convention,
-        # applied identically in trainer_cpmgem). cond_high carries high-res
-        # forcings already at predictand resolution (None when unused).
-        t_label = t_batch * 999.0
-        eps_pred = model(x=y_t, t=t_label, cond_low=x_cond, cond_high=f_cond)
-
-        # SDE coefficients at current t
-        beta_t, g2, std_t = self._sde_coeffs(t_scalar)
-
-        # Reverse Euler-Maruyama step (yang-song convention with dt < 0,
-        # rewritten with positive `dt` here as a forward step in reverse time):
-        #   y_{t-h} = y_t + h · (½β y_t − g²·ε̂/σ) + √(g²·h)·z
-        # The +½β·y_t term grows |y| back from noise toward data; the
-        # −g²·ε̂/σ term applies the score correction (= β·(1+e^{−B})·ε̂ for
-        # sub-VP after using 1−e^{−2B} = (1−e^{−B})(1+e^{−B})).
-        y_next = y_t + dt * (0.5 * beta_t * y_t - g2 * (eps_pred / std_t))
-
-        if add_noise:
-            noise_std = torch.sqrt((g2 * dt).clamp(min=0.0))
-            y_next = y_next + noise_std * torch.randn_like(y_t)
-
-        return y_next
-
-    # ─────────────────────────────────────────────────────────────────────────
     @torch.inference_mode()
     def sample(
-        self, x_cond: torch.Tensor, model, f_cond: torch.Tensor = None
+        self,
+        x_cond: torch.Tensor,
+        model: torch.nn.Module,
+        f_cond: torch.Tensor | None = None,
     ) -> torch.Tensor:
         """
-        Full reverse-diffusion chain: y_T ∼ N(0, I)  →  y_0.
+        Run the full reverse-diffusion chain, from y_1 ∼ N(0, I) to y_0.
 
         Parameters
         ----------
-        x_cond : (B, C_x, H_x, W_x)  preprocessed low-res conditioning (batch of dates)
-        model  : CPMGEM
-        f_cond : (B, C_f, H_y, W_y) or None  high-res conditioning (cond_high,
-                 e.g. orography), shared across every reverse-SDE step and every
-                 ensemble member. None when the model was trained without forcings.
+        x_cond : torch.Tensor
+            ``(B, C_x, H_x, W_x)`` normalized low-resolution conditioning for a
+            batch of dates.
+
+        model : torch.nn.Module
+            CPMGEM (SongUNet) model.
+
+        f_cond : torch.Tensor, optional
+            ``(B, C_f, H_y, W_y)`` high-resolution conditioning (``cond_high``,
+            e.g. orography), shared across every step. By default None (model
+            trained without forcings).
 
         Returns
         -------
-        (B, C_y, H_y, W_y)  — all B dates sampled in parallel on the GPU
+        torch.Tensor
+            ``(B, C_y, H_y, W_y)`` sample in normalized space; all B dates are
+            sampled in parallel.
         """
         B = x_cond.shape[0]
         C_y = len(self.vars_y)
@@ -230,15 +200,15 @@ class downscaler_custom(downscaler):
         dt = float((1.0 - self.t_min) / self.num_steps)
 
         for i, t in enumerate(ts[:-1]):
-            # Suppress noise on the very last step when denoise=True.
-            # This "tweedie" denoising step reduces residual variance.
+            # With denoise=True the last step adds no noise (Tweedie-style
+            # denoising), which reduces the residual variance.
             last_step = i == self.num_steps - 1
             add_noise = not (last_step and self.denoise)
             y_t = self._reverse_step(
                 y_t, x_cond, t, dt, model, add_noise=add_noise, f_cond=f_cond
             )
 
-        log.debug(
+        logger.debug(
             "y_0 min=%.3f max=%.3f mean=%.3f std=%.3f",
             float(y_t.min()),
             float(y_t.max()),
@@ -247,90 +217,151 @@ class downscaler_custom(downscaler):
         )
         return y_t
 
-    # ─────────────────────────────────────────────────────────────────────────
-    def _predict_block(self, dates, model, batch_size=1, verbose=True):
+    def _sde_coeffs(
+        self, t: torch.Tensor
+    ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
         """
-        CPMGEM inference over ``dates``: runs reverse-diffusion sampling.
-
-        Loop structure: date-outer, member-inner.
-          - For each date batch: preprocess the low-res conditioning ONCE.
-          - Then for each ensemble member: run a fresh reverse-SDE chain
-            with independent Gaussian noise.
-
-        Returns ``(M, T, C, G)`` — one entry per ensemble member, since each
-        chain draws independent noise. Chunking, dataset construction and
-        writing are handled by the base class ``downscale``.
+        Sub-VP SDE coefficients at time ``t``.
 
         Parameters
         ----------
-        batch_size : int
-            Number of dates whose reverse-diffusion chains run in parallel on
-            the GPU. All B chains share the same num_steps SDE iterations.
-        """
-        T = len(dates)
-        M = self.ensemble_size
-        n_batches = (T + batch_size - 1) // batch_size
+        t : torch.Tensor
+            Scalar time in [t_min, 1].
 
-        # Per-member numpy buffers.
+        Returns
+        -------
+        beta_t : torch.Tensor
+            β(t).
+
+        g2 : torch.Tensor
+            g²(t) = β(t)(1 − e^{−2B(t)}).
+
+        std_t : torch.Tensor
+            σ(t) = 1 − e^{−B(t)}, clamped to at least 1e-10.
+        """
+        beta_t = self.beta_min + (self.beta_max - self.beta_min) * t
+        B_t = self.beta_min * t + 0.5 * (self.beta_max - self.beta_min) * t**2
+        exp_neg_B = torch.exp(-B_t)
+        std_t = (1.0 - exp_neg_B).clamp(min=1e-10)
+        g2 = beta_t * (1.0 - exp_neg_B * exp_neg_B)
+        return beta_t, g2, std_t
+
+    @torch.inference_mode()
+    def _reverse_step(
+        self,
+        y_t: torch.Tensor,
+        x_cond: torch.Tensor,
+        t_scalar: torch.Tensor,
+        dt: float,
+        model: torch.nn.Module,
+        add_noise: bool = True,
+        f_cond: torch.Tensor | None = None,
+    ) -> torch.Tensor:
+        """
+        One Euler-Maruyama reverse-SDE step, from t to t − dt.
+
+        Parameters
+        ----------
+        y_t : torch.Tensor
+            ``(B, C_y, H_y, W_y)`` noisy sample at time t.
+
+        x_cond : torch.Tensor
+            ``(B, C_x, H_x, W_x)`` low-resolution conditioning.
+
+        t_scalar : torch.Tensor
+            Scalar current time.
+
+        dt : float
+            Positive step size.
+
+        model : torch.nn.Module
+            CPMGEM (SongUNet) model.
+
+        add_noise : bool, optional
+            Whether to add the stochastic term. By default True.
+
+        f_cond : torch.Tensor, optional
+            ``(B, C_f, H_y, W_y)`` high-resolution conditioning. By default
+            None.
+
+        Returns
+        -------
+        torch.Tensor
+            ``(B, C_y, H_y, W_y)`` sample at time t − dt.
+
+        Notes
+        -----
+        The step is ``y_{t-h} = y_t + h·(½β y_t − g²·ε̂/σ) + √(g²·h)·z``. The
+        +½β·y_t term grows |y| back from noise towards data and −g²·ε̂/σ is the
+        score correction.
+        """
+        B = y_t.shape[0]
+        t_batch = t_scalar.expand(B)  # (B,)
+
+        # Same noise-label rescaling as in trainer_cpmgem.
+        t_label = t_batch * 999.0
+        eps_pred = model(x=y_t, t=t_label, cond_low=x_cond, cond_high=f_cond)
+
+        beta_t, g2, std_t = self._sde_coeffs(t_scalar)
+
+        y_next = y_t + dt * (0.5 * beta_t * y_t - g2 * (eps_pred / std_t))
+
+        if add_noise:
+            noise_std = torch.sqrt((g2 * dt).clamp(min=0.0))
+            y_next = y_next + noise_std * torch.randn_like(y_t)
+
+        return y_next
+
+    def _predict_block(
+        self,
+        dates: list[str],
+        model: torch.nn.Module,
+        batch_size: int = 1,
+        verbose: bool = True,
+    ) -> np.ndarray:
+        """
+        Run reverse-diffusion sampling over ``dates``.
+
+        For each batch of dates the conditioning is preprocessed once, then
+        each ensemble member runs a fresh reverse-SDE chain with independent
+        noise.
+
+        Parameters
+        ----------
+        dates : list[str]
+            Target dates.
+
+        model : torch.nn.Module
+            CPMGEM (SongUNet) model.
+
+        batch_size : int, optional
+            Number of dates whose chains run in parallel on the GPU. By
+            default 1.
+
+        verbose : bool, optional
+            Whether to log every batch. By default True.
+
+        Returns
+        -------
+        np.ndarray
+            ``(M, T, C, G)`` predictions in physical space, one stochastic
+            realization per member.
+        """
+        M = self.ensemble_size
         member_buffers = [[] for _ in range(M)]
 
-        for b_idx in range(n_batches):
-            i = b_idx * batch_size
-            batch_dates = dates[i : i + batch_size]
-            if verbose:
-                log.info(
-                    "Batch %d/%d: %s → %s (%d dates) x %d member(s)",
-                    b_idx + 1,
-                    n_batches,
-                    batch_dates[0],
-                    batch_dates[-1],
-                    len(batch_dates),
-                    M,
-                )
+        for _, batch_dates in self._iter_date_batches(
+            dates, batch_size, verbose, n_members=M
+        ):
+            inp = self._prepare_predictors(batch_dates)  # (B, C_x, H_x, W_x)
+            f_cond = self._prepare_forcings(batch_dates)  # (B, C_f, H_y, W_y) or None
 
-            # ── Preprocess once per date batch ───────────────────────────────
-            inp = self._stack_to_device(
-                [self._preprocess_single_date(d) for d in batch_dates]
-            )  # (B, C_x, H_x, W_x)
-
-            # ── GPU-side input normalization (mirrors trainer_cpmgem) ─────────
-            # The diffusion UNet was trained on normalized predictors via
-            # trainer_cpmgem._normalize_inputs(x=x, y=y); inference must apply
-            # the same affine before the reverse-SDE chain.
-            if self.norm_x is not None:
-                inp = self.norm_x(inp)
-
-            # ── High-res conditioning (cond_high), e.g. orography ─────────────
-            # Preprocessed once per date batch and shared across all members and
-            # all reverse-SDE steps. Mirrors trainer_cpmgem normalization (norm_f).
-            # None when the model was trained without forcings.
-            f_cond = None
-            if self.forcing_data is not None:
-                f_cond = self._stack_to_device(
-                    [self._preprocess_forcing_date(d) for d in batch_dates]
-                )  # (B, C_f, H_y, W_y)
-                if self.norm_f is not None:
-                    f_cond = self.norm_f(f_cond)
-
-            # ── Reverse diffusion: one chain per member ──────────────────────
             for member in range(M):
                 with self._amp_ctx():
-                    p_torch = self.sample(
-                        x_cond=inp, model=model, f_cond=f_cond
-                    )  # (B, C_y, H_y, W_y)
-                # Sample is in normalized y-space (target was normalized at
-                # training time); denormalize on GPU so it arrives in
-                # operator-applied space, which is what _postprocess_numpy
-                # expects (operator inverse runs on CPU).
-                if self.norm_y is not None:
-                    p_torch = self.norm_y.inverse_transform(p_torch.float())
-                p_cpu = self._async_d2h(p_torch.float())
-                if self._cuda:
-                    torch.cuda.synchronize()
-                member_buffers[member].append(self._postprocess_numpy(p_cpu.numpy()))
-                del p_torch, p_cpu
+                    p_torch = self.sample(x_cond=inp, model=model, f_cond=f_cond)
+                member_buffers[member].append(self._prediction_to_numpy(p_torch))
+                del p_torch
 
             del inp, f_cond
 
-        # (M, T, C, G) — one stochastic realization per member.
         return np.stack([np.concatenate(buf, axis=0) for buf in member_buffers])

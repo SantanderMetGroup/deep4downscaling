@@ -1,44 +1,116 @@
-## Load libraries
+# SPDX-License-Identifier: MIT
+
+"""
+Console script ``d4p-explain``: gradient-based input attribution of a trained
+model, as described in a YAML recipe. The attribution maps are written to
+``id_dir/outputs/xai/``.
+
+Usage: ``d4p-explain path/to/recipe.yaml``
+
+Author: Jorge Baño-Medina
+"""
+
+import logging
 import os
 import sys
+
 import yaml
+
 from deep4production.utils.general import get_func_from_string
-from deep4production.utils.log import setup_logging, get_logger
+from deep4production.utils.log import setup_logging
 from deep4production.utils.paths import resolve_id_dir
 
+logger = logging.getLogger(__name__)
 
-def main():
+
+def main() -> None:
     """
-    Main entry point for the D4P explain (input-attribution) console script.
-    Purpose: Loads configuration from YAML, initializes an explainer, and runs
-        gradient-based input attribution, writing maps to id_dir/outputs/xai/.
-    Parameters:
-        None (reads sys.argv for config file path)
-    Returns:
-        None
+    Entry point of ``d4p-explain``.
+
+    Reads the recipe given as ``sys.argv[1]``, builds the explainer and runs
+    the attribution. The run directory is ``id_dir = output_dir/run_ID``, the
+    same as in training and inference: the checkpoint is read from
+    ``id_dir/outputs/models/`` and the maps are written to
+    ``id_dir/outputs/xai/``.
+
+    Returns
+    -------
+    None
+
+    Notes
+    -----
+    Recipe keys:
+
+    - Required: ``output_dir``, ``run_ID``, ``input_data``, ``model_file``,
+      ``saving_info``.
+    - Optional: ``graph`` and ``forcing_data`` (default None),
+      ``ensemble_size`` (default 1), ``d4p_explainer`` (``module``, ``name``
+      and ``kwargs`` of a custom explainer class; by default
+      ``deep4production.core.explainers.explainer.Explainer``) and
+      ``explain_params`` (keyword arguments of ``explain()``, e.g. ``method``,
+      ``target_var``, ``reduction``, ``target_region``).
+
+    The process exits with status 1 if the command line is wrong or
+    ``output_dir`` or ``run_ID`` is missing.
     """
     setup_logging(level=os.environ.get("D4P_LOG_LEVEL", "INFO"))
-    log = get_logger("cli.explain")
 
-    # --- Check .sh call ------------------------------------------
     if len(sys.argv) != 2:
-        log.error("Usage: d4p-explain path/to/config.yaml")
+        logger.error("Usage: d4p-explain path/to/config.yaml")
         sys.exit(1)
 
-    # --- Get config from YAML ------------------------------------------
-    config_file = sys.argv[1]
-    with open(config_file, "r") as f:
-        config = yaml.safe_load(f)
+    config = _read_config(sys.argv[1])
 
-    # --- Unpack config to get parameters ------------------------------------------
-    log.info("d4p explain: starting")
-    # Same run directory as training/inference: id_dir = output_dir/run_ID. The
-    # checkpoint is read from id_dir/outputs/models/ and attribution maps are
-    # written to id_dir/outputs/xai/. Both keys are required (no id_dir key).
+    logger.info("d4p explain: starting")
+    id_dir = _resolve_run_dir(config)
+    explainer_kwargs = _read_explainer_kwargs(config, id_dir)
+    explainer_cls, extra_kwargs = _load_explainer_class(config)
+    explain_params = config.get("explain_params", {}) or {}
+
+    explainer = explainer_cls(**explainer_kwargs, **extra_kwargs)
+    explainer.explain(**explain_params)
+
+
+def _read_config(config_file: str) -> dict:
+    """
+    Read a YAML recipe.
+
+    Parameters
+    ----------
+    config_file : str
+        Path of the YAML file.
+
+    Returns
+    -------
+    dict
+        The parsed recipe.
+    """
+    with open(config_file, "r") as f:
+        return yaml.safe_load(f)
+
+
+def _resolve_run_dir(config: dict) -> str:
+    """
+    Build the run directory ``id_dir = output_dir/run_ID`` from the recipe.
+
+    Parameters
+    ----------
+    config : dict
+        The recipe. Must contain non-empty ``output_dir`` and ``run_ID``.
+
+    Returns
+    -------
+    str
+        Absolute path of the run directory.
+
+    Notes
+    -----
+    Logs an error and exits with status 1 if a key is missing or empty.
+    """
     run_ID = config.get("run_ID", None)
     output_dir = config.get("output_dir", None)
     if not output_dir or not run_ID:
-        log.error(
+        logger.error(
             "Both 'output_dir' and 'run_ID' are required in the recipe "
             "(id_dir = output_dir/run_ID). Missing: %s",
             ", ".join(
@@ -48,37 +120,65 @@ def main():
             ),
         )
         sys.exit(1)
-    id_dir = resolve_id_dir(output_dir, run_ID)
-    input_data = config["input_data"]
-    graph = config.get("graph", None)
-    ensemble_size = config.get("ensemble_size", 1)
-    model_file = config["model_file"]
-    saving_info = config["saving_info"]
-    forcing_data = config.get("forcing_data", None)
+    return resolve_id_dir(output_dir, run_ID)
 
-    # --- Import explainer module ----------------------------------
+
+def _read_explainer_kwargs(config: dict, id_dir: str) -> dict:
+    """
+    Collect the keyword arguments of the explainer from the recipe.
+
+    Parameters
+    ----------
+    config : dict
+        The recipe.
+
+    id_dir : str
+        Run directory.
+
+    Returns
+    -------
+    dict
+        Keyword arguments ``id_dir``, ``input_data``, ``graph``,
+        ``ensemble_size``, ``model_file``, ``saving_info`` and
+        ``forcing_data``.
+    """
+    return {
+        "id_dir": id_dir,
+        "input_data": config["input_data"],
+        "graph": config.get("graph", None),
+        "ensemble_size": config.get("ensemble_size", 1),
+        "model_file": config["model_file"],
+        "saving_info": config["saving_info"],
+        "forcing_data": config.get("forcing_data", None),
+    }
+
+
+def _load_explainer_class(config: dict) -> tuple[type, dict]:
+    """
+    Import the explainer class named in the recipe.
+
+    Parameters
+    ----------
+    config : dict
+        The recipe. Its optional ``d4p_explainer`` block gives the ``module``,
+        ``name`` and ``kwargs`` of the class.
+
+    Returns
+    -------
+    type
+        The explainer class. By default
+        ``deep4production.core.explainers.explainer.Explainer``.
+
+    dict
+        Extra keyword arguments of the class from ``d4p_explainer.kwargs``
+        (empty by default).
+    """
     d4p = config.get("d4p_explainer", None)
     if d4p is None:
         explainer_cls = get_func_from_string(
             "deep4production.core.explainers.explainer", "Explainer"
         )
-        kwargs_explainer = {}
-    else:
-        explainer_cls = get_func_from_string(d4p["module"], d4p["name"])
-        kwargs_explainer = d4p.get("kwargs", {}) or {}
+        return explainer_cls, {}
 
-    # --- Attribution params (method, target_var, reduction, target_region, ...) ---
-    explain_params = config.get("explain_params", {}) or {}
-
-    # --- Explain ----------------------------------
-    explainer = explainer_cls(
-        id_dir=id_dir,
-        input_data=input_data,
-        graph=graph,
-        ensemble_size=ensemble_size,
-        model_file=model_file,
-        saving_info=saving_info,
-        forcing_data=forcing_data,
-        **kwargs_explainer,
-    )
-    explainer.explain(**explain_params)
+    explainer_cls = get_func_from_string(d4p["module"], d4p["name"])
+    return explainer_cls, d4p.get("kwargs", {}) or {}

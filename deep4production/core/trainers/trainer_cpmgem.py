@@ -1,68 +1,104 @@
+# SPDX-License-Identifier: MIT
+
 """
 Trainer for the CPMGEM diffusion model (Addison et al. 2024, arXiv:2407.14158).
 
-Implements the sub-VP SDE forward diffusion process in **continuous time**,
-following Song et al. (2021) and the mlde repository
-(https://github.com/henryaddison/mlde).
+Implements the sub-VP SDE forward diffusion in continuous time, following
+Song et al. (2021) and the mlde repository (https://github.com/henryaddison/mlde).
 
-Sub-VP SDE marginal distribution at time t ∈ (0, 1]:
-    B(t)    = β_min·t + ½(β_max − β_min)·t²
-    mean(t) = exp(−½ B(t)) · y₀
-    std(t)  = 1 − exp(−B(t))                 ← linear, NOT √. The square-root
-                                               form is the VP marginal; sub-VP
-                                               (Song 2021 Appx. B / yang-song's
-                                               score_sde_pytorch subVPSDE) has
-                                               variance (1−e^{−B})².
-    y_t     = mean(t) + std(t) · ε,   ε ~ N(0, I)
+Sub-VP SDE marginal at time t in (0, 1]::
 
-The model predicts the noise ε; the training objective is
-    L = E[ ‖ε̂(y_t, x_cond, t) − ε‖² ]
-supervised with MseLoss (equivalent to the score-matching objective used in
-the paper up to a constant weighting).
+    B(t)    = beta_min * t + 0.5 * (beta_max - beta_min) * t**2
+    mean(t) = exp(-0.5 * B(t)) * y_0
+    std(t)  = 1 - exp(-B(t))
+    y_t     = mean(t) + std(t) * eps,   eps ~ N(0, I)
 
-The standard deep4production pydataset is used — no residual pre-computation.
+``std`` is linear in ``exp(-B)``: the square-root form is the VP marginal,
+whereas the sub-VP SDE (Song et al. 2021, appendix B; ``subVPSDE`` of
+score_sde_pytorch) has variance ``(1 - exp(-B))**2``.
 
-Authors:
-    Jorge Baño-Medina
+The model predicts the noise ``eps`` and is trained with MseLoss, equivalent to
+the score-matching objective of the paper up to a constant weighting. The
+standard pydataset is used, without residual precomputation.
+
+Author: Jorge Baño-Medina
 """
 
+import logging
+from collections.abc import Callable
+from typing import Any
+
 import torch
-from deep4production.core.trainers.trainer import trainer
-from deep4production.utils.log import get_logger
 
-log = get_logger("trainer.cpmgem")
+from deep4production.core.trainers.trainer import Trainer
+
+logger = logging.getLogger(__name__)
 
 
-class trainer_custom(trainer):
+class CPMGEMTrainer(Trainer):
     """
-    Trainer for CPMGEM: direct-generation diffusion with sub-VP SDE.
+    Trainer for CPMGEM: direct-generation diffusion with the sub-VP SDE.
 
-    Inherits all dataset / dataloader / MLflow logic from the base trainer.
-    Overrides model_backprop to inject the continuous-time diffusion process.
+    Model of Addison et al. 2024 (arXiv:2407.14158).
 
-    Additional YAML keys expected under training_params.kwargs:
-        noise_params:
-            beta_min  : float  – β at t=0 (paper: 0.1)
-            beta_max  : float  – β at t=1 (paper: 20.0)
-            t_min     : float  – lower bound for continuous t (default 1e-5)
-        warmup_steps: int (optional) – linear LR warm-up steps (paper: 5000)
+    The ``noise_params`` of ``training_params.kwargs`` (``beta_min``,
+    ``beta_max`` and optional ``t_min``, by default 1e-5) are stored in the
+    metadata under ``training_params.noise_params`` for the downscaler.
+
+    Parameters
+    ----------
+    data : dict
+        The ``data`` block of the recipe.
+
+    dataloader : dict
+        The ``dataloader`` block of the recipe.
+
+    id_dir : str
+        Run directory (``output_dir/run_ID``).
+
+    model_info : dict
+        The ``model_info`` block of the recipe. ``training_params.kwargs``
+        must contain ``noise_params``.
+
+    graph : dict or None
+        Graph builder, or None.
+
+    d4dpy : dict or None
+        Custom pydataset class, or None (or empty) for the default one.
+
+    tracker : dict, optional
+        The ``tracker`` block of the recipe. By default None.
+
+    normalizer_info_x : dict, optional
+        Normalizer block of the predictors. By default None.
+
+    normalizer_info_y : dict, optional
+        Normalizer block of the predictands. By default None.
+
+    normalizer_info_f : dict, optional
+        Normalizer block of the forcings. By default None.
+
+    hardware : dict, optional
+        The ``hardware`` block of the recipe. By default None.
     """
 
     def __init__(
         self,
-        data,
-        dataloader,
-        id_dir,
-        model_info,
-        graph,
-        d4dpy,
-        Mlflow,
-        tracker=None,
-        normalizer_info_x=None,
-        normalizer_info_y=None,
-        normalizer_info_f=None,
-        hardware=None,
-    ):
+        data: dict,
+        dataloader: dict,
+        id_dir: str,
+        model_info: dict,
+        graph: dict | None,
+        d4dpy: dict | None,
+        tracker: dict | None = None,
+        normalizer_info_x: dict | None = None,
+        normalizer_info_y: dict | None = None,
+        normalizer_info_f: dict | None = None,
+        hardware: dict | None = None,
+    ) -> None:
+        """
+        Build the trainer. See the class docstring for the parameters.
+        """
         super().__init__(
             data=data,
             dataloader=dataloader,
@@ -70,7 +106,6 @@ class trainer_custom(trainer):
             model_info=model_info,
             graph=graph,
             d4dpy=d4dpy,
-            Mlflow=Mlflow,
             tracker=tracker,
             normalizer_info_x=normalizer_info_x,
             normalizer_info_y=normalizer_info_y,
@@ -78,150 +113,132 @@ class trainer_custom(trainer):
             hardware=hardware,
         )
 
-        # Store SDE params for metadata under training_params, mirroring the
-        # nested structure used by trainer_resdiff so downscalers can resolve
-        # noise_params from a single canonical path: metadata.training_params.noise_params.
+        # Same metadata path as trainer_resdiff: metadata.training_params.noise_params.
         noise_params = model_info["training_params"]["kwargs"]["noise_params"]
         self.metadata_dict.setdefault("training_params", {})["noise_params"] = (
             noise_params
         )
-        log.info("CPMGEM trainer ready (continuous-time sub-VP SDE)")
+        logger.info("CPMGEM trainer ready (continuous-time sub-VP SDE)")
 
-    # ─────────────────────────────────────────────────────────────────────────
     @staticmethod
-    def _marginal_prob(y, t, beta_min, beta_max):
+    def _marginal_prob(
+        y: torch.Tensor, t: torch.Tensor, beta_min: float, beta_max: float
+    ) -> tuple[torch.Tensor, torch.Tensor]:
         """
-        Sub-VP SDE marginal distribution parameters.
+        Compute the parameters of the sub-VP SDE marginal.
+
+        Parameters
+        ----------
+        y : torch.Tensor
+            Clean target (unused; kept for the signature of the SDE helpers).
+
+        t : torch.Tensor
+            Diffusion times, shape (B,).
+
+        beta_min : float
+            Beta at t = 0.
+
+        beta_max : float
+            Beta at t = 1.
 
         Returns
         -------
-        mean : (B, 1, 1, 1)  – mean coefficient (applied to y₀)
-        std  : (B, 1, 1, 1)  – standard deviation of the noise
+        torch.Tensor
+            Mean coefficient ``exp(-0.5 * B(t))``, shape (B, 1, 1, 1).
+
+        torch.Tensor
+            Standard deviation ``1 - exp(-B(t))``, shape (B, 1, 1, 1).
         """
-        # Sub-VP marginal:
-        #   B(t) = β_min·t + ½(β_max − β_min)·t²
-        #   mean = exp(−½ B(t))
-        #   std  = 1 − exp(−B(t))            (sub-VP; not the VP √(1−e^{−B}))
         B_t = beta_min * t + 0.5 * (beta_max - beta_min) * t**2
         log_mean_coeff = -0.5 * B_t
         mean = torch.exp(log_mean_coeff)[:, None, None, None]
         std = (1.0 - torch.exp(-B_t))[:, None, None, None]
         return mean, std
 
-    # ─────────────────────────────────────────────────────────────────────────
     def model_backprop(
         self,
-        model,
-        data,
-        optimizer,
-        loss_function,
-        noise_params,  # forwarded from training_params.kwargs
-        device,
-        is_this_training=True,
-        **kwargs,
-    ):
+        model: torch.nn.Module,
+        data: tuple,
+        optimizer: torch.optim.Optimizer,
+        loss_function: Callable,
+        noise_params: dict,
+        device: str | torch.device,
+        is_this_training: bool = True,
+        **kwargs: Any,
+    ) -> torch.Tensor:
         """
-        One forward / backward pass for CPMGEM.
+        Diffuse one batch, predict the noise, compute the loss and backpropagate.
 
-        Continuous-time diffusion process:
-            1.  t ~ U(t_min, 1)
-            2.  Compute mean(t), std(t) from sub-VP SDE
-            3.  Sample ε ~ N(0, I)
-            4.  y_t = mean(t) · y  +  std(t) · ε
-            5.  ε̂ = model(y_t, x_cond=x, t)
-            6.  loss = MseLoss(ε̂, ε)
+        Draws ``t ~ U(t_min, 1)`` and ``eps ~ N(0, I)``, builds
+        ``y_t = mean(t) * y + std(t) * eps`` and trains the model to predict
+        ``eps`` from ``y_t``, the predictors and ``t``.
 
         Parameters
         ----------
-        model         : CPMGEM instance
-        data          : (x, y, f) from standard pydataset DataLoader
-                        x : (B, C_x, H_x, W_x)  low-res conditioning
-                        y : (B, C_y, H_y, W_y)  high-res target
-                        f : (B, C_f, H_y, W_y)  high-res conditioning (e.g.
-                            fine-scale orography), already at predictand
-                            resolution; or the "N/A" sentinel when no forcings
-                            are configured. When present it is routed to the
-                            SongUNet ``cond_high`` stream and concatenated with
-                            the target grid *after* cond_low is upsampled —
-                            requires model_params.cond_high_channels == C_f.
-        optimizer     : torch.optim.Optimizer
-        loss_function : MseLoss(target=ε, output=ε̂)
-        noise_params  : dict with beta_min, beta_max, t_min
-        device        : str
-        is_this_training : bool
+        model : torch.nn.Module
+            SongUNet-based CPMGEM model, called as
+            ``model(x, t, cond_low, cond_high)``.
+
+        data : tuple
+            Batch ``(x, y, f)``: low-resolution predictors (B, C_x, H_x, W_x),
+            high-resolution target (B, C_y, H_y, W_y) and high-resolution
+            forcing (B, C_f, H_y, W_y) used as ``cond_high`` (requires
+            ``model_params.cond_high_channels == C_f``), or the ``"N/A"``
+            sentinel when no forcing is configured.
+
+        optimizer : torch.optim.Optimizer
+            Optimizer whose gradients are reset.
+
+        loss_function : Callable
+            Loss called as ``loss_function(target=eps, output=eps_pred)``.
+
+        noise_params : dict
+            ``beta_min``, ``beta_max`` and optional ``t_min`` (by default 1e-5),
+            from ``training_params.kwargs``.
+
+        device : str or torch.device
+            Device of the model.
+
+        is_this_training : bool, optional
+            Whether to backpropagate the loss. By default True.
+
+        **kwargs : Any
+            Other ``training_params.kwargs`` of the recipe (unused).
+
+        Returns
+        -------
+        torch.Tensor
+            Detached loss of the batch.
+
+        Notes
+        -----
+        The diffusion time and the forward diffusion are kept in float32;
+        only the model and the loss run under autocast. The diffusion acts on
+        the normalized target, so the predictand normalizer is essential here.
         """
-        x, y, f = data
-        non_blocking = self.device_type == "cuda"
-        x = x.to(device, non_blocking=non_blocking)
-        y = y.to(device, non_blocking=non_blocking)
+        x, y, f = self._prepare_batch_with_cond_high(data, device)
         B = y.shape[0]
-
-        # High-res conditioning (cond_high). pydataset emits the "N/A" string
-        # sentinel when no forcings are configured; only a real tensor is routed
-        # to the model. This keeps recipes without forcings (cond_high_channels=0)
-        # working unchanged, where cond_high stays None.
-        # NOTE: test for a tensor rather than for the sentinel -- the DataLoader's
-        # default collate turns the per-sample "N/A" strings into a LIST of B
-        # strings, so ``isinstance(f, str)`` is False for a batch and the code
-        # would fall through to ``f.to(device)`` on a list.
-        use_cond_high = torch.is_tensor(f)
-        if use_cond_high:
-            f = f.to(device, non_blocking=non_blocking)
-
-        # --- GPU-side normalization (predictors + predictands + forcings) ---
-        # Predictand normalization is essential for cpmgem because the diffusion
-        # process operates on the normalized field y (e.g. sqrt(pr) rescaled to
-        # [-1, 1]). The operator (sqrt) is still applied on CPU per-sample by
-        # pydataset; only the affine rescale happens here. The forcing f (e.g.
-        # orography) is normalized with its own InputNormalizer (norm_f) when a
-        # forcing normalizer is configured.
-        if use_cond_high:
-            x, y, f = self._normalize_inputs(x=x, y=y, f=f)
-        else:
-            x, y, _ = self._normalize_inputs(x=x, y=y)
 
         beta_min = noise_params["beta_min"]
         beta_max = noise_params["beta_max"]
         t_min = noise_params.get("t_min", 1e-5)
 
-        # ── Sample continuous time t ∈ [t_min, 1] — kept in fp32 ─────────────
         t = torch.rand(B, device=device) * (1.0 - t_min) + t_min  # (B,)
-
-        # ── Sub-VP SDE marginal distribution ─────────────────────────────────
         mean, std = self._marginal_prob(y, t, beta_min, beta_max)
-
-        # ── Forward diffusion — kept in fp32 ──────────────────────────────────
         eps = torch.randn_like(y)
         y_t = mean * y + std * eps
 
         optimizer.zero_grad(set_to_none=True)
 
-        # ── Predict noise ε̂ + loss under AMP autocast ────────────────────────
-        # SongUNet signature: (x, t, cond_low, cond_high). cond_low is the
-        # low-res predictor stream (upsampled inside the UNet); cond_high carries
-        # any high-res forcing already at predictand resolution (e.g. orography)
-        # and is None when no forcings are configured.
-        #
-        # Continuous sub-VP convention (score_sde_pytorch / mlde): the scalar
-        # noise label passed to the sinusoidal PE is `t · 999`, not raw t.
-        # The PE uses frequencies in [1e-4, 1]; feeding raw t∈(0,1] collapses
-        # most channels to ≈1 (cos) / ≈0 (sin) and loses time resolution.
-        # The UNet itself is agnostic — it consumes whatever scalar label the
-        # trainer provides — so the rescaling lives here.
+        # Continuous sub-VP convention (score_sde_pytorch / mlde): the noise
+        # label of the sinusoidal embedding is t * 999. Raw t in (0, 1] would
+        # collapse most embedding channels, whose frequencies lie in [1e-4, 1].
         t_label = t * 999.0
         with self._amp_ctx():
-            eps_pred = model(
-                x=y_t,
-                t=t_label,
-                cond_low=x,
-                cond_high=f if use_cond_high else None,
-            )
+            eps_pred = model(x=y_t, t=t_label, cond_low=x, cond_high=f)
             loss = loss_function(target=eps, output=eps_pred)
 
         if is_this_training:
-            if self._scaler is not None:
-                self._scaler.scale(loss).backward()
-            else:
-                loss.backward()
+            self._backward(loss)
 
         return loss.detach()

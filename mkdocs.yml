@@ -1,0 +1,105 @@
+site_name: deep4production
+site_description: Dataset creation, training and inference of deep learning models for statistical downscaling, driven by YAML recipes
+site_url: https://deep4production.readthedocs.io/en/latest/
+repo_url: https://github.com/SantanderMetGroup/deep4production
+repo_name: SantanderMetGroup/deep4production
+edit_uri: edit/devel/docs/
+
+theme:
+  name: material
+  logo: logo-dark.svg
+  favicon: logo-light.svg
+  palette:
+    - scheme: default
+      primary: indigo
+      accent: indigo
+      toggle:
+        icon: material/brightness-7
+        name: Switch to dark mode
+    - scheme: slate
+      primary: indigo
+      accent: indigo
+      toggle:
+        icon: material/brightness-4
+        name: Switch to light mode
+  features:
+    - navigation.tabs
+    - navigation.sections
+    - navigation.expand
+    - navigation.top
+    - search.suggest
+    - content.code.copy
+    - content.action.edit
+
+plugins:
+  - search
+  - mkdocstrings:
+      handlers:
+        python:
+          options:
+            docstring_style: numpy
+            show_source: true
+            show_root_heading: true
+            show_symbol_type_heading: true
+            members_order: source
+            separate_signature: true
+            show_signature_annotations: true
+
+markdown_extensions:
+  - admonition
+  - pymdownx.details
+  - pymdownx.superfences:
+      custom_fences:
+        - name: mermaid
+          class: mermaid
+          format: !!python/name:pymdownx.superfences.fence_code_format
+  - pymdownx.highlight
+  - pymdownx.inlinehilite
+  - pymdownx.tabbed:
+      alternate_style: true
+  - tables
+  - toc:
+      permalink: true
+
+nav:
+  - Home: index.md
+  - Getting started:
+      - Installation: getting-started/installation.md
+      - Quickstart: getting-started/quickstart.md
+      - Data conventions: getting-started/data-conventions.md
+  - User guide:
+      - Workflow: user-guide/workflow.md
+      - Datasets: user-guide/datasets.md
+      - Training: user-guide/training.md
+      - Inference: user-guide/inference.md
+      - Explainability (XAI): user-guide/explainability.md
+      - Models: user-guide/models.md
+      - Loss functions: user-guide/losses.md
+      - Training tracker: user-guide/tracker.md
+      - Logging: user-guide/logging.md
+      - Distributed training: user-guide/distributed.md
+  - Tutorials: tutorials/index.md
+  - How-to guides:
+      - Overview: how-to/index.md
+      - Run the smoke test: how-to/smoke-test.md
+      - Add a model: how-to/add-a-model.md
+      - Train on several GPUs: how-to/multi-gpu.md
+      - Resume training: how-to/resume-training.md
+  - API reference:
+      - Overview: api/index.md
+      - Command-line interface: api/cli.md
+      - Core:
+          - Datasets: api/core/datasets.md
+          - PyTorch datasets: api/core/pydatasets.md
+          - Trainers: api/core/trainers.md
+          - Downscalers: api/core/downscalers.md
+          - Explainers: api/core/explainers.md
+      - Deep learning:
+          - Models: api/deep/models.md
+          - Losses: api/deep/loss.md
+          - Preprocessing: api/deep/preprocessing.md
+          - Utilities: api/deep/utils.md
+      - Utilities: api/utils.md
+      - Visualization: api/viz.md
+  - Migration guide: migration.md
+  - Contributing: contributing.md

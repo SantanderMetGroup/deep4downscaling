@@ -1,39 +1,32 @@
-"""
-Standard regression loss functions (MAE, MSE, Quantised-MSE).
+# SPDX-License-Identifier: MIT
 
-Authors:
-    Jose González-Abad
-    Alfonso Hernanz
-    Jorge Baño-Medina
+"""
+Standard regression loss functions: MAE, MSE, quantised MSE and per-channel
+weighted MSE (fixed weights or Dynamic Weight Averaging).
+
+Author: Jorge Baño-Medina
 """
 
+import logging
+
+import numpy as np
 import torch
 import torch.nn as nn
-import numpy as np
+
 from deep4production.utils.zarr import open_zarr_store
-from deep4production.utils.log import get_logger
 
-log = get_logger("loss.standard")
+logger = logging.getLogger(__name__)
 
 
-### ---------------------------------------------------------------------------------------- ###
-### -------------------- Mean Absolute Error Loss ------------------------------------------ ###
 class MaeLoss(nn.Module):
     """
-    Standard Mean Absolute Error (MAE). It is possible to compute
-    this metric over a target dataset with nans.
+    Standard Mean Absolute Error (MAE). It can be computed over a target
+    dataset with NaNs.
 
     Parameters
     ----------
     ignore_nans : bool
-        Whether to allow the loss function to ignore nans in the
-        target domain.
-
-    target : torch.Tensor
-        Target/ground-truth data
-
-    output : torch.Tensor
-        Predicted data (model's output)
+        Whether to ignore the gridpoints where the target is NaN.
     """
 
     def __init__(self, ignore_nans: bool) -> None:
@@ -42,41 +35,48 @@ class MaeLoss(nn.Module):
 
     def forward(self, target: torch.Tensor, output: torch.Tensor) -> torch.Tensor:
         """
-        Computes MAE loss between target and output.
-        Parameters:
-            target (torch.Tensor): Target data.
-            output (torch.Tensor): Model output.
-        Returns:
-            torch.Tensor: Loss value.
+        Compute the MAE between target and output.
+
+        Parameters
+        ----------
+        target : torch.Tensor
+            Target data, shape (B, C, H, W) or (B, C, GP).
+
+        output : torch.Tensor
+            Model output, same shape as the target.
+
+        Returns
+        -------
+        torch.Tensor
+            Scalar loss value.
         """
-
-        # --- Handle both spatial (H, W) and flattened (GP) shapes ---
-        if target.ndim > 3:  # stack spatial dimensions
+        if target.ndim > 3:
             B, C, H, W = target.shape
-            target = target.reshape(B, C, -1)  # From shape: (B, C, H, W) to (B, C, H*W)
-        if output.ndim > 3:  # stack spatial dimensions
+            # (B, C, H, W) -> (B, C, H*W)
+            target = target.reshape(B, C, -1)
+        if output.ndim > 3:
             B, C, H, W = output.shape
-            output = output.reshape(B, C, -1)  # From shape: (B, C, H, W) to (B, C, H*W)
+            # (B, C, H, W) -> (B, C, H*W)
+            output = output.reshape(B, C, -1)
 
-        # --- Remove Nans if present ---
         if self.ignore_nans:
             nans_idx = torch.isnan(target)
             output = output[~nans_idx]
             target = target[~nans_idx]
 
-        # --- Compute loss and return ---
         loss = torch.mean(torch.abs(target - output))
         return loss
 
 
-### ---------------------------------------------------------------------------------------- ###
-### -------------------- Mean Squared Error Loss ------------------------------------------- ###
 class MseLoss(nn.Module):
     """
-    Standard Mean Square Error (MSE) loss.
-    Purpose: Computes MSE between target and output, optionally ignoring NaNs.
-    Parameters:
-        ignore_nans (bool): Ignore NaNs in target domain.
+    Standard Mean Squared Error (MSE). It can be computed over a target
+    dataset with NaNs.
+
+    Parameters
+    ----------
+    ignore_nans : bool
+        Whether to ignore the gridpoints where the target is NaN.
     """
 
     def __init__(self, ignore_nans: bool) -> None:
@@ -85,46 +85,75 @@ class MseLoss(nn.Module):
 
     def forward(self, target: torch.Tensor, output: torch.Tensor) -> torch.Tensor:
         """
-        Computes MSE loss between target and output.
-        Parameters:
-            target (torch.Tensor): Target data.
-            output (torch.Tensor): Model output.
-        Returns:
-            torch.Tensor: Loss value.
+        Compute the MSE between target and output.
+
+        Parameters
+        ----------
+        target : torch.Tensor
+            Target data, shape (B, C, H, W) or (B, C, GP).
+
+        output : torch.Tensor
+            Model output, same shape as the target.
+
+        Returns
+        -------
+        torch.Tensor
+            Scalar loss value.
         """
-
-        # --- Handle both spatial (H, W) and flattened (GP) shapes ---
-        if target.ndim > 3:  # stack spatial dimensions
+        if target.ndim > 3:
             B, C, H, W = target.shape
-            target = target.reshape(B, C, -1)  # From shape: (B, C, H, W) to (B, C, H*W)
-        if output.ndim > 3:  # stack spatial dimensions
+            # (B, C, H, W) -> (B, C, H*W)
+            target = target.reshape(B, C, -1)
+        if output.ndim > 3:
             B, C, H, W = output.shape
-            output = output.reshape(B, C, -1)  # From shape: (B, C, H, W) to (B, C, H*W)
+            # (B, C, H, W) -> (B, C, H*W)
+            output = output.reshape(B, C, -1)
 
-        # --- Remove Nans if present ---
         if self.ignore_nans:
             nans_idx = torch.isnan(target)
             output = output[~nans_idx]
             target = target[~nans_idx]
 
-        # --- Compute loss and return ---
         loss = torch.mean((target - output) ** 2)
         return loss
 
 
-### -------------------------------------------------------------------------------- ###
-### -------------------- Quantised MSE Loss ---------------------------------------- ###
 class QuantisedMSELoss(nn.Module):
     """
-    Quantised MSE (QMSE) loss plus standard MSE.
-    Purpose: Computes QMSE and MSE for quantile bins.
-    Parameters:
-        zarr_path (str): Path to Zarr store.
-        var (str): Target variable.
-        alpha (float): Weight for QMSE term.
-        n_quantiles (int): Number of quantile bins.
-        threshold (float): Threshold for NaN conversion.
-        ignore_nans (bool): Ignore NaNs in computations.
+    Standard MSE plus a quantised MSE (QMSE) term, for univariate targets.
+
+    The QMSE term splits the target values into ``n_quantiles`` bins whose
+    edges are quantiles of a reference dataset, computes the MSE inside each
+    non-empty bin, weights it by the inverse of the number of values in the
+    bin and averages over bins. The final loss is ``MSE + alpha * QMSE``.
+
+    Parameters
+    ----------
+    zarr_path : str
+        Path to the Zarr store with the reference data used to compute the
+        quantile bin edges (NaNs are removed before computing them).
+
+    var : str
+        Name of the target variable in the Zarr store.
+
+    alpha : float, optional
+        Weight of the QMSE term. By default 1.0.
+
+    n_quantiles : int, optional
+        Number of quantile bins. By default 10.
+
+    threshold : float or None, optional
+        If given, target values below it are set to NaN before computing the
+        loss. By default None (no thresholding).
+
+    ignore_nans : bool, optional
+        Whether to ignore the gridpoints where the target is NaN. By default
+        True.
+
+    Notes
+    -----
+    When ``threshold`` is set, the target tensor passed to ``forward`` is
+    modified in place.
     """
 
     def __init__(
@@ -133,9 +162,9 @@ class QuantisedMSELoss(nn.Module):
         var: str,
         alpha: float = 1.0,
         n_quantiles: int = 10,
-        threshold: float = None,
+        threshold: float | None = None,
         ignore_nans: bool = True,
-    ):
+    ) -> None:
         super().__init__()
 
         self.alpha = alpha
@@ -143,44 +172,112 @@ class QuantisedMSELoss(nn.Module):
         self.threshold = threshold
         self.ignore_nans = ignore_nans
 
-        # Store inner MSE object
         self.mse = MseLoss(ignore_nans=ignore_nans)
 
-        # -------- Load reference data from Zarr ----------
+        # Reference data, (B, C, GP) -> (B*GP,) for the selected variable
         z = open_zarr_store(zarr_path, fmt="auto")
         var_idx = z.attrs["variables"][var]
-        data = np.array(z["data"][:, var_idx, :]).flatten()  # From (B, C, GP) to (B*GP)
-        data = data[~np.isnan(data)]  # remove NaNs if present
+        data = np.array(z["data"][:, var_idx, :]).flatten()
+        data = data[~np.isnan(data)]
 
-        # -------- Compute bin edges from quantiles --------
         self.bin_edges = torch.tensor(
             np.quantile(data, np.linspace(0, 1, n_quantiles + 1)), dtype=torch.float32
         )
 
-    # ------------------------------------------------------------
-    # Compute QMSE for a batch
-    # ------------------------------------------------------------
-    def _compute_qmse(self, target: torch.Tensor, output: torch.Tensor):
+    def forward(self, target: torch.Tensor, output: torch.Tensor) -> torch.Tensor:
         """
-        Computes QMSE for a batch.
-        Parameters:
-            target (torch.Tensor): Target data.
-            output (torch.Tensor): Model output.
-        Returns:
-            torch.Tensor: QMSE value.
-        """
+        Compute ``MSE + alpha * QMSE`` between target and output.
 
-        # ----- reshape (B,C,H,W) → (B*C*G) -----
+        Parameters
+        ----------
+        target : torch.Tensor
+            Target data, shape (B, 1, GP) or (B, 1, H, W). Modified in place
+            when ``threshold`` is set.
+
+        output : torch.Tensor
+            Model output, shape (B, 1, GP) or (B, 1, H, W).
+
+        Returns
+        -------
+        torch.Tensor
+            Scalar loss value.
+
+        Raises
+        ------
+        ValueError
+            If target or output do not have 3 or 4 dimensions or have more
+            than one channel.
+        """
+        self._check_univariate(target, "Target")
+        self._check_univariate(output, "Output")
+
+        if self.threshold is not None:
+            target[target < self.threshold] = np.nan
+
+        mse_val = self.mse(target, output)
+        qmse_val = self._compute_qmse(target, output)
+        return mse_val + self.alpha * qmse_val
+
+    @staticmethod
+    def _check_univariate(tensor: torch.Tensor, name: str) -> None:
+        """
+        Check that a tensor has shape (B, 1, GP) or (B, 1, H, W).
+
+        Parameters
+        ----------
+        tensor : torch.Tensor
+            Tensor to check.
+
+        name : str
+            Name of the tensor used in the error messages.
+
+        Raises
+        ------
+        ValueError
+            If the tensor does not have 3 or 4 dimensions or C != 1.
+        """
+        if tensor.ndim not in (3, 4):
+            raise ValueError(
+                f"{name} tensor must have shape (B, 1, G) or (B, 1, H, W). "
+                f"Got shape: {tensor.shape}"
+            )
+        C = tensor.shape[1]
+        if C != 1:
+            raise ValueError(
+                f"Only univariate regression is supported: {name} tensor must "
+                f"have C=1, got C={C}"
+            )
+
+    def _compute_qmse(
+        self, target: torch.Tensor, output: torch.Tensor
+    ) -> torch.Tensor:
+        """
+        Compute the quantised MSE for a batch.
+
+        Parameters
+        ----------
+        target : torch.Tensor
+            Target data, shape (B, C, H, W) or (B, C, GP).
+
+        output : torch.Tensor
+            Model output, same shape as the target.
+
+        Returns
+        -------
+        torch.Tensor
+            Mean over non-empty bins of ``mse_k / n_k``, where ``n_k`` is the
+            number of target values in bin ``k``. Zero if all bins are empty.
+        """
         if target.ndim > 3:
             B, C, H, W = target.shape
+            # (B, C, H, W) -> (B, C, H*W)
             target = target.reshape(B, C, -1)
             output = output.reshape(B, C, -1)
 
-        # Flatten completely
+        # (B, C, G) -> (B*C*G,)
         target = target.reshape(-1)
         output = output.reshape(-1)
 
-        # Remove NaNs if required
         if self.ignore_nans:
             mask = ~torch.isnan(target)
             target = target[mask]
@@ -189,13 +286,11 @@ class QuantisedMSELoss(nn.Module):
         device = target.device
         edges = self.bin_edges.to(device)
 
-        # Assign bins: bucketize returns index in [1 .. n_bins]
+        # bucketize returns indices in [0, n_bins + 1]; shift and clamp to bins
         bin_idx = torch.bucketize(target, edges, right=False) - 1
         bin_idx = torch.clamp(bin_idx, 0, self.n_quantiles - 1)
 
         qmse_terms = []
-
-        # -------- Compute QMSE over bins --------
         for k in range(self.n_quantiles):
             mask_k = bin_idx == k
             freq = mask_k.sum()
@@ -214,69 +309,16 @@ class QuantisedMSELoss(nn.Module):
 
         return torch.mean(torch.stack(qmse_terms))
 
-    # ------------------------------------------------------------
-    # Final Loss = MSE + α * QMSE
-    # ------------------------------------------------------------
-    def forward(self, target: torch.Tensor, output: torch.Tensor) -> torch.Tensor:
-        """
-        Computes combined MSE and QMSE loss.
-        Parameters:
-            target (torch.Tensor): Target data.
-            output (torch.Tensor): Model output.
-        Returns:
-            torch.Tensor: Loss value.
-        """
-        # ------------------------------------------------------------
-        # Assert that C = 1 (univariate regression)
-        # ------------------------------------------------------------
-        if target.ndim == 3:
-            B, C, G = target.shape
-            assert C == 1, f"Only univariate regression is supported (C=1), got C={C}"
-        elif target.ndim == 4:
-            B, C, H, W = target.shape
-            assert C == 1, f"Only univariate regression is supported (C=1), got C={C}"
-        else:
-            raise ValueError(
-                f"Target tensor must have shape (B, 1, G) or (B, 1, H, W). Got shape: {target.shape}"
-            )
 
-        # Same check for output for safety
-        if output.ndim == 3:
-            B, C, G = output.shape
-            assert C == 1, f"Output tensor must have C=1, got C={C}"
-        elif output.ndim == 4:
-            B, C, H, W = output.shape
-            assert C == 1, f"Output tensor must have C=1, got C={C}"
-        else:
-            raise ValueError(
-                f"Output tensor must have shape (B, 1, G) or (B, 1, H, W). Got shape: {output.shape}"
-            )
-
-        # ------------------------------------------------------------
-        # Convert values below threshold to NaN.
-        # ------------------------------------------------------------
-        if self.threshold is not None:
-            target[target < self.threshold] = np.nan
-
-        # ------------------------------------------------------------
-        # Compute loss
-        # ------------------------------------------------------------
-        mse_val = self.mse(target, output)
-        qmse_val = self._compute_qmse(target, output)
-        return mse_val + self.alpha * qmse_val
-
-
-### -------------------------------------------------------------------------------- ###
-### -------------------- Per-channel Weighted MSE Loss ---------------------------- ###
 class WeightedMseLoss(nn.Module):
     """
     Per-channel weighted Mean Squared Error (MSE) loss for multivariate
     regression.
 
     Each output channel's MSE is computed independently and the channels are
-    combined as a weighted average:
+    combined as a weighted average::
 
-        loss = sum_c ( w_c * MSE_c ) / sum_c ( w_c )     # normalize_weights=True (default)
+        loss = sum_c ( w_c * MSE_c ) / sum_c ( w_c )     # normalize_weights=True
         loss = sum_c ( w_c * MSE_c )                     # normalize_weights=False
 
     where ``MSE_c`` is the mean squared error of channel ``c`` (averaged over the
@@ -287,29 +329,30 @@ class WeightedMseLoss(nn.Module):
 
     Parameters
     ----------
-    weights : list[float] | tuple[float] | torch.Tensor
-        One weight per output channel, in the SAME order as
+    weights : list[float] | tuple[float, ...] | torch.Tensor
+        One weight per output channel, in the same order as
         ``data.predictands.variables`` in the recipe. Its length must equal the
-        number of predictand channels (``model_params.kwargs.in_channels``).
-    ignore_nans : bool
-        Whether to ignore NaNs in the target domain. NaNs are dropped per
-        channel before that channel's mean is taken.
-    normalize_weights : bool
-        If True (default) divide by ``sum(weights)`` so equal weights recover the
-        plain ``MseLoss``; if False use the raw weighted sum.
+        number of predictand channels. Stored as the ``weights`` buffer
+        (float32).
 
-    YAML usage
-    ----------
-    Select it in a training recipe under ``model_info.loss_params``. The
-    ``module`` stays ``deep4production.deep.loss`` (the class is re-exported
-    there), so no path change is needed:
+    ignore_nans : bool, optional
+        Whether to ignore NaNs in the target domain. NaNs are dropped per
+        channel before that channel's mean is taken. By default False.
+
+    normalize_weights : bool, optional
+        If True, divide by ``sum(weights)`` so equal weights recover the plain
+        ``MseLoss``; if False, use the raw weighted sum. By default True.
+
+    Notes
+    -----
+    Recipe usage, under ``model_info.loss_params``::
 
         loss_params:
           name: WeightedMseLoss
           module: deep4production.deep.loss
           kwargs:
-            # one weight per predictand channel, in `data.predictands.variables`
-            # order. e.g. 8 targets [tas, tasmax, tasmin, pr, hurs, psl, uas, vas]
+            # one weight per predictand channel, in data.predictands.variables
+            # order, e.g. 8 targets [tas, tasmax, tasmin, pr, hurs, psl, uas, vas]
             # with precipitation (index 3) up-weighted x5:
             weights: [1.0, 1.0, 1.0, 5.0, 1.0, 1.0, 1.0, 1.0]
             ignore_nans: false
@@ -318,31 +361,63 @@ class WeightedMseLoss(nn.Module):
 
     def __init__(
         self,
-        weights,
+        weights: list[float] | tuple[float, ...] | torch.Tensor,
         ignore_nans: bool = False,
         normalize_weights: bool = True,
     ) -> None:
         super(WeightedMseLoss, self).__init__()
         self.ignore_nans = ignore_nans
         self.normalize_weights = normalize_weights
-        # Stored as a buffer so it follows the module across .to(device) and is
-        # saved/restored with the loss state_dict.
+        # Buffer so it follows the module across .to(device) and is saved with
+        # the loss state_dict.
         self.register_buffer("weights", torch.as_tensor(weights, dtype=torch.float32))
+
+    def forward(self, target: torch.Tensor, output: torch.Tensor) -> torch.Tensor:
+        """
+        Compute the per-channel weighted MSE between target and output.
+
+        Parameters
+        ----------
+        target : torch.Tensor
+            Target data, shape (B, C, H, W) or (B, C, G).
+
+        output : torch.Tensor
+            Model output, same shape as the target.
+
+        Returns
+        -------
+        torch.Tensor
+            Scalar loss value.
+        """
+        return self._combine(self._per_channel_mse(target, output))
 
     def _per_channel_mse(
         self, target: torch.Tensor, output: torch.Tensor
     ) -> torch.Tensor:
         """
-        Per-channel mean squared error, shape (C,). Handles (B, C, H, W) or
-        (B, C, G) inputs and, when ``ignore_nans`` is set, drops NaNs per
-        channel before averaging.
+        Compute the mean squared error of each channel.
+
+        Parameters
+        ----------
+        target : torch.Tensor
+            Target data, shape (B, C, H, W) or (B, C, G).
+
+        output : torch.Tensor
+            Model output, same shape as the target.
+
+        Returns
+        -------
+        torch.Tensor
+            Per-channel MSE, shape (C,). When ``ignore_nans`` is set, NaNs in
+            the target are excluded from each channel's mean.
         """
-        # --- Handle both spatial (H, W) and flattened (GP) shapes ---
-        if target.ndim > 3:  # stack spatial dimensions
+        if target.ndim > 3:
             B, C, H, W = target.shape
-            target = target.reshape(B, C, -1)  # (B, C, H, W) -> (B, C, H*W)
+            # (B, C, H, W) -> (B, C, H*W)
+            target = target.reshape(B, C, -1)
         if output.ndim > 3:
             B, C, H, W = output.shape
+            # (B, C, H, W) -> (B, C, H*W)
             output = output.reshape(B, C, -1)
 
         sq_err = (target - output) ** 2  # (B, C, G)
@@ -354,80 +429,86 @@ class WeightedMseLoss(nn.Module):
         return sq_err.mean(dim=(0, 2))  # (C,)
 
     def _combine(self, per_channel_mse: torch.Tensor) -> torch.Tensor:
-        """Weighted combination of the per-channel MSE using ``self.weights``."""
+        """
+        Combine the per-channel MSE with ``self.weights``.
+
+        Parameters
+        ----------
+        per_channel_mse : torch.Tensor
+            Per-channel MSE, shape (C,).
+
+        Returns
+        -------
+        torch.Tensor
+            Weighted sum, divided by ``sum(weights)`` if ``normalize_weights``.
+
+        Raises
+        ------
+        ValueError
+            If the number of weights differs from the number of channels.
+        """
         w = self.weights.to(per_channel_mse.device)
-        assert w.numel() == per_channel_mse.numel(), (
-            f"{type(self).__name__} got {w.numel()} weights but the target has "
-            f"{per_channel_mse.numel()} channels; provide one weight per "
-            f"predictand channel."
-        )
+        if w.numel() != per_channel_mse.numel():
+            raise ValueError(
+                f"{type(self).__name__} got {w.numel()} weights but the target has "
+                f"{per_channel_mse.numel()} channels; provide one weight per "
+                f"predictand channel."
+            )
         weighted = (w * per_channel_mse).sum()
         if self.normalize_weights:
             weighted = weighted / w.sum()
         return weighted
 
-    def forward(self, target: torch.Tensor, output: torch.Tensor) -> torch.Tensor:
-        """
-        Computes the per-channel weighted MSE between target and output.
-        Parameters:
-            target (torch.Tensor): Target data, shape (B, C, H, W) or (B, C, G).
-            output (torch.Tensor): Model output, same shape as target.
-        Returns:
-            torch.Tensor: Scalar loss value.
-        """
-        return self._combine(self._per_channel_mse(target, output))
 
-
-### -------------------------------------------------------------------------------- ###
-### -------------------- Dynamic Weight Averaging (DWA) MSE Loss ------------------- ###
 class DWAWeightedMseLoss(WeightedMseLoss):
     """
     Per-channel MSE with Dynamic Weight Averaging (DWA, Liu et al. 2019,
     "End-to-End Multi-Task Learning with Attention").
 
-    The per-channel weights are NOT fixed: at the end of each epoch they are
+    The per-channel weights are not fixed: at the end of each epoch they are
     recomputed from how fast each channel's training loss is descending, so a
     slow-progressing channel (e.g. precipitation under multitask competition)
-    is automatically up-weighted — no manual weight sweep. With
+    is automatically up-weighted. With::
 
         L_c(t)   = mean per-channel training MSE at epoch t
         r_c(t-1) = L_c(t-1) / L_c(t-2)              (relative descending rate)
         w_c(t)   = N * softmax_c( r_c(t-1) / T )
 
-    where N is the number of channels and T the temperature (larger T -> more
-    uniform weights). For the first two epochs the weights stay uniform (no
-    history yet), so DWA reduces to plain MseLoss at the start. The weights sum
-    to N (average 1), so the loss scale stays comparable to plain MSE.
-
-    Only *training* forward passes feed the epoch statistics — validation passes
-    run under ``torch.no_grad()`` and are skipped, so they never pollute the DWA
-    history.
-
-    IMPORTANT — trainer hook
-    ------------------------
-    The weights are refreshed by ``on_epoch_end()``, which the base
-    ``trainer.training_loop`` calls once per epoch (guarded by ``hasattr``).
-    Custom trainers that do NOT use the base training loop must call
-    ``loss_function.on_epoch_end()`` themselves at the end of each epoch.
+    where N is the number of channels and T the temperature (larger T gives
+    more uniform weights). Until two epochs of history exist the weights stay
+    uniform, so DWA reduces to plain MSE at the start. The weights sum to N
+    (average 1), so the loss scale stays comparable to plain MSE.
 
     Parameters
     ----------
     num_channels : int
-        Number of predictand channels (= ``model_params.kwargs.in_channels``).
-    temperature : float
-        DWA softmax temperature T. Larger -> weights closer to uniform. The DWA
-        paper uses T = 2.0.
-    ignore_nans : bool
-        Drop NaNs per channel before averaging (see ``WeightedMseLoss``).
-    normalize_weights : bool
-        Divide the weighted sum by ``sum(weights)``. DWA weights already sum to
-        N, so this keeps the loss scale comparable to plain MSE.
+        Number of predictand channels.
 
-    YAML usage
-    ----------
-    Select it in a training recipe under ``model_info.loss_params``. The
-    ``module`` stays ``deep4production.deep.loss`` (the class is re-exported
-    there):
+    temperature : float, optional
+        DWA softmax temperature T. Larger values give weights closer to
+        uniform. By default 2.0, the value used in the DWA paper.
+
+    ignore_nans : bool, optional
+        Drop NaNs per channel before averaging (see ``WeightedMseLoss``).
+        By default False.
+
+    normalize_weights : bool, optional
+        Divide the weighted sum by ``sum(weights)``. DWA weights already sum to
+        N, so this keeps the loss scale comparable to plain MSE. By default
+        True.
+
+    Notes
+    -----
+    Only training forward passes (gradient enabled) feed the epoch
+    statistics; validation passes run under ``torch.no_grad()`` and are
+    skipped.
+
+    The weights are refreshed by ``on_epoch_end()``, which the base
+    ``trainer.training_loop`` calls once per epoch (guarded by ``hasattr``).
+    Custom trainers that do not use the base training loop must call
+    ``loss_function.on_epoch_end()`` themselves at the end of each epoch.
+
+    Recipe usage, under ``model_info.loss_params``::
 
         loss_params:
           name: DWAWeightedMseLoss
@@ -446,8 +527,7 @@ class DWAWeightedMseLoss(WeightedMseLoss):
         ignore_nans: bool = False,
         normalize_weights: bool = True,
     ) -> None:
-        # Start from uniform weights -> plain MSE until two epochs of history
-        # are available.
+        # Uniform weights (plain MSE) until two epochs of history are available
         super(DWAWeightedMseLoss, self).__init__(
             weights=[1.0] * int(num_channels),
             ignore_nans=ignore_nans,
@@ -456,11 +536,11 @@ class DWAWeightedMseLoss(WeightedMseLoss):
         self.num_channels = int(num_channels)
         self.temperature = float(temperature)
 
-        # Running accumulation of the current epoch's per-channel training loss.
+        # Running sum of the current epoch's per-channel training loss
         self.register_buffer("_epoch_loss_sum", torch.zeros(self.num_channels))
         self.register_buffer("_epoch_count", torch.zeros(()))
         # Mean per-channel loss of the two most recently completed epochs
-        # (NaN until that epoch has been seen).
+        # (NaN until that epoch has been seen)
         self.register_buffer(
             "_prev_loss", torch.full((self.num_channels,), float("nan"))
         )
@@ -470,16 +550,28 @@ class DWAWeightedMseLoss(WeightedMseLoss):
 
     def forward(self, target: torch.Tensor, output: torch.Tensor) -> torch.Tensor:
         """
-        Computes the DWA-weighted per-channel MSE and, on training passes,
-        accumulates the per-channel loss for the epoch's weight update.
+        Compute the DWA-weighted per-channel MSE and, on training passes,
+        accumulate the per-channel loss for the epoch's weight update.
+
+        Parameters
+        ----------
+        target : torch.Tensor
+            Target data, shape (B, C, H, W) or (B, C, G).
+
+        output : torch.Tensor
+            Model output, same shape as the target.
+
+        Returns
+        -------
+        torch.Tensor
+            Scalar loss value.
         """
         per_channel_mse = self._per_channel_mse(target, output)
 
-        # Accumulate ONLY on training forward passes. Validation runs under
-        # torch.no_grad() (grad disabled), so those passes are skipped.
+        # Validation runs under torch.no_grad(), so only training passes count
         if torch.is_grad_enabled():
-            # Lazily co-locate the DWA buffers with the data the first time, so
-            # accumulation stays on-device (no per-batch host<->device sync).
+            # Move the DWA buffers to the data device once, so accumulation
+            # stays on-device (no per-batch host<->device sync)
             if self._epoch_loss_sum.device != per_channel_mse.device:
                 dev = per_channel_mse.device
                 self._epoch_loss_sum = self._epoch_loss_sum.to(dev)
@@ -493,43 +585,44 @@ class DWAWeightedMseLoss(WeightedMseLoss):
         return self._combine(per_channel_mse)
 
     @torch.no_grad()
-    def on_epoch_end(self, epoch: int = None) -> None:
+    def on_epoch_end(self, epoch: int | None = None) -> None:
         """
         Refresh the per-channel weights from the epoch's training losses.
 
         Called once per epoch by the base trainer. Shifts the loss history,
-        resets the accumulators and — once two epochs of history exist — sets
+        resets the accumulators and, once two epochs of history exist, sets
         ``w_c = N * softmax(r_c / T)`` with ``r_c = L_c(t-1) / L_c(t-2)``.
+        Does nothing if no training batch was seen during the epoch.
+
+        Parameters
+        ----------
+        epoch : int or None, optional
+            Epoch index, used only in the log message. By default None.
         """
         if self._epoch_count.item() == 0:
-            return  # no training batches were seen this epoch
+            return
 
         epoch_loss = self._epoch_loss_sum / self._epoch_count  # (C,)
 
-        # Shift history: prev -> prev_prev, current -> prev.
+        # Shift history: prev -> prev_prev, current -> prev
         self._prev_prev_loss = self._prev_loss.clone()
         self._prev_loss = epoch_loss.clone()
 
-        # Reset accumulators for the next epoch.
         self._epoch_loss_sum.zero_()
         self._epoch_count.zero_()
 
-        # Update the weights once two completed epochs allow the ratio; until
-        # then they stay uniform (plain MSE).
+        # Weights stay uniform until two completed epochs allow the ratio
         if not torch.isnan(self._prev_prev_loss).any():
-            # Relative descending rate and DWA weights (sum to N).
             r = self._prev_loss / self._prev_prev_loss.clamp(min=1e-12)
             w = self.num_channels * torch.softmax(r / self.temperature, dim=0)
             self.weights = w.detach().to(self.weights.device)
 
-        # --- Log the per-channel training loss and the weights now in effect ---
-        # One host<->device sync per epoch (negligible). The weights logged here
-        # are those that will be applied during the NEXT epoch.
+        # The weights logged here are the ones applied during the next epoch
         loss_str = ", ".join(
             f"{v:.4e}" for v in self._prev_loss.detach().cpu().tolist()
         )
         w_str = ", ".join(f"{v:.4f}" for v in self.weights.detach().cpu().tolist())
-        log.info(
+        logger.info(
             "DWA | epoch %s | per-channel train MSE: [%s] | weights: [%s]",
             epoch,
             loss_str,

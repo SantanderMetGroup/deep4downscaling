@@ -1,24 +1,25 @@
-"""
-Negative log-likelihood loss functions for parametric distributions.
+# SPDX-License-Identifier: MIT
 
-Authors:
-    Jose González-Abad
-    Alfonso Hernanz
-    Jorge Baño-Medina
+"""
+Negative log-likelihood loss functions for parametric distributions
+(Gaussian and Bernoulli-Gamma).
+
+Author: Jorge Baño-Medina
 """
 
 import torch
 import torch.nn as nn
 
 
-### ------------------------------------------------------------------------------------------------- ###
-### -------------------- Neg Log-likelihood Gaussian Loss ------------------------------------------- ###
 class NLLGaussianLoss(nn.Module):
     """
-    Negative Log-Likelihood Gaussian loss.
-    Purpose: Computes NLL for Gaussian distribution, optionally ignoring NaNs.
-    Parameters:
-        ignore_nans (bool): Ignore NaNs in target domain.
+    Negative log-likelihood of a Gaussian distribution parameterised by its
+    mean and log-variance, up to an additive constant.
+
+    Parameters
+    ----------
+    ignore_nans : bool
+        Whether to ignore the gridpoints where the target is NaN.
     """
 
     def __init__(self, ignore_nans: bool) -> None:
@@ -27,38 +28,53 @@ class NLLGaussianLoss(nn.Module):
 
     def forward(self, target: torch.Tensor, output: torch.Tensor) -> torch.Tensor:
         """
-        Computes NLL Gaussian loss between target and output.
-        Parameters:
-            target (torch.Tensor): Target data.
-            output (torch.Tensor): Model output (mean, log_var).
-        Returns:
-            torch.Tensor: Loss value.
+        Compute the Gaussian NLL of the target under the predicted parameters.
+
+        Parameters
+        ----------
+        target : torch.Tensor
+            Target data, shape (B, C, H, W) or (B, C, GP).
+
+        output : torch.Tensor
+            Predicted parameters, shape (B, C, P=2, H, W) or (B, C, P=2, GP),
+            with the mean at index 0 and the log-variance at index 1 of P.
+
+        Returns
+        -------
+        torch.Tensor
+            Scalar loss, ``mean(0.5 * exp(-log_var) * (target - mean)**2
+            + 0.5 * log_var)``.
+
+        Raises
+        ------
+        ValueError
+            If the third dimension of ``output`` is not 2.
         """
+        if output.shape[2] != 2:
+            raise ValueError(
+                f"Expected P=2 (mean, log_var) in output.shape[2], "
+                f"got {output.shape[2]}"
+            )
 
-        # --- Ensure same shape compatibility ---
-        assert (
-            output.shape[2] == 2
-        ), f"Expected P=2 (mean, log_var), got {output.shape[2]}"
-
-        # --- Handle both spatial (H, W) and flattened (GP) shapes ---
         if target.ndim > 3:
             B, C, H, W = target.shape
+            # (B, C, H, W) -> (B, C, H*W)
             target = target.reshape(B, C, -1)
         else:
             B, C, GP = target.shape
 
         if output.ndim > 4:
             B, C, P, H, W = output.shape
+            # (B, C, P, H, W) -> (B, C, P, H*W)
             output = output.reshape(B, C, P, -1)
         else:
             B, C, P, GP = output.shape
 
-        # --- Split mean and log-variance --- #
-        mean = output[:, :, 0, :]  # (B, C, GP)
-        log_var = output[:, :, 1, :]  # (B, C, GP)
+        # Distribution parameters, each (B, C, GP)
+        mean = output[:, :, 0, :]
+        log_var = output[:, :, 1, :]
         precision = torch.exp(-log_var)
 
-        # --- Remove Nans if present ---
         if self.ignore_nans:
             nans_idx = torch.isnan(target)
             mean = mean[~nans_idx]
@@ -66,20 +82,26 @@ class NLLGaussianLoss(nn.Module):
             precision = precision[~nans_idx]
             target = target[~nans_idx]
 
-        # --- Compute NLL and return ---
         loss = torch.mean(0.5 * precision * (target - mean) ** 2 + 0.5 * log_var)
         return loss
 
 
-### -------------------------------------------------------------------------------------------------------- ###
-### -------------------- Neg Log-likelihood Bernoulli-Gamma Loss ------------------------------------------- ###
 class NLLBerGammaLoss(nn.Module):
     """
-    Negative Log-Likelihood Bernoulli-Gamma loss.
-    Purpose: Computes NLL for Bernoulli-Gamma distribution, optionally ignoring NaNs.
-    Parameters:
-        ignore_nans (bool): Ignore NaNs in target domain.
-        threshold (float): Threshold for wet days.
+    Negative log-likelihood of a Bernoulli-Gamma distribution, used for
+    precipitation: a Bernoulli term for occurrence and a Gamma term for the
+    amount on wet gridpoints (target > 0).
+
+    Parameters
+    ----------
+    ignore_nans : bool
+        Whether to ignore the gridpoints where the target is NaN.
+
+    threshold : float or None, optional
+        If given, it is subtracted from the target and negative values are set
+        to zero, so only values above the threshold count as wet. It is in
+        the units of the target the loss receives, so in normalized units when
+        the predictand is normalized. By default None (no shift).
     """
 
     def __init__(self, ignore_nans: bool, threshold: float | None = None) -> None:
@@ -89,46 +111,59 @@ class NLLBerGammaLoss(nn.Module):
 
     def forward(self, target: torch.Tensor, output: torch.Tensor) -> torch.Tensor:
         """
-        Computes NLL Bernoulli-Gamma loss between target and output.
-        Parameters:
-            target (torch.Tensor): Target data.
-            output (torch.Tensor): Model output (p, shape, scale).
-        Returns:
-            torch.Tensor: Loss value.
+        Compute the Bernoulli-Gamma NLL of the target under the predicted
+        parameters.
+
+        Parameters
+        ----------
+        target : torch.Tensor
+            Univariate target data, shape (B, 1, H, W) or (B, 1, GP).
+
+        output : torch.Tensor
+            Predicted parameters, shape (B, P=3, H, W) or (B, P=3, GP): the
+            occurrence probability ``p`` and the logarithms of the Gamma shape
+            and scale, in that order along P.
+
+        Returns
+        -------
+        torch.Tensor
+            Scalar loss value.
+
+        Raises
+        ------
+        ValueError
+            If the second dimension of ``output`` is not 3.
         """
+        if output.shape[1] != 3:
+            raise ValueError(
+                f"Expected P=3 (p, shape, scale) in output.shape[1], "
+                f"got {output.shape[1]}"
+            )
 
-        # --- Ensure same shape compatibility ---
-        assert (
-            output.shape[1] == 3
-        ), f"Expected P=3 (p, shape, scale), got {output.shape[1]}"
-
-        # --- Handle both spatial (H, W) and flattened (GP) shapes ---
         if target.ndim > 3:
             B, C, H, W = target.shape
+            # (B, C, H, W) -> (B, C, H*W)
             target = target.reshape(B, C, -1)
         else:
             B, C, GP = target.shape
-        target = target.squeeze()  # (B, H*W)
+        # (B, 1, GP) -> (B, GP)
+        target = target.squeeze()
         if output.ndim > 3:
             B, P, H, W = output.shape
+            # (B, P, H, W) -> (B, P, H*W)
             output = output.reshape(B, P, -1)
         else:
             B, P, GP = output.shape
-        # --- Split probability, shape and scale Gamma parameters --- #
-        p = output[:, 0, :].squeeze()  # From shape: (B, P=3, H*W) to shape: (B, H*W)
-        shape = torch.exp(
-            output[:, 1, :]
-        ).squeeze()  # From shape: (B, P=3, H*W) to shape: (B, H*W)
-        scale = torch.exp(
-            output[:, 2, :]
-        ).squeeze()  # From shape: (B, P=3, H*W) to shape: (B, H*W)
 
-        # --- Shift target? ---
+        # Distribution parameters, each (B, P=3, GP) -> (B, GP)
+        p = output[:, 0, :].squeeze()
+        shape = torch.exp(output[:, 1, :]).squeeze()
+        scale = torch.exp(output[:, 2, :]).squeeze()
+
         if self.threshold is not None:
             target = target - self.threshold
             target[target < 0] = 0
 
-        # ---  Remove Nans if present ---
         if self.ignore_nans:
             nans_idx = torch.isnan(target)
             p = p[~nans_idx]
@@ -136,7 +171,6 @@ class NLLBerGammaLoss(nn.Module):
             scale = scale[~nans_idx]
             target = target[~nans_idx]
 
-        # --- Compute NLL and return ---
         bool_rain = torch.greater(target, 0).type(torch.float32)
         epsilon = 0.000001
         noRainCase = (1 - bool_rain) * torch.log(1 - p + epsilon)

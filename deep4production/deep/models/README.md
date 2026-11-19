@@ -4,6 +4,16 @@ This package contains all neural network architectures available in **deep4produ
 
 ______________________________________________________________________
 
+## Contents
+
+- `cnn/`: convolutional networks (`DeepESD`, `SMHICNN`).
+- `unet/`: U-Net encoder-decoders (`SongUNet`, `UNet`) and the reflect padder used to fit inputs to the U-Net resolution levels (`padding.py`).
+- `gnn/`: graph neural networks for irregular grids (`GNN4CD`, `build_graph`).
+- `diffusion/`: the EDM preconditioner for diffusion models (`EDMPrecond`, `build_edm_model`) and the spatial patching utilities used for patch-based training and inference (`patching.py`).
+- `blocks.py`: building blocks shared by several models (e.g. `impute_padding`, `UnitConv`, `UpLayer` and the output-activation helpers `build_output_activations` / `apply_output_activations`).
+
+______________________________________________________________________
+
 ## Available architectures
 
 ### Convolutional Neural Networks (`cnn/`)
@@ -12,7 +22,7 @@ Lightweight, fast-to-train CNN models suitable for deterministic downscaling.
 
 | Class | File | Description |
 |---|---|---|
-| `DeepESD` | `cnn/DeepESD.py` | Three-layer convolutional network for spatial downscaling. Configurable filter sizes, kernel size, and output activation. [\[1\]](#ref-1) |
+| `DeepESD` | `cnn/deepesd.py` | Three-layer convolutional network for spatial downscaling. Configurable filter sizes, kernel size, and output activation. [\[1\]](#ref-1) |
 | `SMHICNN` | `cnn/smhi_cnn.py` | CNN with dilated convolutions and pixel-shuffle upscaling, following the SMHI design. Supports learnable pre-maps, multiple dilation rates, and configurable pixel-shuffle blocks. [\[2\]](#ref-2) |
 
 ______________________________________________________________________
@@ -24,7 +34,7 @@ Encoder-decoder networks with skip connections, suited for high-resolution spati
 | Class | File | Description |
 |---|---|---|
 | `SongUNet` | `unet/song_unet.py` | Generalized NCSN++ U-Net backbone. Accepts a noisy input `x`, a scalar noise label `t`, and optional low-res and high-res conditioning streams. Used as the backbone inside `EDMPrecond` for diffusion models, or standalone as a deterministic downscaler. Supports FIR-filtered up/downsampling, attention at configurable levels, and spatial positional embeddings. [\[3\]](#ref-3) |
-| `abad_unet` | `unet/abad_unet.py` | UNet-style encoder-decoder with transposed convolution or bilinear upsampling. Configurable base channels, batch normalisation, and output activation. [\[4\]](#ref-4) |
+| `UNet` | `unet/unet.py` | UNet-style encoder-decoder with transposed convolution or bilinear upsampling. Configurable base channels, batch normalisation, and output activation. [\[4\]](#ref-4) |
 
 ______________________________________________________________________
 
@@ -34,8 +44,8 @@ Point-based models that operate directly on irregular grids, without assuming a 
 
 | Class / function | File | Description |
 |---|---|---|
-| `GNN4CD` | `gnn/GNN4CD.py` | Graph neural network for climate downscaling. Operates on a bipartite heterogeneous graph between low-resolution and high-resolution nodes. Uses RNN-based temporal encoding and message-passing graph operations. [\[5\]](#ref-5) |
-| `build_graph` | `gnn/GNN4CD.py` | Helper that constructs the PyG `HeteroData` graph from two Zarr files (low-res and high-res). Connects each high node to its `k` nearest low nodes and builds bidirectional high–high edges. Must be called once before training and the result passed to the trainer via the recipe. |
+| `GNN4CD` | `gnn/gnn4cd.py` | Graph neural network for climate downscaling. Operates on a heterogeneous graph of low-resolution and high-resolution nodes. A GRU encodes the time sequence of each low node, a `GraphConv` passes it to the high nodes, `GATv2Conv` layers process the high-high graph and an MLP predicts the outputs. [\[5\]](#ref-5) |
+| `build_graph` | `gnn/gnn4cd.py` | Builds the graph edges from two Zarr stores (high-res and low-res): each high node is linked to its `k` nearest low nodes, and high-high edges link each high node to its `k` nearest distinct high nodes (bidirectional). Called once from the `graph` block of the recipe; the edges are saved to `edge_index.pt`. |
 
 ______________________________________________________________________
 
@@ -57,7 +67,7 @@ Reference a model by class name and module path under `model_info.model_params`:
 model_info:
   model_params:
     name: DeepESD
-    module: deep4production.deep.models.cnn.DeepESD
+    module: deep4production.deep.models.cnn.deepesd
     kwargs:
       x_shape: [15, 16, 16]   # (C, H, W) — from d4p-inspect
       y_shape: [1, 128, 128]
@@ -65,9 +75,9 @@ model_info:
       kernel_size: 3
 ```
 
-For diffusion models, the `EDMPrecond` wrapper is built via a `build_edm_model` factory function that also receives the backbone specification as a nested dict — see `recipes/training/resdiff.yaml` for a full example.
+For diffusion models, the `EDMPrecond` wrapper is built via a `build_edm_model` factory function that also receives the backbone specification as a nested dict — see `recipes/RESDIFF/train.yaml` for a full example.
 
-For graph models, `build_graph` is called separately and its output is passed to the trainer via the `graph` key in the recipe — see `recipes/training/gnn4cd_qmse.yaml`.
+For graph models, `build_graph` is referenced in the `graph` block of the recipe and its edges are passed to the GNN trainer and downscaler — see `recipes/GNN4CD/train.yaml`.
 
 ______________________________________________________________________
 

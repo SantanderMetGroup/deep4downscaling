@@ -1,31 +1,49 @@
-"""
-This module contains functions for transforming and manipulating xarray.Dataset objects.
-It provides tools for data cleaning, alignment, standardization, and other common data operations.
+# SPDX-License-Identifier: MIT
 
-Author: Jose González-Abad, Jorge Baño-Medina
+"""
+Functions to transform and manipulate xarray objects: data cleaning, alignment,
+standardization, masks, conversions to and from numpy and bias correction.
+
+Author: Jorge Baño-Medina
 """
 
-import xarray as xr
+import logging
+
 import numpy as np
-from typing import Union, List, Tuple
-from deep4production.utils.log import get_logger
+import xarray as xr
 
-log = get_logger("trans")
+logger = logging.getLogger(__name__)
 
 
-def from_xr_grid_to_vector(y):
+def from_xr_grid_to_vector(y: xr.DataArray) -> xr.DataArray:
     """
-    Converts a 2D xarray grid to a 1D vector, stacking spatial dimensions.
-    Parameters:
-        y (xarray.DataArray): Input grid.
-    Returns:
-        xarray.DataArray: Stacked 1D vector.
-    """
+    Convert a 2D grid into a 1D vector by stacking its spatial dimensions into
+    a ``gridpoint`` dimension.
 
-    ## Compute mask to identify NaNs in the output field
+    Parameters
+    ----------
+    y : xr.DataArray
+        Input grid with dimensions (y, x) or (lat, lon), plus any others.
+
+    Returns
+    -------
+    xr.DataArray
+        The stacked data.
+
+    Raises
+    ------
+    ValueError
+        If the grid has ``x``/``y`` dimensions of size <= 1, or neither
+        ``x``/``y`` nor ``lat``/``lon`` dimensions.
+
+    Notes
+    -----
+    The final ``where(..., drop=True)`` compares the ``gridpoint`` coordinates
+    of the data and of its valid mask, which are always equal, so no grid point
+    is actually dropped.
+    """
     y_mask = compute_valid_mask(y)
 
-    ## Predictand: Convert 2D grid to 1D vector
     if "x" in y.dims and "y" in y.dims:
         if y.sizes["x"] > 1 and y.sizes["y"] > 1:
             y_mask_stack = y_mask.stack(gridpoint=("y", "x"))
@@ -40,43 +58,49 @@ def from_xr_grid_to_vector(y):
     else:
         raise ValueError("Cannot determine which dimensions to stack.")
 
-    ## Drop NaNs
     y_stack_filt = y_stack.where(
         y_stack["gridpoint"] == y_mask_stack["gridpoint"], drop=True
     )
-
-    ## Return
     return y_stack_filt
 
 
 def remove_days_with_nans(
-    data: xr.Dataset, coord_names: dict = {"lat": "lat", "lon": "lon"}
+    data: xr.Dataset, coord_names: dict | None = None
 ) -> xr.Dataset:
     """
-    Removes days with at least one NaN across spatial domain for all variables.
-    Parameters:
-        data (xr.Dataset): Input dataset.
-        coord_names (dict): Coordinate names mapping.
-    Returns:
-        xr.Dataset: Filtered dataset.
-    """
+    Remove the days with at least one NaN in the spatial domain of any variable.
 
-    # Get time indices with zero null values
+    Parameters
+    ----------
+    data : xr.Dataset
+        Input dataset.
+
+    coord_names : dict, optional
+        Mapping with the names of the ``lat`` and ``lon`` coordinates. By
+        default ``{"lat": "lat", "lon": "lon"}``.
+
+    Returns
+    -------
+    xr.Dataset
+        The filtered dataset.
+    """
+    if coord_names is None:
+        coord_names = {"lat": "lat", "lon": "lon"}
+
     nans_indices = data.isnull()
     nans_indices = (
         nans_indices.sum(dim=(coord_names["lat"], coord_names["lon"])).to_array().values
     )
     nans_indices = np.logical_or.reduce(nans_indices, axis=0)
+    # True for the days without NaNs
     nans_indices = ~nans_indices
 
-    # Filter the Dataset
     data = data.sel(time=nans_indices)
 
-    # Log the operation
     if np.sum(nans_indices) == len(nans_indices):
-        log.debug("No observations containing null values")
+        logger.debug("No observations containing null values")
     else:
-        log.info(
+        logger.info(
             "Removing %d observations containing null values", int(np.sum(nans_indices))
         )
 
@@ -85,24 +109,27 @@ def remove_days_with_nans(
 
 def align_datasets(
     data_1: xr.Dataset, data_2: xr.Dataset, coord: str
-) -> (xr.Dataset, xr.Dataset):
+) -> tuple[xr.Dataset, xr.Dataset]:
     """
-    Align two Datasets with respect to the coord
+    Align two datasets with respect to a coordinate, keeping only the time
+    steps whose ``coord`` value is present in both.
 
     Parameters
     ----------
-    data_1, data_2 : xr.Dataset, xr.Dataset
-        Xarray datasets to align
+    data_1 : xr.Dataset
+        First dataset.
+
+    data_2 : xr.Dataset
+        Second dataset.
 
     coord : str
-        Coordinate to use to align both Datasets
+        Coordinate used to align both datasets.
 
     Returns
     -------
-    xr.Dataset, xr.Dataset)
-        Aligned Datasets
+    tuple[xr.Dataset, xr.Dataset]
+        The aligned datasets.
     """
-
     data_1 = data_1.sel(time=np.in1d(data_1[coord].values, data_2[coord].values))
     data_2 = data_2.sel(time=np.in1d(data_2[coord].values, data_1[coord].values))
 
@@ -111,36 +138,43 @@ def align_datasets(
 
 def standardize(
     data: xr.Dataset,
-    data_ref: xr.Dataset = None,
-    path_mean: str = None,
-    path_std: str = None,
-    dims: Union[str, List[str]] = "time",
+    data_ref: xr.Dataset | None = None,
+    path_mean: str | None = None,
+    path_std: str | None = None,
+    dims: str | list[str] = "time",
     return_params: bool = False,
-) -> Union[xr.Dataset, Tuple[xr.Dataset, xr.Dataset, xr.Dataset]]:
+) -> xr.Dataset | tuple[xr.Dataset, xr.Dataset, xr.Dataset]:
     """
-    Standardize the data with the mean and std computed over the data_ref.
-    x' = (x - mean) / std
+    Standardize the data: x' = (x - mean) / std.
 
     Parameters
     ----------
-    data_ref : xr.Dataset
-        Data used as reference to compute the mean and standard deviaton
+    data : xr.Dataset
+        Data to standardize.
 
-    data : xr.DataSet
-        Data to standardize
+    data_ref : xr.Dataset, optional
+        Data used as reference to compute the mean and standard deviation. If
+        not provided, they are read from ``path_mean`` and ``path_std``.
 
-    dims : str or list of str, default "time"
-        Dimensions over which to compute the mean and standard deviation.
+    path_mean : str, optional
+        Path of a NetCDF file with the mean. Used when ``data_ref`` is None.
 
-    return_params : bool, default False
-        If True, return the mean and std used in the standardization.
+    path_std : str, optional
+        Path of a NetCDF file with the standard deviation. Used when
+        ``data_ref`` is None.
+
+    dims : str or list[str], optional
+        Dimensions over which to compute the mean and standard deviation from
+        ``data_ref``. By default "time".
+
+    return_params : bool, optional
+        If True, also return the mean and standard deviation. By default False.
 
     Returns
     -------
-    xr.Dataset or tuple
-        Standardized data, and optionally the mean and std.
+    xr.Dataset or tuple[xr.Dataset, xr.Dataset, xr.Dataset]
+        The standardized data, and optionally the mean and standard deviation.
     """
-
     if data_ref is not None:
         mean = data_ref.mean(dim=dims)
         std = data_ref.std(dim=dims)
@@ -158,24 +192,22 @@ def standardize(
 
 def undo_standardization(data_ref: xr.Dataset, data: xr.Dataset) -> xr.Dataset:
     """
-    Undo the standardize data with the mean and std computed over the data_ref.
-    x' = (x - mean) / std
-    x = (x' * std) + mean
+    Undo the standardization with the mean and standard deviation over time of
+    ``data_ref``: x = (x' * std) + mean.
 
     Parameters
     ----------
     data_ref : xr.Dataset
-        Data used as reference to compute the mean and standard deviaton
+        Data used as reference to compute the mean and standard deviation.
 
-    data : xr.DataSet
-        Data to standardize
+    data : xr.Dataset
+        Standardized data.
 
     Returns
     -------
     xr.Dataset
-        Standardize data
+        The data in its original scale.
     """
-
     mean = data_ref.mean("time")
     std = data_ref.std("time")
 
@@ -184,27 +216,27 @@ def undo_standardization(data_ref: xr.Dataset, data: xr.Dataset) -> xr.Dataset:
     return data_undo_stand
 
 
-def xarray_to_numpy(data: xr.Dataset, ignore_vars: list[str] = None) -> np.ndarray:
+def xarray_to_numpy(
+    data: xr.Dataset, ignore_vars: list[str] | None = None
+) -> np.ndarray:
     """
-    Converts a xr.Dataset to np.ndarray by relying on to_numpy()
-    from xarray.
+    Convert a dataset to a numpy array with ``to_numpy()``.
 
     Parameters
     ----------
     data : xr.Dataset
-        Data to convert
+        Data to convert.
 
-    ignore_vars : list[str]
-        Variables to ignore during the conversion. The returned
-        numpy array will not include these variables. By default
-        is NOne so no variable will be ignored.
+    ignore_vars : list[str], optional
+        Variables to leave out of the returned array. By default no variable
+        is ignored.
 
     Returns
     -------
     np.ndarray
-        data converted to numpy
+        The data of the single variable, or the variables stacked along
+        axis 1 when there are several.
     """
-
     final_data = []
     data_vars = [i for i in data.data_vars]
     if ignore_vars:
@@ -221,22 +253,21 @@ def xarray_to_numpy(data: xr.Dataset, ignore_vars: list[str] = None) -> np.ndarr
     return final_data
 
 
-def compute_valid_mask(data: xr.Dataset) -> xr.Dataset:
+def compute_valid_mask(data: xr.Dataset | xr.DataArray) -> xr.Dataset | xr.DataArray:
     """
-    Compute a mask indicating whether for each spatial point there is
-    any nan (0) or not (1). This function collapses the time dimension.
+    Compute a mask indicating, for each spatial point, whether there is any NaN
+    (0) or not (1). The time dimension, if present, is collapsed.
 
     Parameters
     ----------
-    data : xr.Dataset
-        Data used to compute the mask
+    data : xr.Dataset or xr.DataArray
+        Data used to compute the mask.
 
     Returns
     -------
-    xr.Dataset
-        Mask with 1 for spatial locations with non-nans and 0 otherwise
+    xr.Dataset or xr.DataArray
+        Mask with 1 for spatial locations without NaNs and 0 otherwise.
     """
-
     data_mask = data.isnull().astype("int")
     if "time" in data_mask.dims:  # templates may be a single snapshot with time dropped
         data_mask = data_mask.mean("time")
@@ -247,21 +278,27 @@ def compute_valid_mask(data: xr.Dataset) -> xr.Dataset:
 
 def compute_valid_multivariate_mask(*data: xr.Dataset) -> xr.Dataset:
     """
-    Compute a mask indicating whether for each spatial point there is
-    any nan (0) or not (1) across all the Datasets provided. This
-    function collapses the time dimension.
+    Compute a mask indicating, for each spatial point, whether there is any NaN
+    (0) or not (1) across all the datasets provided. The time dimension is
+    collapsed.
 
     Parameters
     ----------
     *data : xr.Dataset
-        Datasets to use to compute the mask.
+        Datasets used to compute the mask. Only the first variable of each
+        dataset is used.
 
     Returns
     -------
     xr.Dataset
-        Mask with 1 for spatial locations with non-nans and 0 otherwise
-    """
+        Mask (variable ``mask``) with 1 for spatial locations without NaNs and
+        0 otherwise.
 
+    Raises
+    ------
+    ValueError
+        If a single dataset is provided (use ``compute_valid_mask``).
+    """
     if len(data) == 1:
         raise ValueError("Use compute_valid_mask() instead.")
 
@@ -279,52 +316,52 @@ def compute_valid_multivariate_mask(*data: xr.Dataset) -> xr.Dataset:
 
 
 def split_data(
-    *data: np.ndarray, split_percentage: float, shuffle: bool, seed: int = None
-) -> np.ndarray:
+    *data: np.ndarray, split_percentage: float, shuffle: bool, seed: int | None = None
+) -> tuple[np.ndarray, ...]:
     """
-    Split the input data into two new datasets in the first dimension of the
-    data, which in our context generally corresponds to time. This split is
-    performed based on the value provided through the split_percentage argument.
+    Split the input arrays into two sets along their first dimension, which
+    generally corresponds to time.
 
     Parameters
     ----------
-    data : np.ndarray
-        Data to split. It accepts any number of np.ndarray objects. It is
-        required for these to have the same first dimension, otherwise this
-        function will throw an error.
+    *data : np.ndarray
+        Arrays to split. All of them must have the same first dimension.
 
     split_percentage : float
-        What percentage of data to reserve for the new dataset. For instance,
-        a value of 0.1 corresponds to the 10%.
+        Fraction of the data reserved for the second set (e.g. 0.1 for 10%).
 
     shuffle : bool
-        Whether to shuffle the data before splitting or not.
+        Whether to shuffle the data before splitting.
 
-    seed : int
-        If provided the shuffling is done taking into account this numpy
-        seed
-
-    Note
-    ----
-    The function torch.utils.data.random_split does the same but over
-    torch.Dataset objects.
+    seed : int, optional
+        Seed set with ``np.random.seed`` before shuffling. If not provided, the
+        global numpy random state is used as is.
 
     Returns
     -------
-    np.ndarray
-        Returns the splitted data. This can be seen as two sets, the first corresponds
-        to the np.ndarray provided in the data argument (first split) and the second with
-        the second split.
-    """
+    tuple[np.ndarray, ...]
+        The first split of every array, followed by the second split of every
+        array.
 
+    Raises
+    ------
+    ValueError
+        If the arrays do not have the same first dimension.
+
+    Notes
+    -----
+    ``torch.utils.data.random_split`` does the same over ``torch.Dataset``
+    objects.
+    """
     if seed is not None:
         np.random.seed(seed)
 
     lens_data = [x.shape[0] for x in data]
     if len(set(lens_data)) != 1:
-        error_msg = "All data provided must have the same number of elements across"
-        "the first dimension"
-
+        error_msg = (
+            "All data provided must have the same number of elements across "
+            "the first dimension"
+        )
         raise ValueError(error_msg)
 
     idxs = list(range(data[0].shape[0]))
@@ -354,13 +391,14 @@ def scaling_delta_correction(
     data: xr.Dataset, gcm_hist: xr.Dataset, obs_hist: xr.Dataset
 ) -> xr.Dataset:
     """
-    Apply the scaling delta correction proposed in Baño-Medina et al. 2024 to bias-correct
-    the mean and standard deviation of data (GCM in historical/future scenrios) to "take it
-    closer" to the distribution of the observations used to train the DL model (obs_hist).
-    When bias-correcting a GCM in a future scenario, the climate change seasonal is not lost,
-    as a delta between the future and historical climatology is added back to the bias-corrected
-    data (see Baño-Medina et al. 2024 or González-Abad 2024 for more details). By default this
-    correction is performed in a monthly basis.
+    Apply the scaling delta correction to bias-correct the mean and standard
+    deviation of a GCM towards the observations used to train the model.
+
+    The correction "takes" the GCM (in a historical or future scenario) closer to
+    the distribution of the observations (``obs_hist``). When bias-correcting a
+    future scenario, the climate change signal is not lost, since a delta
+    between the future and historical climatology is added back to the
+    bias-corrected data. The correction is performed month by month.
 
     Baño-Medina, J., Manzanas, R., Cimadevilla, E., Fernández, J., González-Abad,
     J., Cofiño, A. S., and Gutiérrez, J. M.: Downscaling multi-model climate projection
@@ -373,59 +411,31 @@ def scaling_delta_correction(
     Parameters
     ----------
     data : xr.Dataset
-        Data to bias-correct. This should correspond to the GCM in any historical
-        or future scenario.
+        Data to bias-correct: the GCM in any historical or future scenario.
 
     gcm_hist : xr.Dataset
-        Historical period of the GCM to take as reference.
+        Historical period of the GCM taken as reference.
 
     obs_hist : xr.Dataset
-        Observational period to take as reference.
+        Observational period taken as reference.
 
     Returns
     -------
     xr.Dataset
         The bias-corrected data.
     """
-
-    # Make a copy for the final object
     data_final = data.copy(deep=True)
 
-    # Define the scaling delta correction
-    def _correction(
-        data: xr.Dataset, gcm_hist: xr.Dataset, obs_hist: xr.Dataset
-    ) -> xr.Dataset:
-        data_final = data.copy(deep=True)
-
-        data_mean = data.mean("time")
-        gcm_hist_mean = gcm_hist.mean("time")
-        obs_hist_mean = obs_hist.mean("time")
-
-        gcm_hist_sd = gcm_hist.std("time")
-        obs_hist_sd = obs_hist.std("time")
-
-        delta = data_mean - gcm_hist_mean
-
-        data_final = (
-            (((data_final - delta - gcm_hist_mean) / gcm_hist_sd) * obs_hist_sd)
-            + obs_hist_mean
-            + delta
-        )
-
-        return data_final
-
-    # Apply the correction by month
     months = np.unique(data["time.month"].values)
     for month in months:
         data_month = data.sel(time=data.time.dt.month.isin(month))
         gcm_hist_month = gcm_hist.sel(time=gcm_hist.time.dt.month.isin(month))
         obs_hist_month = obs_hist.sel(time=obs_hist.time.dt.month.isin(month))
 
-        data_corrected = _correction(
+        data_corrected = _scaling_delta_correction_month(
             data=data_month, gcm_hist=gcm_hist_month, obs_hist=obs_hist_month
         )
 
-        # Assign the corrected variable to data_final
         for var in data_final.keys():
             data_final[var][data_final.time.dt.month.isin(month)] = data_corrected[var]
 
@@ -434,102 +444,101 @@ def scaling_delta_correction(
 
 def replicate_across_time(data: xr.Dataset, ref: xr.Dataset) -> xr.Dataset:
     """
-    Replicate data across the ref time dimension by replicating it.
+    Replicate a dataset across the time dimension of a reference dataset.
 
     Parameters
     ----------
     data : xr.Dataset
-        The Dataset to replicate. If it already has a time dimension this
-        function removes it and replicates the first value of the DataArray.
+        Dataset to replicate. Only its first variable is used. If it already
+        has a time dimension, only its first time step is replicated.
 
     ref : xr.Dataset
-        Dataset with the temporal dimension over which to replicate the data.
+        Dataset with the time dimension over which to replicate the data.
 
     Returns
     -------
     xr.Dataset
+        The first variable of ``data`` repeated for every time of ``ref``.
     """
-
     data_final = data.copy(deep=True)
 
-    # If data has the time dimension with remove all but the first values,
-    # which is the one to be replicated across the time dimension of ref
     if "time" in data_final.dims:
         data_final = data_final.sel(time=data_final["time"].values[0])
         data_final = data_final.drop_vars("time")
 
-    # Get the name of the DataArray within the Dataset
     var_name = list(data_final.data_vars)[0]
-
-    # Get the time values from ref
     time_values = ref["time"].values
 
-    # Replicate across time
     data_rep = xr.concat([data_final[var_name]] * len(time_values), dim="time")
     data_rep["time"] = time_values
-
-    # Transform to Dataset
     data_rep = data_rep.to_dataset(name=var_name)
 
     return data_rep
 
 
-# def from_pred_to_xarray(data_pred, time_pred, var_target, template):
-#     # Convert template to a set of NaNs and 1s, and remove time dimension.
-#     mask = compute_valid_mask(template)
-#     # Expand the mask in the time dimension of the final prediction
-#     mask = mask.expand_dims(time=np.atleast_1d(time_pred))
-#     mask = mask.ffill(dim='time')
-#     # Replace values
-#     var_mask = list(mask.data_vars.keys())[0]
-#     mask = mask.rename({var_mask: var_target})
-#     mask[var_target] = mask[var_target].astype('float32')
-#     mask[var_target].values = data_pred
-#     # Return
-#     return mask
-
-
 def from_pred_to_xarray(
-    data_pred,
-    time_pred,
-    vars,
-    lats,
-    lons,
-    template=None,
-    H=None,
-    W=None,
-    precomputed_mask=None,
-):
+    data_pred: np.ndarray,
+    time_pred: str | np.ndarray | list,
+    vars: list[str],
+    lats: np.ndarray,
+    lons: np.ndarray,
+    template: xr.Dataset | None = None,
+    H: int | None = None,
+    W: int | None = None,
+    precomputed_mask: xr.Dataset | None = None,
+) -> xr.Dataset:
     """
-    Convert numpy predictions into an xarray.Dataset with OR without a template.
+    Convert numpy predictions into a dataset, with or without a template.
 
     Parameters
     ----------
     data_pred : np.ndarray
-        Shape (B, C, G) or (B, C, H, W).
-    time_pred : str or list-like
-        Time stamps for each sample (length B).
-    vars : list of str
-        Names of output channels (length C).
-    lats, lons : np.ndarray
-        Flattened lat/lon for "point" dimension when template is None.
-    template : xr.Dataset or None
-        When provided, spatial mask & coordinates will be taken from template.
-    precomputed_mask : xr.Dataset or None
-        Spatial NaN mask (output of compute_valid_mask(template)). When given,
-        skips the per-call mask recomputation. The downscaler caches this in
-        __init__ so repeated xarray builds (one per member) reuse it.
+        Predictions of shape (B, C, G) or (B, C, H, W).
+
+    time_pred : str, np.ndarray or list
+        Time stamps of the samples (length B).
+
+    vars : list[str]
+        Names of the output channels (length C).
+
+    lats : np.ndarray
+        Flattened latitudes of the ``point`` dimension, used when ``template``
+        is None.
+
+    lons : np.ndarray
+        Flattened longitudes of the ``point`` dimension, used when ``template``
+        is None.
+
+    template : xr.Dataset, optional
+        When provided, the spatial mask and coordinates are taken from it.
+
+    H : int, optional
+        Grid height used to reshape (B, C, G) predictions when a template is
+        given.
+
+    W : int, optional
+        Grid width used to reshape (B, C, G) predictions when a template is
+        given.
+
+    precomputed_mask : xr.Dataset, optional
+        Spatial NaN mask (output of ``compute_valid_mask(template)``). When
+        given, the per-call mask computation is skipped. The downscaler caches
+        it so repeated builds (one per member) reuse it.
 
     Returns
     -------
     xr.Dataset
-    """
+        The predictions, as float32 on the template grid, or on a ``point``
+        dimension with ``lat``/``lon`` coordinates when there is no template.
 
-    # Temporal info — normalise to datetime64[ns] so xarray/NetCDF always
-    # writes a typed time axis regardless of whether the caller passed a
-    # string ("1961-01-01"), a numpy scalar, or a list.
+    Raises
+    ------
+    ValueError
+        If ``data_pred`` is not 3D or 4D.
+    """
+    # Normalise to datetime64[ns] so xarray/NetCDF always writes a typed time
+    # axis, whether the caller passed a string, a numpy scalar or a list.
     time = np.atleast_1d(time_pred).astype("datetime64[ns]")
-    # Spatial info
     if data_pred.ndim == 4:
         B, C, H, W = data_pred.shape
     elif data_pred.ndim == 3:
@@ -538,73 +547,165 @@ def from_pred_to_xarray(
         raise ValueError(
             f"data_pred must be (B,C,G) or (B,C,H,W). Got {data_pred.shape}"
         )
-    # ----------------------------------------------------------
-    # CASE 1 — Using template
-    # ----------------------------------------------------------
+
     if template is not None:
         if data_pred.ndim == 3:
-            data_pred = data_pred.reshape(
-                B, C, H, W
-            )  # Ensure shape is (B, C, H, W). B, C, G → B, C, H, W
-        ds_list = []
-        # Build spatial mask (use precomputed if provided)
+            # (B, C, G) -> (B, C, H, W)
+            data_pred = data_pred.reshape(B, C, H, W)
         mask = (
             precomputed_mask
             if precomputed_mask is not None
             else compute_valid_mask(template)
         )
-        mask_vars = list(mask.data_vars)
-        # Loop over variables
-        for c, var_name in enumerate(vars):
-            # Pick THIS output variable's spatial mask, then keep only that one
-            # variable so the rename can never collide with the template's other
-            # fields. Priority:
-            #   1. a mask variable with the same name -> multi-variable templates
-            #      (e.g. all_vars_template.nc) give each field its own valid mask;
-            #   2. the lone mask variable -> single-variable template renamed to
-            #      every target (univariate case, unchanged behaviour);
-            #   3. positional fallback for a multi-variable mask whose names do
-            #      not line up with the targets.
-            if var_name in mask.data_vars:
-                src = var_name
-            elif len(mask_vars) == 1:
-                src = mask_vars[0]
-            else:
-                src = mask_vars[c] if c < len(mask_vars) else mask_vars[0]
-            # The mask only lends dims and coords: wrap the prediction directly
-            # instead of broadcasting an int mask over time and overwriting it,
-            # which cost ~2x the output size per variable on long runs.
-            spatial = mask[src]
-            ds_list.append(
-                xr.DataArray(
-                    data_pred[:, c].astype("float32", copy=False),
-                    dims=("time",) + spatial.dims,
-                    coords={**spatial.coords, "time": time},
-                    name=var_name,
-                )
+        return _pred_to_xarray_on_template(data_pred, time, vars, mask)
+
+    if data_pred.ndim == 4:
+        # (B, C, H, W) -> (B, C, G)
+        data_pred = data_pred.reshape(B, C, H * W)
+    return _pred_to_xarray_on_points(data_pred, time, vars, lats, lons)
+
+
+def _scaling_delta_correction_month(
+    data: xr.Dataset, gcm_hist: xr.Dataset, obs_hist: xr.Dataset
+) -> xr.Dataset:
+    """
+    Apply the scaling delta correction to the data of a single month.
+
+    Parameters
+    ----------
+    data : xr.Dataset
+        Data to bias-correct.
+
+    gcm_hist : xr.Dataset
+        Historical period of the GCM taken as reference.
+
+    obs_hist : xr.Dataset
+        Observational period taken as reference.
+
+    Returns
+    -------
+    xr.Dataset
+        The bias-corrected data.
+    """
+    data_final = data.copy(deep=True)
+
+    data_mean = data.mean("time")
+    gcm_hist_mean = gcm_hist.mean("time")
+    obs_hist_mean = obs_hist.mean("time")
+
+    gcm_hist_sd = gcm_hist.std("time")
+    obs_hist_sd = obs_hist.std("time")
+
+    delta = data_mean - gcm_hist_mean
+
+    data_final = (
+        (((data_final - delta - gcm_hist_mean) / gcm_hist_sd) * obs_hist_sd)
+        + obs_hist_mean
+        + delta
+    )
+
+    return data_final
+
+
+def _pred_to_xarray_on_template(
+    data_pred: np.ndarray, time: np.ndarray, vars: list[str], mask: xr.Dataset
+) -> xr.Dataset:
+    """
+    Wrap (B, C, H, W) predictions with the dimensions and coordinates of a
+    template mask.
+
+    Parameters
+    ----------
+    data_pred : np.ndarray
+        Predictions of shape (B, C, H, W).
+
+    time : np.ndarray
+        Time stamps of the samples (length B).
+
+    vars : list[str]
+        Names of the output channels (length C).
+
+    mask : xr.Dataset
+        Spatial mask of the template (``compute_valid_mask(template)``).
+
+    Returns
+    -------
+    xr.Dataset
+        One float32 variable per channel on the template grid.
+    """
+    ds_list = []
+    mask_vars = list(mask.data_vars)
+    for c, var_name in enumerate(vars):
+        # Pick THIS output variable's spatial mask. Priority:
+        #   1. a mask variable with the same name -> multi-variable templates
+        #      (e.g. all_vars_template.nc) give each field its own valid mask;
+        #   2. the lone mask variable -> single-variable template renamed to
+        #      every target (univariate case);
+        #   3. positional fallback for a multi-variable mask whose names do
+        #      not line up with the targets.
+        if var_name in mask.data_vars:
+            src = var_name
+        elif len(mask_vars) == 1:
+            src = mask_vars[0]
+        else:
+            src = mask_vars[c] if c < len(mask_vars) else mask_vars[0]
+        # The mask only lends dims and coords: wrap the prediction directly
+        # instead of broadcasting an int mask over time and overwriting it,
+        # which cost ~2x the output size per variable on long runs.
+        spatial = mask[src]
+        ds_list.append(
+            xr.DataArray(
+                data_pred[:, c].astype("float32", copy=False),
+                dims=("time",) + spatial.dims,
+                coords={**spatial.coords, "time": time},
+                name=var_name,
             )
-        # Merge variables in a single object
-        ds = xr.Dataset({da.name: da for da in ds_list})
-    # ----------------------------------------------------------
-    # CASE 2 — No template → Construct directly
-    # ----------------------------------------------------------
-    else:
-        if data_pred.ndim == 4:
-            data_pred = data_pred.reshape(
-                B, C, H * W
-            )  # Ensure shape is (B, C, G). B, C, H, W → B, C, G
-        ds = xr.Dataset()
-        # Loop over variables
-        for c, var_name in enumerate(vars):
-            ds[var_name] = xr.DataArray(
-                data_pred[:, c, :],
-                dims=("time", "point"),
-                coords={
-                    "time": time,
-                    "point": np.arange(data_pred.shape[-1]),
-                    "lat": ("point", lats),
-                    "lon": ("point", lons),
-                },
-            )
-    ### Return
+        )
+    return xr.Dataset({da.name: da for da in ds_list})
+
+
+def _pred_to_xarray_on_points(
+    data_pred: np.ndarray,
+    time: np.ndarray,
+    vars: list[str],
+    lats: np.ndarray,
+    lons: np.ndarray,
+) -> xr.Dataset:
+    """
+    Build a dataset with a ``point`` dimension from (B, C, G) predictions.
+
+    Parameters
+    ----------
+    data_pred : np.ndarray
+        Predictions of shape (B, C, G).
+
+    time : np.ndarray
+        Time stamps of the samples (length B).
+
+    vars : list[str]
+        Names of the output channels (length C).
+
+    lats : np.ndarray
+        Latitude of each point (length G).
+
+    lons : np.ndarray
+        Longitude of each point (length G).
+
+    Returns
+    -------
+    xr.Dataset
+        One variable per channel with dimensions (time, point).
+    """
+    ds = xr.Dataset()
+    for c, var_name in enumerate(vars):
+        ds[var_name] = xr.DataArray(
+            data_pred[:, c, :],
+            dims=("time", "point"),
+            coords={
+                "time": time,
+                "point": np.arange(data_pred.shape[-1]),
+                "lat": ("point", lats),
+                "lon": ("point", lons),
+            },
+        )
     return ds

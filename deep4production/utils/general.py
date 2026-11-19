@@ -1,65 +1,184 @@
-import yaml
+# SPDX-License-Identifier: MIT
+
+"""
+General-purpose helpers: dynamic imports from strings, YAML reading, grid
+regularity detection and coordinate conversions.
+
+Author: Jorge Baño-Medina
+"""
+
+import importlib
+import warnings
+from typing import Any
+
 import numpy as np
 import xarray as xr
-import importlib
+import yaml
+
+_PKG = "deep4production"
+
+# Modules renamed in the clean-up of the public API (old path -> new path).
+_LEGACY_MODULES = {
+    f"{_PKG}.deep.models.cnn.DeepESD": f"{_PKG}.deep.models.cnn.deepesd",
+    f"{_PKG}.deep.models.gnn.GNN4CD": f"{_PKG}.deep.models.gnn.gnn4cd",
+    f"{_PKG}.deep.models.unet.abad_unet": f"{_PKG}.deep.models.unet.unet",
+}
+
+# Classes renamed in the clean-up of the public API ((old module, old name) -> new name).
+_LEGACY_NAMES = {
+    (f"{_PKG}.core.datasets.dataset", "dataset"): "DatasetWriter",
+    (f"{_PKG}.core.pydatasets.pydataset", "pydataset"): "PyDataset",
+    (f"{_PKG}.core.pydatasets.pydataset_resdiff", "pydataset_custom"): "ResDiffPyDataset",
+    (f"{_PKG}.core.trainers.trainer", "trainer"): "Trainer",
+    (f"{_PKG}.core.trainers.trainer_deepesd", "trainer_custom"): "DeepESDTrainer",
+    (f"{_PKG}.core.trainers.trainer_song_unet_det", "trainer_custom"): "SongUNetDetTrainer",
+    (f"{_PKG}.core.trainers.trainer_gnn4cd", "trainer_custom"): "GNN4CDTrainer",
+    (f"{_PKG}.core.trainers.trainer_cpmgem", "trainer_custom"): "CPMGEMTrainer",
+    (f"{_PKG}.core.trainers.trainer_resdiff", "trainer_custom"): "ResDiffTrainer",
+    (f"{_PKG}.core.downscalers.downscaler", "downscaler"): "Downscaler",
+    (f"{_PKG}.core.downscalers.downscaler_song_unet_det", "downscaler_custom"): "SongUNetDetDownscaler",
+    (f"{_PKG}.core.downscalers.downscaler_gnn4cd", "downscaler_custom"): "GNN4CDDownscaler",
+    (f"{_PKG}.core.downscalers.downscaler_cpmgem", "downscaler_custom"): "CPMGEMDownscaler",
+    (f"{_PKG}.core.downscalers.downscaler_resdiff", "downscaler_custom"): "ResDiffDownscaler",
+    (f"{_PKG}.deep.models.unet.abad_unet", "abad_unet"): "UNet",
+}
 
 
-# --------------------------------------------------------------------------------------------------------------
-def get_func_from_string(module_string, func_string, kwargs=None):
+def get_func_from_string(
+    module_string: str, func_string: str, kwargs: dict | None = None
+) -> Any:
     """
-    Dynamically imports and returns a function or class from a module.
-    Parameters:
-        module_string (str): Module path as string.
-        func_string (str): Function or class name as string.
-        kwargs (dict, optional): Keyword arguments for instantiation.
-    Returns:
-        Callable or object: Imported function or class instance.
+    Import a function or class from a module given their names as strings.
+
+    Parameters
+    ----------
+    module_string : str
+        Dotted module path (e.g. ``"numpy"``).
+
+    func_string : str
+        Name of the function or class inside the module.
+
+    kwargs : dict, optional
+        Keyword arguments to call the function or instantiate the class with.
+        If not provided, the function or class itself is returned uncalled.
+
+    Returns
+    -------
+    Any
+        The function or class, or the result of calling it with ``kwargs``.
     """
+    module_string, func_string = _resolve_legacy_name(module_string, func_string)
     module = importlib.import_module(module_string)
     func = getattr(module, func_string)
     return func(**kwargs) if kwargs is not None else func
 
 
-# --------------------------------------------------------------------------------------------------------------
+def _resolve_legacy_name(module_string: str, func_string: str) -> tuple[str, str]:
+    """
+    Translate a module and name used before the renaming of the public API.
+
+    Parameters
+    ----------
+    module_string : str
+        Dotted module path, possibly an old one.
+
+    func_string : str
+        Name of the function or class, possibly an old one.
+
+    Returns
+    -------
+    tuple[str, str]
+        Current module path and name. Unknown names are returned unchanged.
+
+    Notes
+    -----
+    Old names keep working so that existing recipes and checkpoints, which store
+    the module and class of the model, can still be used. A ``FutureWarning``
+    is raised when an old name is found.
+    """
+    new_module = _LEGACY_MODULES.get(module_string, module_string)
+    new_name = _LEGACY_NAMES.get((module_string, func_string), func_string)
+    if (new_module, new_name) != (module_string, func_string):
+        warnings.warn(
+            f"'{module_string}.{func_string}' was renamed to "
+            f"'{new_module}.{new_name}'. Update your recipe; the old name will "
+            "stop working in a future version.",
+            FutureWarning,
+            stacklevel=3,
+        )
+    return new_module, new_name
+
+
 def read_metadata_from_yaml(yaml_path: str) -> dict:
+    """
+    Read a YAML file.
+
+    Parameters
+    ----------
+    yaml_path : str
+        Path to the YAML file.
+
+    Returns
+    -------
+    dict
+        Parsed content of the file (``yaml.safe_load``).
+    """
     with open(f"{yaml_path}", "r") as f:
         metadata = yaml.safe_load(f)
     return metadata
 
 
-# --------------------------------------------------------------------------------------------------------------
 def is_grid_regular(ds: xr.Dataset) -> bool:
     """
-    Determine if a dataset is defined on a regular grid, based on
-    dimensionality.
+    Determine whether a dataset is defined on a regular grid.
 
-    Logic:
-    - Identify the main data variable(s).
-    - Check which dimensions correspond to coordinate axes.
-    - If a data variable has ≥2 spatial dimensions (e.g. lat/lon or y/x)
-      that are coordinates of the dataset, it is considered regular.
-    - Otherwise, it is irregular (station, unstructured, etc.)
+    The dataset is considered regular when at least one data variable (with one
+    or more dimensions) has two or more spatial dimensions (``lat``, ``lon``,
+    ``x``, ``y``) that are dimensions of the dataset. Otherwise it is considered
+    irregular (stations, unstructured grids, ...).
+
+    Parameters
+    ----------
+    ds : xr.Dataset
+        Dataset to check.
+
+    Returns
+    -------
+    bool
+        True if the grid is regular, False otherwise.
     """
-
-    # Identify likely spatial dimensions
-    dims = [d for d in ds.dims if d in ("lat", "lon", "x", "y")]
     spatial_dims = [d for d in ds.dims if d in ("lat", "lon", "x", "y")]
     if not spatial_dims:
         return False
-    # Find a representative data variable (skip scalars or coords)
     data_vars = [v for v in ds.data_vars if ds[v].ndim > 0]
     if not data_vars:
         return False
     for var in data_vars:
         dims = ds[var].dims
-        # Count how many of its dims are spatial ones
         spatial_count = sum(d in spatial_dims for d in dims)
         if spatial_count >= 2:
-            return True  # Regular gridded (2D+ spatial structure)
-    return False  # Likely station-based or 1D
+            return True
+    return False
 
 
-def latlon_to_xyz(lat, lon):
+def latlon_to_xyz(lat: np.ndarray, lon: np.ndarray) -> np.ndarray:
+    """
+    Convert latitude/longitude in degrees to unit-sphere Cartesian coordinates.
+
+    Parameters
+    ----------
+    lat : np.ndarray
+        Latitudes in degrees.
+
+    lon : np.ndarray
+        Longitudes in degrees, same shape as ``lat``.
+
+    Returns
+    -------
+    np.ndarray
+        Array of shape ``(*lat.shape, 3)`` with the ``x``, ``y``, ``z``
+        coordinates on the last axis.
+    """
     lat = np.deg2rad(lat)
     lon = np.deg2rad(lon)
     x = np.cos(lat) * np.cos(lon)

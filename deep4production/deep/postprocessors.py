@@ -1,58 +1,218 @@
+# SPDX-License-Identifier: MIT
+
+"""
+Postprocessing functions that turn the raw model output into predictions.
+
+The downscaler selects one of them from the loss used in training: Bernoulli-Gamma
+and Gaussian NLL models output distribution parameters, from which a prediction is
+sampled (NumPy arrays, on the CPU); other models output the prediction directly.
+``expected_value`` maps the output of a distributional model to the mean of the
+predicted distribution, on torch tensors, for use during training.
+
+Author: Jorge Baño-Medina
+"""
+
 import numpy as np
+import torch
 
 
-def standard(array):
+def standard(array: np.ndarray) -> np.ndarray:
     """
-    Standard postprocessing function.
-    Purpose: Returns the input array unchanged.
-    Parameters:
-        array (np.ndarray): Input array.
-    Returns:
-        np.ndarray: Unchanged input array.
+    Return the model output unchanged.
+
+    Parameters
+    ----------
+    array : np.ndarray
+        Model output.
+
+    Returns
+    -------
+    np.ndarray
+        The same array.
     """
     return array
 
 
-def from_bergamma_to_pred(array, threshold):
+def from_bergamma_to_pred(
+    array: np.ndarray,
+    threshold: float | None = None,
+    rng: np.random.Generator | None = None,
+) -> np.ndarray:
     """
-    Postprocessing for Bernoulli-Gamma model output.
-    Purpose: Samples occurrence and amount from Bernoulli and Gamma distributions.
-    Parameters:
-        array (np.ndarray): Model output array with p, log(shape), log(scale).
-        threshold (float): Threshold to add to sampled amount.
-    Returns:
-        np.ndarray: Combined occurrence and amount array.
+    Sample precipitation from the output of a Bernoulli-Gamma model.
+
+    Occurrence is sampled from a Bernoulli distribution with probability ``p``
+    and the amount from a Gamma distribution, shifted by ``threshold``.
+
+    Parameters
+    ----------
+    array : np.ndarray
+        Model output of shape ``(B, 3, ...)`` holding, along axis 1, ``p``,
+        ``log(shape)`` and ``log(scale)``.
+
+    threshold : float, optional
+        Wet-day threshold added to the sampled amount, the ``threshold`` of the
+        ``NLLBerGammaLoss`` the model was trained with. By default None (no
+        shift, as the loss does not shift the target without a threshold).
+
+    rng : np.random.Generator, optional
+        Generator to draw the random numbers from. By default None (NumPy's
+        global random state).
+
+    Returns
+    -------
+    np.ndarray
+        Sampled precipitation of shape ``(B, 1, ...)``: occurrence times amount,
+        with the channel axis of the single predictand.
+
+    Raises
+    ------
+    ValueError
+        If axis 1 of ``array`` does not hold the three parameters.
+
+    Notes
+    -----
+    The uniform numbers for the occurrence are drawn before the Gamma amounts,
+    with the same shapes whether ``rng`` is given or not.
     """
-    # Get the parameters of the Bernoulli and Gamma distributions.
+    if array.ndim < 2 or array.shape[1] != 3:
+        raise ValueError(
+            "Expected the Bernoulli-Gamma parameters (p, log_shape, log_scale) "
+            f"along axis 1, got an array of shape {array.shape}."
+        )
+    # np.random exposes the global state with the same methods as a Generator.
+    random_source = np.random if rng is None else rng
+
     p = array[:, 0, ...]
     shape = np.exp(array[:, 1, ...])
     scale = np.exp(array[:, 2, ...])
 
-    # Compute the occurrence
-    p_random = np.random.uniform(0, 1, p.shape)
+    p_random = random_source.uniform(0, 1, p.shape)
     ocurrence = (p >= p_random) * 1
 
-    # Compute the amount
-    amount = np.random.gamma(shape=shape, scale=scale)
-    amount = amount + threshold
+    amount = random_source.gamma(shape=shape, scale=scale)
+    if threshold is not None:
+        amount = amount + threshold
 
-    # Return: combine ocurrence and amount
-    return ocurrence[None, :] * amount[None, :]
+    # (B, ...) -> (B, 1, ...)
+    return (ocurrence * amount)[:, None]
 
 
-def from_gaussian_to_pred(array):
+def from_gaussian_to_pred(
+    array: np.ndarray, rng: np.random.Generator | None = None
+) -> np.ndarray:
     """
-    Postprocessing for Gaussian model output.
-    Purpose: Samples from Gaussian distribution using mean and log variance.
-    Parameters:
-        array (np.ndarray): Model output array with mean and log_var.
-    Returns:
-        np.ndarray: Sampled array from Gaussian distribution.
-    """
-    # Get the parameters of the Gaussian distribution.
-    mean = array[:, 0, ...]
-    log_var = array[:, 1, ...]
-    s_dev = np.exp(log_var) ** (1 / 2)  # log_var --> var --> std
+    Sample from the output of a Gaussian model.
 
-    # Return: sample from the gaussian distribution
-    return np.random.normal(loc=mean, scale=s_dev)[None, :]
+    Parameters
+    ----------
+    array : np.ndarray
+        Model output of shape ``(B, C, 2, ...)`` holding, along axis 2, the mean
+        and the log-variance of each predictand (the layout of the models and of
+        ``NLLGaussianLoss``).
+
+    rng : np.random.Generator, optional
+        Generator to draw the random numbers from. By default None (NumPy's
+        global random state).
+
+    Returns
+    -------
+    np.ndarray
+        Sample of shape ``(B, C, ...)``.
+
+    Raises
+    ------
+    ValueError
+        If axis 2 of ``array`` does not hold the two parameters.
+    """
+    if array.ndim < 3 or array.shape[2] != 2:
+        raise ValueError(
+            "Expected the Gaussian parameters (mean, log_var) along axis 2, "
+            f"got an array of shape {array.shape}."
+        )
+    # np.random exposes the global state with the same methods as a Generator.
+    random_source = np.random if rng is None else rng
+
+    mean = array[:, :, 0, ...]
+    log_var = array[:, :, 1, ...]
+    s_dev = np.exp(log_var) ** (1 / 2)
+
+    return random_source.normal(loc=mean, scale=s_dev)
+
+
+def expected_value(
+    output: torch.Tensor, loss_name: str | None, threshold: float | None = None
+) -> torch.Tensor:
+    """
+    Mean of the distribution predicted by a distributional model.
+
+    For models trained with ``NLLGaussianLoss`` or ``NLLBerGammaLoss`` the
+    output holds distribution parameters; this function returns the expected
+    value of the predictand under them, in the space the model was trained in
+    (normalized, when there is a predictand normalizer). The output of any
+    other model is returned unchanged.
+
+    Parameters
+    ----------
+    output : torch.Tensor
+        Model output. For ``NLLGaussianLoss``, ``(B, C, 2, ...)`` with the mean
+        and the log-variance along axis 2. For ``NLLBerGammaLoss``,
+        ``(B, 3, ...)`` with ``p`` (a probability, after the sigmoid of the
+        model), ``log(shape)`` and ``log(scale)`` along axis 1.
+
+    loss_name : str or None
+        Name of the training loss (``loss_params["name"]``).
+
+    threshold : float, optional
+        Wet-day threshold of ``NLLBerGammaLoss``, added to the mean amount of
+        wet days. Ignored for other losses. By default None (no shift).
+
+    Returns
+    -------
+    torch.Tensor
+        ``(B, C, ...)`` mean for ``NLLGaussianLoss``; ``(B, 1, ...)``
+        ``p * (shape * scale + threshold)`` for ``NLLBerGammaLoss``; ``output``
+        itself for any other loss.
+
+    Raises
+    ------
+    ValueError
+        If ``output`` does not have the parameter layout of the given loss.
+
+    Notes
+    -----
+    It works on the device and keeps the graph, so it can be used inside the
+    training loop. For ``NLLBerGammaLoss`` the parameters are cast to float32
+    with ``.float()`` before ``exp``, so the result is float32 also under
+    autocast; the Gaussian mean keeps the dtype of ``output``. Dry days
+    contribute zero, so the mean is the probability of a wet day times the
+    mean wet amount (the Gamma mean, ``shape * scale``, shifted by the
+    threshold).
+    """
+    if loss_name == "NLLGaussianLoss":
+        if output.ndim < 3 or output.shape[2] != 2:
+            raise ValueError(
+                "Expected the Gaussian parameters (mean, log_var) along axis 2, "
+                f"got a tensor of shape {tuple(output.shape)}."
+            )
+        # (B, C, 2, ...) -> (B, C, ...)
+        return output[:, :, 0]
+
+    if loss_name == "NLLBerGammaLoss":
+        if output.ndim < 2 or output.shape[1] != 3:
+            raise ValueError(
+                "Expected the Bernoulli-Gamma parameters (p, log_shape, log_scale) "
+                f"along axis 1, got a tensor of shape {tuple(output.shape)}."
+            )
+        p = output[:, 0].float()
+        shape = torch.exp(output[:, 1].float())
+        scale = torch.exp(output[:, 2].float())
+
+        amount = shape * scale
+        if threshold is not None:
+            amount = amount + threshold
+
+        # (B, ...) -> (B, 1, ...)
+        return (p * amount)[:, None]
+
+    return output

@@ -1,90 +1,140 @@
+# SPDX-License-Identifier: MIT
+
 """
 Downscaler for ResDiff / CorrDiff (Mardani et al. 2023).
 
-Two-stage prediction: a deterministic regressor produces the mean prediction
-y_hat = regressor(x); a diffusion U-Net (EDM-preconditioned SongUNet) samples
-the stochastic residual r_hat; the final downscaled field is
+Two-stage prediction: a deterministic regressor gives the mean prediction
+``y_hat = regressor(x)``, a diffusion U-Net (EDM-preconditioned SongUNet)
+samples the stochastic residual ``r_hat``, and the downscaled field is
 
-    y = y_hat + r_hat          (in the normalised / operator-transformed space)
+    y = y_hat + r_hat          (in the normalized / operator-transformed space)
 
-The residual is sampled with the EDM Heun sampler (Karras et al. 2022, Alg. 1/2),
-feeding the preconditioner at every step. Stochasticity can be controlled with
-the S_churn / S_min / S_max / S_noise parameters; setting S_churn=0 yields the
-deterministic Heun sampler (recommended baseline).
+The residual is sampled with the EDM Heun sampler (Karras et al. 2022,
+Alg. 1/2), calling the preconditioner at every step. Stochasticity is
+controlled by S_churn / S_min / S_max / S_noise; S_churn=0 gives the
+deterministic Heun sampler (recommended baseline). Preprocessing and
+postprocessing are inherited from the base downscaler.
 
-This downscaler inherits all pre/post-processing (normalisation, operator
-inversion, xarray formatting) from the base `downscaler` class. It overrides
-only the prediction step.
-
-Extra constructor argument (forwarded via ``d4p_downscaler.kwargs`` in the
-inference YAML):
-
-    sampling_params (dict, optional):
-        num_steps (int)  – number of Heun steps                     (default: 18)
-        sigma_min (float) – min noise level                          (from metadata)
-        sigma_max (float) – max noise level                          (from metadata)
-        rho       (float) – schedule curvature (EDM rho)             (default: 7.0)
-        S_churn   (float) – stochastic churn amplitude               (default: 0.0)
-        S_min     (float) – churn lower noise bound                  (default: 0.0)
-        S_max     (float) – churn upper noise bound                  (default: inf)
-        S_noise   (float) – churn noise scale                        (default: 1.0)
-
-    path_regressor (str, optional):
-        Override the regressor checkpoint path stored in training metadata.
-        Useful if the regressor file has moved since training.
-
-Author:
-    Jorge Baño-Medina
+Author: Jorge Baño-Medina
 """
+
+import logging
+from collections.abc import Callable
 
 import numpy as np
 import torch
 import torch.nn.functional as F
 
-## Deep4production
-from deep4production.core.downscalers.downscaler import downscaler
-from deep4production.deep.utils import load_model
-from deep4production.deep.models.unet.padding import build_padder
+from deep4production.core.downscalers.downscaler import Downscaler
 from deep4production.deep.models.diffusion.patching import (
-    build_grid_patcher,
     assemble_cond_patches,
+    build_grid_patcher,
     run_regressor_patched,
 )
-from deep4production.utils.log import get_logger
+from deep4production.deep.models.unet.padding import build_padder
+from deep4production.deep.utils import load_model
 
-log = get_logger("downscaler.resdiff")
+logger = logging.getLogger(__name__)
 
 
-class downscaler_custom(downscaler):
+class ResDiffDownscaler(Downscaler):
     """
-    ResDiff / CorrDiff downscaler.
+    ResDiff / CorrDiff downscaler (Mardani et al. 2023).
 
-    Overrides `downscale` to:
-      1. Preprocess x into normalised low-res conditioning `c_low`.
-      2. Run the deterministic regressor to produce `y_hat` (high-res mean).
-      3. Sample the residual `r_hat` with the EDM Heun sampler, conditioned
-         on `(c_low, y_hat)`.
-      4. Return `y_hat + r_hat` (still in normalised space; base downscaler's
-         `postprocess` denormalises).
+    For each batch of dates it normalizes the low-resolution conditioning
+    ``c_low``, runs the deterministic regressor once to get the
+    high-resolution mean ``c_high``, samples one residual ``r_hat`` per
+    ensemble member with the EDM Heun sampler conditioned on
+    ``(c_low, c_high)``, and returns ``c_high + r_hat`` mapped to physical
+    space by the base class postprocessing.
+
+    Parameters
+    ----------
+    id_dir : str
+        Run directory.
+
+    input_data : dict
+        Predictor configuration.
+
+    model_file : str, optional
+        Checkpoint filename of the diffusion model. By default None.
+
+    saving_info : dict, optional
+        Output configuration. By default None.
+
+    ensemble_size : int, optional
+        Number of ensemble members (independent residual draws). By default 1.
+
+    graph : dict, optional
+        Graph configuration (unused by this model). By default None.
+
+    forcing_data : dict, optional
+        Forcing configuration, fed to the regressor as ``cond_high`` (e.g.
+        orography). By default None.
+
+    sampling_params : dict, optional
+        Sampler options, passed through ``d4p_downscaler.kwargs`` in the
+        inference recipe:
+
+        - ``num_steps`` (int): number of Heun steps. Default 18.
+        - ``sigma_min`` (float): minimum noise level. Default from the
+          metadata (``training_params.noise_params``), else 0.002.
+        - ``sigma_max`` (float): maximum noise level. Default from the
+          metadata, else 80.0.
+        - ``rho`` (float): schedule curvature (EDM rho). Default 7.0.
+        - ``S_churn`` (float): stochastic churn amplitude. Default 0.0.
+        - ``S_min`` (float): churn lower noise bound. Default 0.0.
+        - ``S_max`` (float): churn upper noise bound. Default inf.
+        - ``S_noise`` (float): churn noise scale. Default 1.0.
+
+        By default None (all defaults).
+
+    path_regressor : str, optional
+        Regressor checkpoint path, overriding the one stored in the training
+        metadata (e.g. if the file has moved). By default None.
+
+    physical_bounds : dict, optional
+        Per-variable clamp in physical space. By default None.
+
+    unit_conversion : dict, optional
+        Per-variable unit conversion at write time. By default None.
+
+    normalizer_x : dict, optional
+        Predictor normalizer override. By default None.
+
+    normalizer_y : dict, optional
+        Predictand normalizer override. By default None.
+
+    normalizer_f : dict, optional
+        Forcing normalizer override. By default None.
+
+    Notes
+    -----
+    Patched (tiled) and padded inference are configured independently for the
+    two stages: the diffusion stage from this run's metadata and the
+    regression stage from the regressor checkpoint's metadata.
     """
 
     def __init__(
         self,
-        id_dir,
-        input_data,
-        model_file=None,
-        saving_info=None,
-        ensemble_size=1,
-        graph=None,
-        forcing_data=None,
-        sampling_params=None,
-        path_regressor=None,
-        physical_bounds=None,
-        unit_conversion=None,
-        normalizer_x=None,
-        normalizer_y=None,
-        normalizer_f=None,
-    ):
+        id_dir: str,
+        input_data: dict,
+        model_file: str | None = None,
+        saving_info: dict | None = None,
+        ensemble_size: int = 1,
+        graph: dict | None = None,
+        forcing_data: dict | None = None,
+        sampling_params: dict | None = None,
+        path_regressor: str | None = None,
+        physical_bounds: dict | None = None,
+        unit_conversion: dict | None = None,
+        normalizer_x: dict | None = None,
+        normalizer_y: dict | None = None,
+        normalizer_f: dict | None = None,
+    ) -> None:
+        """
+        Initialize the downscaler. See the class docstring for the parameters.
+        """
         super().__init__(
             id_dir=id_dir,
             input_data=input_data,
@@ -99,9 +149,70 @@ class downscaler_custom(downscaler):
             normalizer_y=normalizer_y,
             normalizer_f=normalizer_f,
         )
+        self._setup_sampler(sampling_params)
+        reg_meta = self._load_regressor(path_regressor)
+        self._setup_patching(reg_meta)
+        self._setup_padding(reg_meta)
+        self._setup_residual_norm()
 
-        # ── Sampler parameters ────────────────────────────────────────────────
-        # Noise range comes from training metadata by default; YAML can override.
+        logger.info(
+            "ResDiff sampler: steps=%d sigma=[%g, %g] rho=%g S_churn=%g",
+            self.num_steps,
+            self.sigma_min,
+            self.sigma_max,
+            self.rho,
+            self.S_churn,
+        )
+
+    @torch.inference_mode()
+    def sample(
+        self, c_low: torch.Tensor, c_high: torch.Tensor, model: torch.nn.Module
+    ) -> torch.Tensor:
+        """
+        Draw residual samples ``r_hat`` for a batch of dates.
+
+        Parameters
+        ----------
+        c_low : torch.Tensor
+            ``(B, C_x, H_x, W_x)`` normalized low-resolution conditioning.
+
+        c_high : torch.Tensor
+            ``(B, C_y, H_y, W_y)`` regressor mean.
+
+        model : torch.nn.Module
+            EDM-preconditioned diffusion model.
+
+        Returns
+        -------
+        torch.Tensor
+            ``(B, C_y, H_y, W_y)`` residual sample.
+        """
+        C_y = len(self.vars_y)
+        B = c_low.shape[0]
+        shape = (B, C_y, self.H_y, self.W_y)
+        if self.diff_patcher is not None:
+            return self._edm_heun_sample_patched(model, c_low, c_high, shape)
+        if self.diff_padder is not None:
+            # Sample on the padded grid the model was trained on, then crop.
+            r_hat = self._edm_heun_sample(
+                model,
+                self.diff_padder.apply_cond_low(c_low),
+                self.diff_padder.apply(c_high),
+                self.diff_padder.padded_shape(B, C_y),
+            )
+            return self.diff_padder.crop(r_hat)
+        return self._edm_heun_sample(model, c_low, c_high, shape)
+
+    def _setup_sampler(self, sampling_params: dict | None) -> None:
+        """
+        Set the EDM sampler parameters (see the class docstring).
+
+        Parameters
+        ----------
+        sampling_params : dict or None
+            Recipe sampler options; missing ones take the defaults (the noise
+            range from the training metadata).
+        """
         meta_noise = self.metadata.get("training_params", {}).get("noise_params", {})
         sp = sampling_params or {}
 
@@ -114,8 +225,26 @@ class downscaler_custom(downscaler):
         self.S_max = float(sp.get("S_max", float("inf")))
         self.S_noise = float(sp.get("S_noise", 1.0))
 
-        # ── Regressor (the deterministic mean-prediction network) ──────────────
-        # Path priority: YAML override  >  training metadata  >  error.
+    def _load_regressor(self, path_regressor: str | None) -> dict:
+        """
+        Load the deterministic regressor (``self.regressor``) in eval mode.
+
+        Parameters
+        ----------
+        path_regressor : str or None
+            Recipe override of the regressor path; otherwise the path stored
+            in the training metadata is used.
+
+        Returns
+        -------
+        dict
+            Metadata of the regressor checkpoint.
+
+        Raises
+        ------
+        ValueError
+            If no regressor path is available.
+        """
         reg_path = path_regressor or self.metadata.get("path_regressor", None)
         if reg_path is None:
             raise ValueError(
@@ -127,13 +256,27 @@ class downscaler_custom(downscaler):
             path=reg_path, map_location=self.device, return_metadata=True
         )
         self.regressor.to(self.device).eval()
-        log.info("Regressor loaded from %s", reg_path)
+        logger.info("Regressor loaded from %s", reg_path)
+        return reg_meta
 
-        # ── Optional patched (tiled) inference ────────────────────────────────
-        # Two independent patchers, each reconstructed from the geometry stored at
-        # training: `diff_patcher` from THIS run's metadata (diffusion stage) and
-        # `reg_patcher` from the REGRESSOR checkpoint's metadata (regression stage).
-        # Either may be absent (whole-domain). Both tile the full (H_y, W_y) grid.
+    def _setup_patching(self, reg_meta: dict) -> None:
+        """
+        Rebuild the grid patchers of the two stages from their training
+        geometry. Both tile the full ``(H_y, W_y)`` grid; either may be absent.
+
+        Sets ``diff_patcher`` / ``diff_K`` (from this run's metadata) and
+        ``reg_patcher`` / ``reg_K`` (from the regressor's metadata).
+
+        Parameters
+        ----------
+        reg_meta : dict
+            Metadata of the regressor checkpoint.
+
+        Raises
+        ------
+        ValueError
+            If diffusion patching is enabled but the predictand is not 2D.
+        """
         self.diff_patcher = self.reg_patcher = None
         self.diff_K = self.reg_K = 0
         dcfg = self.metadata.get("patching")
@@ -141,56 +284,78 @@ class downscaler_custom(downscaler):
             if not self.transform_to_2D_y:
                 raise ValueError("patched diffusion inference requires transform_to_2D_y.")
             self.diff_patcher, self.diff_K = build_grid_patcher(dcfg, (self.H_y, self.W_y))
-            log.info("Patched diffusion: %d patches per sampler step.", self.diff_patcher.patch_num)
+            logger.info(
+                "Patched diffusion: %d patches per sampler step.",
+                self.diff_patcher.patch_num,
+            )
         rcfg = reg_meta.get("patching")
         if rcfg and rcfg.get("enabled", False):
             self.reg_patcher, self.reg_K = build_grid_patcher(rcfg, (self.H_y, self.W_y))
-            log.info("Patched regressor: %d patches (tiled mean).", self.reg_patcher.patch_num)
+            logger.info(
+                "Patched regressor: %d patches (tiled mean).", self.reg_patcher.patch_num
+            )
 
-        # ── Optional reflection padding (independent per stage, as above) ─────
-        # `diff_padder` from THIS run's metadata, `reg_padder` from the regressor
-        # checkpoint's. Each stage runs on its own padded grid and is cropped back
-        # to (H_y, W_y), so the two stages are summed on the native grid.
+    def _setup_padding(self, reg_meta: dict) -> None:
+        """
+        Rebuild the reflection padders of the two stages.
+
+        Sets ``diff_padder`` (from this run's metadata) and ``reg_padder``
+        (from the regressor's). Each stage runs on its own padded grid and is
+        cropped back to ``(H_y, W_y)``, so both are summed on the native grid.
+
+        Parameters
+        ----------
+        reg_meta : dict
+            Metadata of the regressor checkpoint.
+        """
         self.diff_padder = build_padder(
             self.metadata.get("padding"), (self.H_y, self.W_y)
         )
         self.reg_padder = build_padder(reg_meta.get("padding"), (self.H_y, self.W_y))
         if self.diff_padder is not None:
-            log.info("Padded diffusion: %dx%d grid.", self.diff_padder.padded_H,
-                     self.diff_padder.padded_W)
+            logger.info(
+                "Padded diffusion: %dx%d grid.",
+                self.diff_padder.padded_H,
+                self.diff_padder.padded_W,
+            )
         if self.reg_padder is not None:
-            log.info("Padded regressor: %dx%d grid.", self.reg_padder.padded_H,
-                     self.reg_padder.padded_W)
+            logger.info(
+                "Padded regressor: %dx%d grid.",
+                self.reg_padder.padded_H,
+                self.reg_padder.padded_W,
+            )
 
-        # ── Residual standardization (inverse of pydataset_resdiff) ─────────────
-        # When the run was trained with standardize_residuals, the diffusion model
-        # outputs residuals in ~unit-variance space; recover physical (normalized
-        # [-1,1]) residuals via r = r_std * std + mean before adding the regressor
-        # mean. Absent for legacy raw-residual runs -> no transform applied.
+    def _setup_residual_norm(self) -> None:
+        """
+        Set the residual de-standardization (inverse of ``pydataset_resdiff``).
+
+        When the run was trained with ``standardize_residuals``, the diffusion
+        model outputs residuals in unit-variance space, recovered as
+        ``r = r_std * std + mean`` before adding the regressor mean. Sets
+        ``_res_mean`` and ``_res_std`` (``(1, C, 1, 1)`` tensors, or None for
+        runs trained on raw residuals).
+        """
         self._res_mean = self._res_std = None
         rn = self.metadata.get("residual_norm", None)
-        if rn is not None and rn.get("standardize", False):
-            mean = torch.tensor(rn["mean"], dtype=torch.float32, device=self.device)
-            std = torch.tensor(rn["std"], dtype=torch.float32, device=self.device)
-            # Broadcast over (B, C, H, W).
-            self._res_mean = mean.view(1, -1, 1, 1)
-            self._res_std = std.view(1, -1, 1, 1)
-            log.info("Residual standardization active: de-standardizing samples.")
+        if rn is None or not rn.get("standardize", False):
+            return
+        mean = torch.tensor(rn["mean"], dtype=torch.float32, device=self.device)
+        std = torch.tensor(rn["std"], dtype=torch.float32, device=self.device)
+        # (C,) -> (1, C, 1, 1), to broadcast over (B, C, H, W)
+        self._res_mean = mean.view(1, -1, 1, 1)
+        self._res_std = std.view(1, -1, 1, 1)
+        logger.info("Residual standardization active: de-standardizing samples.")
 
-        log.info(
-            "ResDiff sampler: steps=%d sigma=[%g, %g] rho=%g S_churn=%g",
-            self.num_steps,
-            self.sigma_min,
-            self.sigma_max,
-            self.rho,
-            self.S_churn,
-        )
-
-    # ─────────────────────────────────────────────────────────────────────────
     def _sigmas(self) -> torch.Tensor:
-        """EDM noise schedule (Karras et al. 2022, Eq. 5):
-            σ_i = (σ_max^{1/ρ} + i/(N-1) · (σ_min^{1/ρ} − σ_max^{1/ρ}))^ρ
-        with an explicit σ_N = 0 appended for the final clean step.
+        """
+        EDM noise schedule (Karras et al. 2022, Eq. 5).
+
+        Returns
+        -------
+        torch.Tensor
+            ``(N + 1,)`` noise levels
+            σ_i = (σ_max^{1/ρ} + i/(N-1) · (σ_min^{1/ρ} − σ_max^{1/ρ}))^ρ,
+            with σ_N = 0 appended for the final clean step.
         """
         N = self.num_steps
         ramp = torch.linspace(0, 1, N, device=self.device)
@@ -201,57 +366,139 @@ class downscaler_custom(downscaler):
         ) ** self.rho
         return torch.cat([sigmas, torch.zeros(1, device=self.device)])  # (N+1,)
 
-    # ─────────────────────────────────────────────────────────────────────────
     @torch.inference_mode()
     def _edm_heun_sample(
         self,
-        precond,
+        precond: torch.nn.Module,
         cond_low: torch.Tensor,
         cond_high: torch.Tensor,
         shape: tuple,
     ) -> torch.Tensor:
         """
-        EDM Heun sampler (Karras et al. 2022, Alg. 1 deterministic / Alg. 2
-        with churn for stochastic). Returns the sample at σ=0.
+        EDM Heun sampler on the whole domain (Karras et al. 2022, Alg. 1, or
+        Alg. 2 with churn).
 
-        At every step we call the preconditioner, which returns D_θ directly
-        (noise-variance-weighted skip connections already applied), so we can
-        treat the denoiser output as the clean estimate.
+        Parameters
+        ----------
+        precond : torch.nn.Module
+            EDM preconditioner; it returns the denoised estimate D_θ directly.
+
+        cond_low : torch.Tensor
+            Low-resolution conditioning.
+
+        cond_high : torch.Tensor
+            High-resolution conditioning (the regressor mean).
+
+        shape : tuple
+            Shape of the sample, ``(B, C_y, H, W)``.
+
+        Returns
+        -------
+        torch.Tensor
+            Sample at σ = 0.
         """
-        sigmas = self._sigmas()
         B = shape[0]
 
-        # x ~ N(0, σ_max² I)
+        def denoise(x: torch.Tensor, sigma: torch.Tensor) -> torch.Tensor:
+            return precond(x, sigma.expand(B), cond_low=cond_low, cond_high=cond_high)
+
+        return self._heun_loop(shape, denoise)
+
+    @torch.inference_mode()
+    def _edm_heun_sample_patched(
+        self,
+        model: torch.nn.Module,
+        cond_low: torch.Tensor,
+        cond_high: torch.Tensor,
+        shape: tuple,
+    ) -> torch.Tensor:
+        """
+        Patch-based EDM Heun sampler.
+
+        The conditioning patches and the global positional embedding are
+        built once (they do not change across steps); only the latent residual
+        is patched, denoised and fused at every step, so cross-patch coherence
+        is enforced at each iteration while the churn noise is added to the
+        whole field.
+
+        Parameters
+        ----------
+        model : torch.nn.Module
+            Patched EDM preconditioner.
+
+        cond_low : torch.Tensor
+            ``(B, C_x, H_x, W_x)`` low-resolution conditioning.
+
+        cond_high : torch.Tensor
+            ``(B, C_y, H_y, W_y)`` regressor mean.
+
+        shape : tuple
+            Shape of the sample, ``(B, C_y, H_y, W_y)``.
+
+        Returns
+        -------
+        torch.Tensor
+            Sample at σ = 0.
+        """
+        B = shape[0]
+
+        # Per-patch conditioning: local crops of [mean_hr | img_lr_hr] plus the
+        # global low-resolution thumbnail and positional embedding.
+        c_low_hr = F.interpolate(
+            cond_low, size=(self.H_y, self.W_y), mode="bilinear", align_corners=False
+        )
+        cond_local = torch.cat([cond_high, c_low_hr], dim=1)
+        self.diff_patcher.new_origins(self.H_y, self.W_y, self.device)  # no-op (grid)
+        cond_high_p, pos_embd_p = assemble_cond_patches(
+            self.diff_patcher, cond_local, c_low_hr, self.diff_K
+        )
+
+        def denoise(x: torch.Tensor, sigma: torch.Tensor) -> torch.Tensor:
+            return self._denoise_patched(model, x, sigma, cond_high_p, pos_embd_p, B)
+
+        return self._heun_loop(shape, denoise)
+
+    def _heun_loop(
+        self,
+        shape: tuple,
+        denoise: Callable[[torch.Tensor, torch.Tensor], torch.Tensor],
+    ) -> torch.Tensor:
+        """
+        Heun integration of the EDM probability-flow ODE, with optional churn.
+
+        Draws ``x ~ N(0, σ_max² I)`` and integrates it down to σ = 0 over the
+        schedule of :meth:`_sigmas`.
+
+        Parameters
+        ----------
+        shape : tuple
+            Shape of the sample.
+
+        denoise : Callable[[torch.Tensor, torch.Tensor], torch.Tensor]
+            Denoiser ``D(x, σ)`` returning the clean estimate for a scalar σ.
+
+        Returns
+        -------
+        torch.Tensor
+            Sample at σ = 0.
+        """
+        sigmas = self._sigmas()
         x = torch.randn(shape, device=self.device) * sigmas[0]
 
         for i in range(self.num_steps):
             sigma_cur = sigmas[i]
             sigma_next = sigmas[i + 1]
 
-            # Stochastic churn: σ_cur → σ_hat = σ_cur·(1 + γ)
-            gamma = (
-                min(self.S_churn / self.num_steps, 2**0.5 - 1)
-                if self.S_min <= sigma_cur <= self.S_max
-                else 0.0
-            )
-            sigma_hat = sigma_cur * (1.0 + gamma)
-            if gamma > 0:
-                x = x + (
-                    sigma_hat**2 - sigma_cur**2
-                ).sqrt() * self.S_noise * torch.randn_like(x)
+            x, sigma_hat = self._churn(x, sigma_cur)
 
-            # Euler step: d = (x − D(x, σ_hat)) / σ_hat
-            sigma_b = sigma_hat.expand(B)
-            denoised = precond(x, sigma_b, cond_low=cond_low, cond_high=cond_high)
+            # Euler step
+            denoised = denoise(x, sigma_hat)
             d_cur = (x - denoised) / sigma_hat
             x_next = x + (sigma_next - sigma_hat) * d_cur
 
-            # Heun 2nd-order correction (skip on the clean step σ_next = 0)
+            # Heun correction (skipped on the clean step σ_next = 0)
             if sigma_next > 0:
-                sigma_nb = sigma_next.expand(B)
-                denoised_next = precond(
-                    x_next, sigma_nb, cond_low=cond_low, cond_high=cond_high
-                )
+                denoised_next = denoise(x_next, sigma_next)
                 d_next = (x_next - denoised_next) / sigma_next
                 x_next = x + (sigma_next - sigma_hat) * 0.5 * (d_cur + d_next)
 
@@ -259,223 +506,243 @@ class downscaler_custom(downscaler):
 
         return x
 
-    # ─────────────────────────────────────────────────────────────────────────
-    @torch.inference_mode()
-    def sample(self, c_low: torch.Tensor, c_high: torch.Tensor, model) -> torch.Tensor:
-        """Draw residual samples r_hat for a batch of dates given (c_low, c_high)."""
-        C_y = len(self.vars_y)
-        B = c_low.shape[0]
-        shape = (B, C_y, self.H_y, self.W_y)
-        if self.diff_patcher is not None:
-            return self._edm_heun_sample_patched(model, c_low, c_high, shape)
-        if self.diff_padder is not None:
-            # Sample on the padded grid the model was trained on, then crop back.
-            r_hat = self._edm_heun_sample(
-                model,
-                self.diff_padder.apply_cond_low(c_low),
-                self.diff_padder.apply(c_high),
-                self.diff_padder.padded_shape(B, C_y),
-            )
-            return self.diff_padder.crop(r_hat)
-        return self._edm_heun_sample(model, c_low, c_high, shape)
+    def _churn(
+        self, x: torch.Tensor, sigma_cur: torch.Tensor
+    ) -> tuple[torch.Tensor, torch.Tensor]:
+        """
+        Stochastic churn: raise the noise level from σ_cur to
+        σ_hat = σ_cur·(1 + γ) by adding fresh noise.
 
-    # ─────────────────────────────────────────────────────────────────────────
-    def _denoise_patched(self, model, x_full, sigma_scalar, cond_high_p, pos_embd_p, B):
-        """One patched denoiser call: patch the full-domain latent, denoise all
-        patches with the fixed conditioning, and fuse back to the full domain
-        (spec §5). `sigma_scalar` is the single noise level of this sampler step,
-        broadcast to every patch."""
-        x_patches = self.diff_patcher.extract(x_full)  # (P_num*B, C, P, P)
+        γ is ``min(S_churn / num_steps, √2 − 1)`` inside ``[S_min, S_max]``
+        and 0 elsewhere; with γ = 0 no noise is drawn.
+
+        Parameters
+        ----------
+        x : torch.Tensor
+            Current sample.
+
+        sigma_cur : torch.Tensor
+            Current noise level.
+
+        Returns
+        -------
+        x : torch.Tensor
+            Sample at noise level σ_hat.
+
+        sigma_hat : torch.Tensor
+            Raised noise level.
+        """
+        gamma = (
+            min(self.S_churn / self.num_steps, 2**0.5 - 1)
+            if self.S_min <= sigma_cur <= self.S_max
+            else 0.0
+        )
+        sigma_hat = sigma_cur * (1.0 + gamma)
+        if gamma > 0:
+            x = x + (
+                sigma_hat**2 - sigma_cur**2
+            ).sqrt() * self.S_noise * torch.randn_like(x)
+        return x, sigma_hat
+
+    def _denoise_patched(
+        self,
+        model: torch.nn.Module,
+        x_full: torch.Tensor,
+        sigma_scalar: torch.Tensor,
+        cond_high_p: torch.Tensor,
+        pos_embd_p: torch.Tensor,
+        B: int,
+    ) -> torch.Tensor:
+        """
+        One patched denoiser call: patch the full-domain latent, denoise all
+        patches with the fixed conditioning and fuse them back.
+
+        Parameters
+        ----------
+        model : torch.nn.Module
+            Patched EDM preconditioner.
+
+        x_full : torch.Tensor
+            ``(B, C, H, W)`` full-domain latent.
+
+        sigma_scalar : torch.Tensor
+            Noise level of this sampler step, broadcast to every patch.
+
+        cond_high_p : torch.Tensor
+            Per-patch conditioning.
+
+        pos_embd_p : torch.Tensor
+            Per-patch positional embedding.
+
+        B : int
+            Batch size.
+
+        Returns
+        -------
+        torch.Tensor
+            ``(B, C, H, W)`` fused denoised estimate.
+        """
+        x_patches = self.diff_patcher.extract(x_full)  # (P_num * B, C, P, P)
         sigma_pb = sigma_scalar.expand(self.diff_patcher.patch_num * B)
         D_patches = model(
-            x_patches, sigma_pb, cond_low=None,
-            cond_high=cond_high_p, pos_embd=pos_embd_p,
+            x_patches,
+            sigma_pb,
+            cond_low=None,
+            cond_high=cond_high_p,
+            pos_embd=pos_embd_p,
         )
         return self.diff_patcher.fuse(D_patches)  # (B, C, H, W)
 
-    # ─────────────────────────────────────────────────────────────────────────
-    @torch.inference_mode()
-    def _edm_heun_sample_patched(self, model, cond_low, cond_high, shape):
+    def _predict_block(
+        self,
+        dates: list[str],
+        model: torch.nn.Module,
+        batch_size: int = 1,
+        verbose: bool = True,
+    ) -> np.ndarray:
         """
-        Patch-based EDM Heun sampler (spec §5). The conditioning patches and the
-        global positional embedding are built ONCE (they do not change across
-        steps); only the latent residual is re-patched → denoised → fused every
-        step, so cross-patch coherence is enforced at each iteration while the
-        churn noise is re-injected at full strength on the whole field.
-        """
-        sigmas = self._sigmas()
-        B = shape[0]
+        Run ResDiff inference over ``dates``.
 
-        # Build the fixed per-patch conditioning once (spec §2): local crops of
-        # [mean_hr | img_lr_hr] + global_lr thumbnail, plus the global PE.
-        c_low_hr = F.interpolate(
-            cond_low, size=(self.H_y, self.W_y), mode="bilinear", align_corners=False
-        )
-        cond_local = torch.cat([cond_high, c_low_hr], dim=1)  # [mean_hr | img_lr_hr]
-        self.diff_patcher.new_origins(self.H_y, self.W_y, self.device)  # no-op (grid)
-        cond_high_p, pos_embd_p = assemble_cond_patches(
-            self.diff_patcher, cond_local, c_low_hr, self.diff_K
-        )
+        For each batch of dates the conditioning is preprocessed and the
+        regressor is run once (its output is shared by all members); then
+        each member draws a fresh residual.
 
-        x = torch.randn(shape, device=self.device) * sigmas[0]
-        for i in range(self.num_steps):
-            sigma_cur, sigma_next = sigmas[i], sigmas[i + 1]
-            gamma = (
-                min(self.S_churn / self.num_steps, 2**0.5 - 1)
-                if self.S_min <= sigma_cur <= self.S_max
-                else 0.0
-            )
-            sigma_hat = sigma_cur * (1.0 + gamma)
-            if gamma > 0:
-                x = x + (sigma_hat**2 - sigma_cur**2).sqrt() * self.S_noise * torch.randn_like(x)
+        Parameters
+        ----------
+        dates : list[str]
+            Target dates.
 
-            denoised = self._denoise_patched(model, x, sigma_hat, cond_high_p, pos_embd_p, B)
-            d_cur = (x - denoised) / sigma_hat
-            x_next = x + (sigma_next - sigma_hat) * d_cur
+        model : torch.nn.Module
+            EDM-preconditioned diffusion model.
 
-            if sigma_next > 0:
-                denoised_next = self._denoise_patched(
-                    model, x_next, sigma_next, cond_high_p, pos_embd_p, B
-                )
-                d_next = (x_next - denoised_next) / sigma_next
-                x_next = x + (sigma_next - sigma_hat) * 0.5 * (d_cur + d_next)
+        batch_size : int, optional
+            Dates per batch. By default 1.
 
-            x = x_next
+        verbose : bool, optional
+            Whether to log every batch. By default True.
 
-        return x
-
-    # ─────────────────────────────────────────────────────────────────────────
-    def _predict_block(self, dates, model, batch_size=1, verbose=True):
-        """
-        ResDiff inference over ``dates``: date-outer, member-inner.
-
-        Per date batch:
-          1. Preprocess c_low ONCE.
-          2. Run regressor ONCE  →  c_high  (deterministic, shared across members).
-          3. For each member: draw fresh residual r_hat, accumulate (c_high + r_hat).
-
-        This avoids the previous structure where the regressor was rerun for
-        every ensemble member even though its output is identical.
-
-        Returns ``(M, T, C, G)`` — one entry per ensemble member, since the
-        residual draw genuinely differs between them. Chunking, dataset
-        construction and writing are handled by the base class ``downscale``.
+        Returns
+        -------
+        np.ndarray
+            ``(M, T, C, G)`` predictions in physical space, one stochastic
+            realization per member.
         """
         T = len(dates)
         M = self.ensemble_size
-        n_batches = (T + batch_size - 1) // batch_size
 
-        # (M, T, C, G) output, allocated on the first batch and filled in place:
-        # list + concatenate + stack held ~3x the output at once on long runs.
+        # Allocated on the first batch and filled in place, to avoid holding
+        # several copies of the output on long runs.
         out = None
 
-        for b_idx in range(n_batches):
-            i = b_idx * batch_size
-            batch_dates = dates[i : i + batch_size]
-            if verbose:
-                log.info(
-                    "Batch %d/%d: %s → %s (%d dates) x %d member(s)",
-                    b_idx + 1,
-                    n_batches,
-                    batch_dates[0],
-                    batch_dates[-1],
-                    len(batch_dates),
-                    M,
-                )
+        for i, batch_dates in self._iter_date_batches(
+            dates, batch_size, verbose, n_members=M
+        ):
+            c_low = self._prepare_predictors(batch_dates)  # (B, C_x, H_x, W_x)
+            # High-resolution forcing for the regressor; not the diffusion
+            # model's cond_high, which is the regressor mean c_high.
+            reg_cond_high = self._prepare_forcings(batch_dates)
+            c_high = self._regressor_mean(c_low, reg_cond_high)  # (B, C_y, H_y, W_y)
 
-            # ── Preprocess once per date batch ───────────────────────────────
-            c_low = self._stack_to_device(
-                [self._preprocess_single_date(d) for d in batch_dates]
-            )  # (B, C_x, H_x, W_x)
-
-            # ── GPU-side input normalization (mirrors trainer + residuals build) ──
-            # The regressor and the EDM model were both trained with normalized
-            # cond_low (see pydataset_resdiff and trainer_resdiff).
-            if self.norm_x is not None:
-                c_low = self.norm_x(c_low)
-
-            # ── High-res forcing (orography) fed to the REGRESSOR as cond_high ──
-            # Distinct from `c_high` below, which is the regressor's MEAN output
-            # (the diffusion model's cond_high). Preprocessed per date batch and
-            # normalized with norm_f, mirroring pydataset_resdiff's residual build.
-            # None when the regressor was trained without forcings.
-            reg_cond_high = None
-            if self.forcing_data is not None:
-                reg_cond_high = self._stack_to_device(
-                    [self._preprocess_forcing_date(d) for d in batch_dates]
-                )  # (B, C_f, H_y, W_y)
-                if self.norm_f is not None:
-                    reg_cond_high = self.norm_f(reg_cond_high)
-
-            # ── Deterministic mean (shared across members) ───────────────────
-            # The regressor is a SongUNet used deterministically: x is always
-            # zeros (no noisy input), t is always zeros (no noise level), and
-            # the actual low-res conditioning enters via cond_low (plus the
-            # optional high-res forcing reg_cond_high, e.g. orography).
-            with torch.inference_mode(), self._amp_ctx():
-                B_cur = c_low.shape[0]
-                C_y = len(self.vars_y)
-                if self.reg_patcher is not None:
-                    # Tiled regressor mean: upsample cond_low to HR, then
-                    # apply→forward→fuse over the regressor's own patch grid.
-                    c_low_hr = F.interpolate(
-                        c_low, size=(self.H_y, self.W_y),
-                        mode="bilinear", align_corners=False,
-                    )
-                    c_high = run_regressor_patched(
-                        self.regressor, c_low_hr, reg_cond_high,
-                        self.reg_patcher, self.reg_K, C_y,
-                    )  # (B, C_y, H_y, W_y)
-                elif self.reg_padder is not None:
-                    # Padded regressor mean: forward on the padded grid, crop back.
-                    x_dummy = torch.zeros(
-                        self.reg_padder.padded_shape(B_cur, C_y), device=self.device
-                    )
-                    t_dummy = torch.zeros(B_cur, device=self.device)
-                    c_high = self.reg_padder.crop(
-                        self.regressor(
-                            x=x_dummy, t=t_dummy,
-                            cond_low=self.reg_padder.apply_cond_low(c_low),
-                            cond_high=self.reg_padder.apply(reg_cond_high),
-                        )
-                    )  # (B, C_y, H_y, W_y)
-                else:
-                    x_dummy = torch.zeros(
-                        B_cur, C_y, self.H_y, self.W_y, device=self.device
-                    )
-                    t_dummy = torch.zeros(B_cur, device=self.device)
-                    c_high = self.regressor(
-                        x=x_dummy, t=t_dummy, cond_low=c_low, cond_high=reg_cond_high
-                    )  # (B, C_y, H_y, W_y)
-
-            # ── Stochastic residual: one draw per member ─────────────────────
             for member in range(M):
-                with self._amp_ctx():
-                    r_hat = self.sample(
-                        c_low=c_low, c_high=c_high, model=model
-                    )  # (B, C_y, H_y, W_y)
-                # Invert the per-channel residual standardization applied at
-                # training (no-op for legacy raw-residual runs). c_high (regressor
-                # mean) is already in normalized [-1,1] space, so the recovered
-                # residual must be too before they are summed.
-                if self._res_std is not None:
-                    r_hat = r_hat * self._res_std + self._res_mean
-                # Combined prediction in normalised y-space → denormalize on GPU
-                # so it arrives in operator-applied space, which is what
-                # _postprocess_numpy expects (operator inverse runs on CPU).
-                p_gpu = c_high + r_hat
-                if self.norm_y is not None:
-                    p_gpu = self.norm_y.inverse_transform(p_gpu.float())
-                p_cpu = self._async_d2h(p_gpu.float())
-                if self._cuda:
-                    torch.cuda.synchronize()
-                arr = self._postprocess_numpy(p_cpu.numpy())
+                arr = self._sample_member(c_low, c_high, model)
                 if out is None:
                     out = np.empty((M, T) + arr.shape[1:], dtype=arr.dtype)
                 out[member, i : i + arr.shape[0]] = arr
-                del r_hat, p_gpu, p_cpu, arr
+                del arr
 
             del c_low, c_high
 
-        # (M, T, C, G) — one stochastic realization per member.
         return out
+
+    def _regressor_mean(
+        self, c_low: torch.Tensor, reg_cond_high: torch.Tensor | None
+    ) -> torch.Tensor:
+        """
+        Run the deterministic regressor (a SongUNet with zeros as noisy input
+        and noise label) to get the high-resolution mean.
+
+        Parameters
+        ----------
+        c_low : torch.Tensor
+            ``(B, C_x, H_x, W_x)`` normalized low-resolution conditioning.
+
+        reg_cond_high : torch.Tensor or None
+            ``(B, C_f, H_y, W_y)`` normalized high-resolution forcing, or None
+            when the regressor was trained without forcings.
+
+        Returns
+        -------
+        torch.Tensor
+            ``(B, C_y, H_y, W_y)`` regressor mean in normalized space.
+        """
+        with torch.inference_mode(), self._amp_ctx():
+            B_cur = c_low.shape[0]
+            C_y = len(self.vars_y)
+
+            if self.reg_patcher is not None:
+                # Upsample cond_low to the high-resolution grid, then apply,
+                # forward and fuse over the regressor's own patch grid.
+                c_low_hr = F.interpolate(
+                    c_low,
+                    size=(self.H_y, self.W_y),
+                    mode="bilinear",
+                    align_corners=False,
+                )
+                return run_regressor_patched(
+                    self.regressor,
+                    c_low_hr,
+                    reg_cond_high,
+                    self.reg_patcher,
+                    self.reg_K,
+                    C_y,
+                )
+
+            if self.reg_padder is not None:
+                x_dummy = torch.zeros(
+                    self.reg_padder.padded_shape(B_cur, C_y), device=self.device
+                )
+                t_dummy = torch.zeros(B_cur, device=self.device)
+                out = self.regressor(
+                    x=x_dummy,
+                    t=t_dummy,
+                    cond_low=self.reg_padder.apply_cond_low(c_low),
+                    cond_high=self.reg_padder.apply(reg_cond_high),
+                )
+                return self.reg_padder.crop(out)
+
+            x_dummy = torch.zeros(B_cur, C_y, self.H_y, self.W_y, device=self.device)
+            t_dummy = torch.zeros(B_cur, device=self.device)
+            return self.regressor(
+                x=x_dummy, t=t_dummy, cond_low=c_low, cond_high=reg_cond_high
+            )
+
+    def _sample_member(
+        self, c_low: torch.Tensor, c_high: torch.Tensor, model: torch.nn.Module
+    ) -> np.ndarray:
+        """
+        Draw one residual, add it to the regressor mean and map the result to
+        physical space.
+
+        Parameters
+        ----------
+        c_low : torch.Tensor
+            ``(B, C_x, H_x, W_x)`` normalized low-resolution conditioning.
+
+        c_high : torch.Tensor
+            ``(B, C_y, H_y, W_y)`` regressor mean in normalized space.
+
+        model : torch.nn.Module
+            EDM-preconditioned diffusion model.
+
+        Returns
+        -------
+        np.ndarray
+            ``(B, C, G)`` prediction in physical space.
+        """
+        with self._amp_ctx():
+            r_hat = self.sample(c_low=c_low, c_high=c_high, model=model)
+        # Undo the residual standardization so r_hat is in the same normalized
+        # space as the regressor mean.
+        if self._res_std is not None:
+            r_hat = r_hat * self._res_std + self._res_mean
+        return self._prediction_to_numpy(c_high + r_hat)

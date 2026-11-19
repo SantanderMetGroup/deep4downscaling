@@ -17,3 +17,9 @@ __pycache__/
 dist/
 build/
 .claude/settings.local.json
+*.zarr
+*.pth
+mlruns/
+outputs/
+site/
+.claude/

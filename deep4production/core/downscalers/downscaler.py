@@ -1,34 +1,52 @@
+# SPDX-License-Identifier: MIT
+
+"""
+Base downscaler: applies a trained model to predictor data and writes the
+predictions.
+
+The ``downscaler`` class loads a checkpoint and its metadata, reads the
+predictors (and optional forcings) from Zarr stores, preprocesses and
+normalizes them, runs the model in batches of dates, maps the output back to
+physical space and writes it to NetCDF (or returns it as an
+``xarray.Dataset``). Model-specific downscalers subclass it and override the
+prediction steps.
+
+Author: Jorge Baño-Medina
+"""
+
+import logging
 import os
-import torch
+from collections.abc import Callable, Iterator
+from contextlib import AbstractContextManager, nullcontext
+
 import numpy as np
+import torch
 import xarray as xr
-from contextlib import nullcontext
 from torch import from_numpy
 
-## Deep4production
-from deep4production.deep.utils import load_model
+from deep4production.core.pydatasets.pydataset import PyDataset
 from deep4production.deep.preprocessing.normalizer import InputNormalizer
-from deep4production.core.pydatasets.pydataset import pydataset
-from deep4production.utils.trans import from_pred_to_xarray, compute_valid_mask
+from deep4production.deep.utils import load_model
 from deep4production.utils.general import get_func_from_string
+from deep4production.utils.paths import aux_dir, models_dir, predictions_dir
+from deep4production.utils.preprocess import build_operator_pipeline, read_sample
 from deep4production.utils.temporal import (
-    get_dates_from_yaml,
-    get_sample_map,
-    get_pairs,
-    cordex_year_chunks,
     chunk_time_label,
+    cordex_year_chunks,
     freq_token,
+    get_dates_from_yaml,
+    get_pairs,
+    get_sample_map,
     load_dates,
 )
+from deep4production.utils.trans import compute_valid_mask, from_pred_to_xarray
+from deep4production.utils.units import UnitConverter
 from deep4production.utils.zarr import open_zarr_store
-from deep4production.utils.units import d4dunits
-from deep4production.utils.log import get_logger
-from deep4production.utils.paths import models_dir, aux_dir, predictions_dir
 
-log = get_logger("downscaler")
+logger = logging.getLogger(__name__)
 
 
-# Map YAML strings → torch dtypes for AMP autocast.
+# YAML strings accepted for ``amp_dtype`` and the autocast dtype they select.
 _AMP_DTYPES = {
     None: None,
     "": None,
@@ -43,246 +61,151 @@ _AMP_DTYPES = {
 }
 
 
-##################################################################################################################################
-class downscaler:
+class Downscaler:
     """
-    Downscaler class for applying trained models to input data and generating predictions.
-    Purpose: Loads model and metadata, preprocesses input, handles forcings, and saves predictions.
-    Parameters:
-        id_dir (str): Experiment directory.
-        input_data (dict): Input data configuration.
-        model_file (str, optional): Model checkpoint filename.
-        saving_info (dict, optional): Output saving configuration.
-        ensemble_size (int, optional): Number of ensemble members.
-        graph (dict, optional): Graph configuration for GNN models.
-        forcing_data (dict, optional): Forcing data configuration.
+    Apply a trained model to input data and generate predictions.
+
+    Loads the model and its metadata from a checkpoint, preprocesses the
+    predictors (and forcings), runs the model and saves or returns the
+    predictions. This base implementation runs models called as
+    ``model(x, f)`` (or through ``graph_predict`` for graph models), either
+    deterministic or distributional (``NLLBerGammaLoss`` / ``NLLGaussianLoss``,
+    sampled once per ensemble member); subclasses override
+    :meth:`_predict_batch` or :meth:`_predict_block` for other models.
+
+    Parameters
+    ----------
+    id_dir : str
+        Run directory (``output_dir/run_ID``). The checkpoint is read from its
+        models folder and the predictions are written to its predictions folder.
+
+    input_data : dict
+        Predictor configuration: ``paths`` (list of Zarr stores), ``years``
+        (dates to downscale) and, optionally, ``format`` (``"d4p"``,
+        ``"anemoi"`` or ``"auto"``, default ``"auto"``), ``zarr_cache_mb`` and
+        ``load_in_memory`` (default True: only the needed dates are loaded).
+
+    model_file : str, optional
+        Checkpoint filename inside the run's models folder. The checkpoint
+        metadata is required by the rest of the constructor, so in practice it
+        must be given. By default None.
+
+    saving_info : dict, optional
+        Output configuration. Either ``file`` (single NetCDF for the whole run)
+        or ``prefix`` + ``split`` (CORDEX-style files, one per variable and
+        time chunk). Optional keys: ``template`` (NetCDF whose coordinates and
+        NaN mask are used for the output) and ``formatting`` (``name`` and
+        ``kwargs`` of a function in ``deep4production.utils.formatting``).
+        If not provided, nothing is configured for writing and the
+        coordinates are taken from the checkpoint metadata. By default None.
+
+    ensemble_size : int, optional
+        Number of ensemble members. Deterministic models predict once and the
+        field is replicated across members. Models trained with
+        ``NLLBerGammaLoss`` or ``NLLGaussianLoss`` predict once and draw one
+        independent sample per member from the predicted distribution (see
+        :meth:`_predict_block`). By default 1.
+
+    graph : dict, optional
+        Graph configuration for GNN models: either ``path`` (file in the run's
+        aux folder) or ``module`` + ``name`` (+ ``kwargs``) of a function that
+        builds the edge index. By default None.
+
+    forcing_data : dict, optional
+        Forcing configuration (``paths``, ``years`` and optionally ``format``
+        and ``zarr_cache_mb``). By default None (no forcings).
+
+    physical_bounds : dict, optional
+        Per-variable clamp applied in final physical space (after the
+        deoperator), e.g. ``{"hurs": [0, 100]}``. Either bound may be ``None``
+        for a one-sided clamp. By default None (no clamp).
+
+    unit_conversion : dict, optional
+        Per-variable unit conversion applied to the predictions at write time,
+        e.g. ``{"pr": {"name": "mm_day_to_flux"}}``, resolved against
+        :class:`deep4production.utils.units.UnitConverter`. The returned units are
+        written to the output ``units`` attribute. By default None.
+
+    normalizer_x : dict, optional
+        Recipe ``normalizer`` block (``path_reference`` + ``default`` +
+        per-variable overrides) that replaces the predictor normalizer stored
+        in the checkpoint. By default None (use the checkpoint's).
+
+    normalizer_y : dict, optional
+        As ``normalizer_x``, for the predictand. By default None.
+
+    normalizer_f : dict, optional
+        As ``normalizer_x``, for the forcings. By default None.
+
+    Notes
+    -----
+    The normalizer overrides are needed when the statistics to use at
+    inference differ from the ones the run was trained with. The motivating
+    case is a multi-source (``data.sources``) run: the model works in
+    standardized anomalies, each source standardized by its own statistics,
+    so the checkpoint's default (the reference source's) is only correct for
+    that simulation. Downscaling another driver means standardizing its input
+    with that driver's statistics; the two directions need not agree, since
+    de-standardizing the output with a fixed reference re-expresses every
+    prediction in that reference's climate.
     """
 
     def __init__(
         self,
-        id_dir,
-        input_data,
-        model_file=None,
-        saving_info=None,
-        ensemble_size=1,
-        graph=None,
-        forcing_data=None,
-        physical_bounds=None,
-        unit_conversion=None,
-        normalizer_x=None,
-        normalizer_y=None,
-        normalizer_f=None,
-    ):
+        id_dir: str,
+        input_data: dict,
+        model_file: str | None = None,
+        saving_info: dict | None = None,
+        ensemble_size: int = 1,
+        graph: dict | None = None,
+        forcing_data: dict | None = None,
+        physical_bounds: dict | None = None,
+        unit_conversion: dict | None = None,
+        normalizer_x: dict | None = None,
+        normalizer_y: dict | None = None,
+        normalizer_f: dict | None = None,
+    ) -> None:
         """
-        Initializes the D4P Downscaler.
-
-        normalizer_x / normalizer_y / normalizer_f (dict, optional): Recipe
-            ``normalizer:`` blocks (``path_reference`` + ``default`` + per-variable
-            overrides) that REPLACE the ones baked into the checkpoint metadata.
-            Absent → the checkpoint's own normalizers are used, as before.
-
-            Needed whenever the statistics that should be used at inference are
-            not the ones the run was trained with. The motivating case is a
-            multi-source (``data.sources``) run: the model works in standardized
-            anomalies, each source having been standardized by its own
-            statistics, so the checkpoint's default — the reference source's —
-            is only correct for that one simulation. Downscaling another driver
-            means standardizing the input with THAT driver's statistics, and the
-            two directions need not agree: de-standardizing the output with a
-            fixed reference instead re-expresses every prediction in that
-            reference's climate.
-
-        physical_bounds (dict, optional): Per-variable physical clamp applied in
-            final physical space (after the deoperator), e.g. ``{"hurs": [0, 100]}``.
-            Either bound may be ``null`` for a one-sided clamp. Absent → no-op.
-        unit_conversion (dict, optional): Per-variable physical unit conversion
-            applied to predictions at write-time, e.g. ``{"pr": {"name":
-            "mm_day_to_flux"}}``. Mirrors the dataset-build ``unit_conversion``
-            block (resolved against :class:`deep4production.utils.units.d4dunits`);
-            the returned units string is written into the output ``units``
-            attribute. Absent → no-op.
+        Initialize the downscaler. See the class docstring for the parameters.
         """
-        log.info("Starting d4p downscaler")
-        # --- SELF PARAMETERS ---
+        logger.info("Starting d4p downscaler")
         self.ensemble_size = ensemble_size
         self.graph = graph
-        self.device = "cuda" if torch.cuda.is_available() else "cpu"
-        log.debug("Device: %s", self.device)
+        self.device = self._select_device()
+        logger.debug("Device: %s", self.device)
 
-        # --- GET MODEL AND METADATA FROM CHECKPOINT ---
         if model_file is not None:
-            model_path = f"{models_dir(id_dir)}/{model_file}"
-            self.model, self.metadata = load_model(
-                path=model_path, map_location=self.device, return_metadata=True
-            )
-            self.model.to(self.device)
-            log.info("Model and metadata loaded from %s", model_path)
+            self._load_checkpoint(id_dir, model_file)
 
-        # --- OUTPUT PATH ---
-        # Two mutually exclusive layouts:
-        #   legacy — `file`: the whole run in a single .nc (default, unchanged).
-        #   split  — `prefix` + `split`: CORDEX-style, one file per variable per
-        #            aligned time chunk, streamed to disk as each chunk is
-        #            produced so peak memory is one chunk instead of the run.
-        self.saving_info = saving_info
-        self.predictions_dir = predictions_dir(id_dir)
-        self.output_path = None
-        self._split = None
-        if self.saving_info is not None:
-            self._split = self._resolve_split(self.saving_info)
-            if self._split is None:
-                file = self.saving_info["file"]
-                self.output_path = f"{self.predictions_dir}/{file}"
-                log.info("Predictions will be saved at: %s", self.output_path)
-            else:
-                log.info(
-                    "Predictions will be split into chunks of <=%d year(s)%s, "
-                    "under: %s",
-                    self._split["years_per_file"],
-                    ", one file per variable" if self._split["by_variable"] else "",
-                    self.predictions_dir,
-                )
+        self._setup_output_paths(id_dir, saving_info)
 
-        # --- GET INFO FROM METADATA ---
         self.update_self(
             input_data["paths"],
             fmt=input_data.get("format", "auto"),
             cache_mb=input_data.get("zarr_cache_mb", None),
         )
+        self._setup_target_dates(input_data)
+        self._load_predictor_data(input_data)
 
-        # --- GET DOWNSCALING DATES ---
-        freq = self.freq = self.x[0].attrs["frequency"]
-        dates_yaml = get_dates_from_yaml(input_data["years"], freq=freq)
-        self.sample_map, dates, stamps = get_sample_map(dates_yaml, self.x)
-        self.pairs = get_pairs(dates=dates, freq=freq, num_lagged_x=self.num_lagged_x)
-        self.target_dates = list(self.pairs.keys())
-        # Time axis of the predictions: the predictors' own timestamps, so a
-        # store that dates its daily means at 12:00 is not written back at
-        # 00:00 (which would leave predictions unalignable with their targets).
-        # Days with no stamp behind them fall back to midnight, as before.
-        self.target_stamps = np.array(
-            [stamps.get(d, np.datetime64(d)) for d in self.target_dates]
-        )
-        num_samples = len(self.pairs)
-        log.info("Number of initialization dates: %d", num_samples)
-
-        # --- LOAD INPUT DATA IN MEMORY? ---
-        load_in_memory = input_data.get("load_in_memory", True)
-        if load_in_memory:  # Only the dates the samples use (lags included), not the whole store
-            needed = {d for pair in self.pairs.values() for d in pair}
-            x_data, self.sample_map = load_dates(self.x, self.sample_map, needed)
-            self.data = {"x": x_data}
-            log.info("Predictor data loaded into memory.")
-        else:
-            self.data = {"x": [x["data"] for x in self.x]}
-
-        # --- FORCINGS (optional) ---
         self.forcing_data = forcing_data
         if self.forcing_data is not None:
-            self.update_self_with_forcings(
-                forcing_data["paths"],
-                fmt=forcing_data.get("format", "auto"),
-                cache_mb=forcing_data.get("zarr_cache_mb", None),
-            )
-            freq = self.f[0].attrs["frequency"]
-            dates_yaml = get_dates_from_yaml(forcing_data["years"], freq=freq)
-            self.sample_map_f, _, _ = get_sample_map(dates_yaml, self.x)
-            load_in_memory = input_data.get("load_in_memory", True)
-            if load_in_memory:  # If dataset fits in memory, load input data to speed up
-                f_data = [np.array(f["data"]) for f in self.f]
-                self.data.update({"f": f_data})
-                log.info("Forcing data loaded into memory.")
-            else:
-                self.data.update({"f": [f["data"] for f in self.f]})
+            self._setup_forcings(forcing_data, input_data)
 
-        # --- MAPPING TO XARRAY INFO ---
-        ## Template
-        if self.saving_info is not None:
-            template_path = self.saving_info.get("template", None)
-            if template_path is not None:
-                self.template = xr.open_dataset(template_path)
-                self.lats = None
-                self.lons = None
-                log.info("Using provided template for coordinates.")
-            else:
-                self.template = None
-                self.lats = self.metadata["lats_y"]
-                self.lons = self.metadata["lons_y"]
-                log.warning("No template provided; using lats/lons from metadata.")
-        else:
-            self.template = None
-            self.lats = self.metadata["lats_y"]
-            self.lons = self.metadata["lons_y"]
-            log.warning("No template provided; using lats/lons from metadata.")
-        ## Formatting
-        self.format_output = None
-        if self.saving_info is not None:
-            self.format_output = self.saving_info.get("formatting", None)
-            if self.format_output is not None:
-                formatting_module = "deep4production.utils.formatting"
-                formatting_name = self.saving_info["formatting"]["name"]
-                self.formatting_func = get_func_from_string(
-                    formatting_module, formatting_name
-                )
-                self.formatting_kwargs = self.saving_info["formatting"].get(
-                    "kwargs", None
-                )
-
-        # --- BUILD GRAPH ---------------------------------------
+        self._setup_coordinates()
+        self._setup_formatting()
         if self.graph is not None:
-            if self.graph["path"] is not None:
-                self.edge_index = torch.load(
-                    f"{aux_dir(id_dir)}/{self.graph['path']}", weights_only=False
-                )
-                log.info("Graph loaded from %s", self.graph["path"])
-            else:
-                self.edge_index = get_func_from_string(
-                    module_string=self.graph["module"],
-                    func_string=self.graph["name"],
-                    kwargs=self.graph.get("kwargs", None),
-                )
-                torch.save(self.edge_index, f"{aux_dir(id_dir)}/edge_index_B.pt")
-                log.info(
-                    "Graph ready: function %s from %s",
-                    self.graph["name"],
-                    self.graph["module"],
-                )
+            self._setup_graph(id_dir)
+        self._setup_postprocess_func()
 
-        # --- POSTPROCESS FUNC ---------------------------------------
-        postprocess_module = "deep4production.deep.postprocessors"
-        # Specific
-        self.post_func_kwargs = {}
-        if self.loss_params["name"] == "NLLBerGammaLoss":
-            postprocess_name = "from_bergamma_to_pred"
-            self.post_func_kwargs = {
-                "threshold": self.loss_params["kwargs"]["threshold"]
-            }
-        elif self.loss_params["name"] == "NLLGaussianLoss":
-            postprocess_name = "from_gaussian_to_pred"
-        else:
-            postprocess_name = "standard"
-        self.post_func = get_func_from_string(postprocess_module, postprocess_name)
-
-        # --- Pre-resolve operator callables ONCE (per-channel CPU funcs) ---
-        # Operators stay on CPU because they're non-linear; normalization
-        # moved to GPU-side InputNormalizer modules below.
+        # Operators stay on the CPU because they are non-linear; normalization
+        # runs on the device through the InputNormalizer modules below.
         self._ops_x = self._build_operator_pipeline(self.operator_x, self.vars_x)
         self._ops_y = self._build_operator_pipeline(self.operator_y, self.vars_y)
 
-        # --- Physical bounds (per-variable clamp in physical space) ---------
-        # Applied at the END of _postprocess_numpy, after the deoperator, so the
-        # bounds are interpreted in true physical units. Resolved once here into
-        # {channel: (lo, hi, var)} against vars_y; keys absent from vars_y are
-        # warned and skipped. None when no (usable) bounds are configured.
+        # Applied at the end of _postprocess_numpy, in this order: physical
+        # bounds (after the deoperator), then unit conversion.
         self._bounds_y = self._resolve_physical_bounds(physical_bounds)
         self._clip_stats = {}
-
-        # --- Unit conversion (per-variable, applied at write-time) -----------
-        # Resolved once into {channel: (conv_name, kwargs, var)} against vars_y.
-        # Applied in _postprocess_numpy AFTER the physical-bounds clamp; the
-        # target-unit string returned by each conversion is recorded in
-        # self._out_units and stamped onto the output variable's `units`
-        # attribute by _stamp_units. None when nothing (usable) is configured.
         self._units_y = self._resolve_unit_conversion(unit_conversion)
         self._out_units = {}
 
@@ -291,16 +214,716 @@ class downscaler:
         else:
             self._ops_f = None
 
-        # --- Recipe-level normalizer overrides ------------------------
-        # Applied before the modules are built, so an override is indistinguishable
-        # downstream from a checkpoint normalizer. Resolved here rather than in the
-        # CLI because it needs vars_* and operator_*, which update_self set above.
+        self._setup_normalizers(forcing_data, normalizer_x, normalizer_y, normalizer_f)
+        threshold = self.post_func_kwargs.get("threshold", None)
+        if threshold is not None and self.norm_y is not None:
+            logger.info(
+                "Bernoulli-Gamma threshold %s is applied in the normalized space "
+                "of the predictand (normalized units), as in training.",
+                threshold,
+            )
+
+        # Generators of ensemble members 1..M-1 of distributional models,
+        # created on first use by _member_generators.
+        self._member_rngs = None
+
+        # Cached so from_pred_to_xarray does not recompute it for every member.
+        self._template_mask = (
+            compute_valid_mask(self.template) if self.template is not None else None
+        )
+
+        # Runtime inference flags, set by downscale().
+        self._amp_dtype = None
+        self._is_compiled = False
+        self._cuda = self.device == "cuda"
+
+    def update_self(
+        self, paths: list[str], fmt: str = "auto", cache_mb: int | None = None
+    ) -> None:
+        """
+        Open the predictor stores and read the run configuration from the
+        checkpoint metadata.
+
+        Sets the predictor stores (``x``), the variables, the number of lagged
+        predictors, the normalizer and operator dictionaries, the loss
+        parameters and the spatial dimensions of the input and output.
+
+        Parameters
+        ----------
+        paths : list[str]
+            Paths of the predictor Zarr stores.
+
+        fmt : str, optional
+            Store format, ``"d4p"``, ``"anemoi"`` or ``"auto"``, passed to
+            ``utils.zarr.open_zarr_store``. By default ``"auto"``.
+
+        cache_mb : int, optional
+            If given, each store is wrapped in an LRU cache of this size in
+            megabytes. By default None (no cache).
+        """
+        self.x = [open_zarr_store(p, fmt=fmt, cache_mb=cache_mb) for p in paths]
+
+        self.vars_y = self.metadata["vars_y"]
+        self.vars_x = self.metadata["vars_x"]
+        self.idx_vars_x = [self.x[0].attrs["variables"][var] for var in self.vars_x]
+        self.num_lagged_x = self.metadata["num_lagged_x"]
+
+        self.normalizer_x = self.metadata.get("normalizer_x", None)
+        if self.normalizer_x is not None:
+            logger.debug(
+                "Normalizer (X): %s",
+                self.normalizer_x.get("normalizer_func_per_variable"),
+            )
+        self.normalizer_y = self.metadata.get("normalizer_y", None)
+        if self.normalizer_y is not None:
+            logger.debug(
+                "Denormalizer (Y): %s",
+                self.normalizer_y.get("normalizer_func_per_variable"),
+            )
+        self.operator_x = self.metadata.get("operator_x", None)
+        if self.operator_x is not None:
+            logger.debug(
+                "Operator (X): %s", self.operator_x.get("operator_func_per_variable")
+            )
+        self.operator_y = self.metadata.get("operator_y", None)
+        if self.operator_y is not None:
+            logger.debug(
+                "Deoperator (Y): %s", self.operator_y.get("operator_func_per_variable")
+            )
+
+        self.loss_params = self.metadata.get("loss_params", None)
+        self.transform_to_2D_x = self.metadata.get("transform_to_2D_x", False)
+        self.transform_to_2D_y = self.metadata.get("transform_to_2D_y", False)
+        self.H_x, self.W_x = (
+            self.metadata.get("H_x", None),
+            self.metadata.get("W_x", None),
+        )
+        self.H_y, self.W_y = (
+            self.metadata.get("H_y", None),
+            self.metadata.get("W_y", None),
+        )
+        self.G_x = self.metadata.get("G_x", None)
+        self.G_y = self.metadata.get("G_y", None)
+
+    def update_self_with_forcings(
+        self, fpaths: list[str], fmt: str = "auto", cache_mb: int | None = None
+    ) -> None:
+        """
+        Open the forcing stores and read the forcing configuration from the
+        checkpoint metadata (variables, normalizer and operator).
+
+        Parameters
+        ----------
+        fpaths : list[str]
+            Paths of the forcing Zarr stores.
+
+        fmt : str, optional
+            Store format, ``"d4p"``, ``"anemoi"`` or ``"auto"``. By default
+            ``"auto"``.
+
+        cache_mb : int, optional
+            If given, each store is wrapped in an LRU cache of this size in
+            megabytes. By default None (no cache).
+        """
+        self.f = [open_zarr_store(p, fmt=fmt, cache_mb=cache_mb) for p in fpaths]
+        self.vars_f = self.metadata["vars_f"]
+        self.idx_vars_f = [self.f[0].attrs["variables"][var] for var in self.vars_f]
+        self.normalizer_f = self.metadata.get("normalizer_f", None)
+        if self.normalizer_f is not None:
+            logger.debug(
+                "Normalizer (F): %s",
+                self.normalizer_f.get("normalizer_func_per_variable"),
+            )
+        self.operator_f = self.metadata.get("operator_f", None)
+        if self.operator_f is not None:
+            logger.debug(
+                "Operator (F): %s", self.operator_f.get("operator_func_per_variable")
+            )
+
+    def graph_predict(
+        self,
+        x: torch.Tensor,
+        edge_index: object,
+        model: torch.nn.Module,
+        f: torch.Tensor | list | None = None,
+    ) -> torch.Tensor:
+        """
+        Placeholder for graph prediction with PyTorch Geometric models.
+
+        Subclasses for graph models must implement it to convert the batch
+        into PyTorch Geometric graph objects and run the model.
+
+        Parameters
+        ----------
+        x : torch.Tensor
+            Batch of preprocessed predictors.
+
+        edge_index : object
+            Graph edge indices.
+
+        model : torch.nn.Module
+            Graph model.
+
+        f : torch.Tensor or list, optional
+            Batch of forcings. By default ``["N/A"]``.
+
+        Returns
+        -------
+        torch.Tensor
+            Prediction for the batch (in subclasses).
+
+        Raises
+        ------
+        NotImplementedError
+            Always, in this base class.
+        """
+        if f is None:
+            f = ["N/A"]
+        raise NotImplementedError(
+            "Placeholder for the graph_predict function. Create a subclass of "
+            "downscaler that implements graph_predict to convert the PyTorch data "
+            "into a format compatible with PyTorch Geometric (PyG) graph objects."
+        )
+
+    def preprocess(
+        self,
+        date: str,
+        data: list,
+        vars: list[str],
+        idx_vars: list[int],
+        sample_map: dict,
+        operator: dict | None = None,
+        transform_to_2D: bool = False,
+        H: int | None = None,
+        W: int | None = None,
+        ops: list | None = None,
+        to_device: bool = True,
+    ) -> torch.Tensor:
+        """
+        Preprocess one sample: index, operator, reshape and conversion to tensor.
+
+        Normalization is not applied here: the downscaler applies
+        ``self.norm_x`` (and ``self.norm_f``) on the device after the transfer,
+        as the trainer does.
+
+        Parameters
+        ----------
+        date : str
+            Date of the sample (``YYYY-MM-DD``).
+
+        data : list
+            One array of shape ``(T, C, G)`` per store.
+
+        vars : list[str]
+            Variable names, in channel order.
+
+        idx_vars : list[int]
+            Channel indices of ``vars`` in the store.
+
+        sample_map : dict
+            ``{date: [store index, time index]}``.
+
+        operator : dict, optional
+            Operator dictionary (``module`` and ``operator_func_per_variable``),
+            resolved on the fly when ``ops`` is not given. By default None.
+
+        transform_to_2D : bool, optional
+            Whether to reshape ``(C, G)`` to ``(C, H, W)``. By default False.
+
+        H : int, optional
+            Height of the 2D grid. By default None.
+
+        W : int, optional
+            Width of the 2D grid. By default None.
+
+        ops : list, optional
+            Pre-resolved per-channel operator callables (``None`` for channels
+            without operator). Takes precedence over ``operator``. By default
+            None.
+
+        to_device : bool, optional
+            Whether to move the tensor to ``self.device``. By default True.
+
+        Returns
+        -------
+        torch.Tensor
+            ``(C, G)`` or ``(C, H, W)`` tensor on ``self.device`` or on the CPU.
+        """
+        if ops is None and operator is not None:
+            ops = build_operator_pipeline(operator, vars)
+
+        x = read_sample(
+            date,
+            data,
+            idx_vars,
+            sample_map,
+            ops=ops,
+            transform_to_2D=transform_to_2D,
+            H=H,
+            W=W,
+        )
+        x = from_numpy(x.copy())
+        return x.to(self.device) if to_device else x
+
+    def postprocess(
+        self,
+        date: str,
+        data: np.ndarray,
+        vars: list[str],
+        member: int,
+        operator: dict | None = None,
+        normalizer: dict | None = None,
+        lats: np.ndarray | None = None,
+        lons: np.ndarray | None = None,
+        template: xr.Dataset | None = None,
+        func: Callable | None = None,
+        kwargs: dict | None = None,
+    ) -> xr.Dataset:
+        """
+        Postprocess a model output and convert it to an ``xarray.Dataset``.
+
+        Applies :meth:`_postprocess_numpy` (post function, deoperator, physical
+        bounds and unit conversion) and builds the Dataset for one date and
+        member.
+
+        Parameters
+        ----------
+        date : str
+            Date of the prediction.
+
+        data : np.ndarray
+            Prediction in operator space, ``(B, C, G)`` or ``(B, C, H, W)``.
+
+        vars : list[str]
+            Output variable names.
+
+        member : int
+            Ensemble member assigned to the ``member`` coordinate.
+
+        operator : dict, optional
+            Unused, kept for API compatibility.
+
+        normalizer : dict, optional
+            Unused, kept for API compatibility.
+
+        lats : np.ndarray, optional
+            Output latitudes, used when there is no template. By default None.
+
+        lons : np.ndarray, optional
+            Output longitudes, used when there is no template. By default None.
+
+        template : xr.Dataset, optional
+            Output template. By default None.
+
+        func : Callable, optional
+            Unused, kept for API compatibility.
+
+        kwargs : dict, optional
+            Unused, kept for API compatibility.
+
+        Returns
+        -------
+        xr.Dataset
+            The prediction with its ``member`` coordinate.
+
+        Notes
+        -----
+        Kept for API compatibility; :meth:`downscale` does not use it. The
+        pre-resolved callables built in ``__init__`` are used instead of
+        ``operator``, ``normalizer``, ``func`` and ``kwargs``. For a
+        distributional model, ``data`` holds the distribution parameters and a
+        single sample is drawn from NumPy's global random state, whatever
+        ``member`` is.
+        """
+        data = self._postprocess_numpy(data)
+        date = np.datetime64(date)
+        ds_pred = from_pred_to_xarray(
+            data, date, vars, lats, lons, template, self.H_y, self.W_y
+        )
+        ds_pred = ds_pred.assign_coords({"member": member})
+        return ds_pred
+
+    def downscale(
+        self,
+        model: torch.nn.Module | None = None,
+        return_pred: bool = False,
+        verbose: bool = True,
+        batch_size: int = 1,
+        amp_dtype: str | torch.dtype | None = None,
+        compile: bool = False,
+    ) -> xr.Dataset | None:
+        """
+        Run the downscaling: predict all target dates and write or return them.
+
+        The outer loop runs over output time chunks and the inner one over
+        batches of dates (:meth:`_predict_block`, which subclasses override).
+        With a ``split`` block in ``saving_info`` each chunk is written and
+        freed before the next one is predicted, so peak memory is one chunk
+        instead of the whole run; without it there is a single chunk.
+
+        Parameters
+        ----------
+        model : torch.nn.Module, optional
+            Model to run. By default None (the model loaded from the
+            checkpoint).
+
+        return_pred : bool, optional
+            If True, return the predictions as a single formatted Dataset
+            (without unit stamping) instead of writing them. By default False.
+
+        verbose : bool, optional
+            Whether to log the start and every batch. By default True.
+
+        batch_size : int, optional
+            Dates per forward pass. Larger values use the GPU better but need
+            more memory. By default 1.
+
+        amp_dtype : str or torch.dtype, optional
+            ``"bfloat16"``, ``"float16"`` or None. Mixed-precision autocast for
+            the forward pass (CUDA only). bf16 is the safe choice on Ampere and
+            newer; fp16 may need care on older GPUs. By default None.
+
+        compile : bool, optional
+            If True, wrap the model in ``torch.compile(dynamic=True,
+            mode="reduce-overhead")``: a one-off compilation cost on the first
+            batch, then faster steady state. By default False.
+
+        Returns
+        -------
+        xr.Dataset or None
+            The predictions if ``return_pred`` is True, None otherwise.
+
+        Raises
+        ------
+        ValueError
+            If none of the requested dates was found in the input stores.
+        """
+        if verbose:
+            logger.info("Starting downscaling process")
+        if len(self.target_dates) == 0:
+            raise ValueError(
+                "No dates to downscale: none of the requested years were found "
+                "in the input store(s). Check input_data.years against the data."
+            )
+        model = self._prepare_model(model, amp_dtype, compile)
+
+        chunks = self._output_chunks(return_pred)
+        if len(chunks) > 1:
+            logger.info("Output will be written as %d time chunks.", len(chunks))
+
+        ds_pred = None
+        for n, (i0, i1) in enumerate(chunks):
+            dates = self.target_dates[i0:i1]
+            stamps = self.target_stamps[i0:i1]
+            label = chunk_time_label(stamps)
+            if len(chunks) > 1:
+                logger.info(
+                    "Chunk %d/%d: %s (%d dates)", n + 1, len(chunks), label, len(dates)
+                )
+
+            preds = self._predict_block(dates, model, batch_size, verbose)
+            ds = self._build_dataset(preds, stamps)
+
+            if return_pred:
+                # The returned Dataset is formatted but not unit-stamped.
+                ds_pred = self._apply_formatting(ds)
+            else:
+                self._write_chunk(ds, label)
+            # Free the chunk before the next one is predicted.
+            del preds, ds
+
+        self._log_clip_stats()
+        return ds_pred
+
+    @staticmethod
+    def _select_device() -> str:
+        """
+        Select the inference device.
+
+        Returns
+        -------
+        str
+            ``"cuda"`` if CUDA is available, ``"cpu"`` otherwise.
+        """
+        return "cuda" if torch.cuda.is_available() else "cpu"
+
+    def _load_checkpoint(self, id_dir: str, model_file: str) -> None:
+        """
+        Load the model and its metadata and move the model to ``self.device``.
+
+        Sets ``self.model`` and ``self.metadata``.
+
+        Parameters
+        ----------
+        id_dir : str
+            Run directory.
+
+        model_file : str
+            Checkpoint filename inside the run's models folder.
+        """
+        model_path = f"{models_dir(id_dir)}/{model_file}"
+        self.model, self.metadata = load_model(
+            path=model_path, map_location=self.device, return_metadata=True
+        )
+        self.model.to(self.device)
+        logger.info("Model and metadata loaded from %s", model_path)
+
+    def _setup_output_paths(self, id_dir: str, saving_info: dict | None) -> None:
+        """
+        Resolve where the predictions are written.
+
+        Sets ``saving_info``, ``predictions_dir``, ``output_path`` (legacy
+        single-file layout) and ``_split`` (CORDEX-style layout, one file per
+        variable and time chunk, written as each chunk is produced).
+
+        Parameters
+        ----------
+        id_dir : str
+            Run directory.
+
+        saving_info : dict or None
+            Output configuration (see the class docstring).
+        """
+        self.saving_info = saving_info
+        self.predictions_dir = predictions_dir(id_dir)
+        self.output_path = None
+        self._split = None
+        if self.saving_info is None:
+            return
+        self._split = self._resolve_split(self.saving_info)
+        if self._split is None:
+            file = self.saving_info["file"]
+            self.output_path = f"{self.predictions_dir}/{file}"
+            logger.info("Predictions will be saved at: %s", self.output_path)
+        else:
+            logger.info(
+                "Predictions will be split into chunks of <=%d year(s)%s, under: %s",
+                self._split["years_per_file"],
+                ", one file per variable" if self._split["by_variable"] else "",
+                self.predictions_dir,
+            )
+
+    def _setup_target_dates(self, input_data: dict) -> None:
+        """
+        Resolve the dates to downscale and the predictor samples they need.
+
+        Sets ``freq``, ``sample_map``, ``pairs`` (target date to the dates of
+        its lagged predictors), ``target_dates`` and ``target_stamps``.
+
+        Parameters
+        ----------
+        input_data : dict
+            Predictor configuration (uses ``years``).
+
+        Notes
+        -----
+        The output time axis uses the predictors' own timestamps, so a store
+        that dates its daily means at 12:00 is not written back at 00:00.
+        Days without a stamp fall back to midnight.
+        """
+        freq = self.freq = self.x[0].attrs["frequency"]
+        dates_yaml = get_dates_from_yaml(input_data["years"], freq=freq)
+        self.sample_map, dates, stamps = get_sample_map(dates_yaml, self.x)
+        self.pairs = get_pairs(dates=dates, freq=freq, num_lagged_x=self.num_lagged_x)
+        self.target_dates = list(self.pairs.keys())
+        self.target_stamps = np.array(
+            [stamps.get(d, np.datetime64(d)) for d in self.target_dates]
+        )
+        num_samples = len(self.pairs)
+        logger.info("Number of initialization dates: %d", num_samples)
+
+    def _load_predictor_data(self, input_data: dict) -> None:
+        """
+        Set ``self.data["x"]``, loading into memory only the dates the samples
+        use (lags included) when ``input_data["load_in_memory"]`` is True
+        (default). In that case ``self.sample_map`` is remapped to the loaded
+        arrays.
+
+        Parameters
+        ----------
+        input_data : dict
+            Predictor configuration.
+        """
+        load_in_memory = input_data.get("load_in_memory", True)
+        if load_in_memory:
+            needed = {d for pair in self.pairs.values() for d in pair}
+            x_data, self.sample_map = load_dates(self.x, self.sample_map, needed)
+            self.data = {"x": x_data}
+            logger.info("Predictor data loaded into memory.")
+        else:
+            self.data = {"x": [x["data"] for x in self.x]}
+
+    def _setup_forcings(self, forcing_data: dict, input_data: dict) -> None:
+        """
+        Open the forcing stores, build their sample map and set
+        ``self.data["f"]``.
+
+        Parameters
+        ----------
+        forcing_data : dict
+            Forcing configuration (``paths``, ``years``, optional ``format``
+            and ``zarr_cache_mb``).
+
+        input_data : dict
+            Predictor configuration; its ``load_in_memory`` flag also decides
+            whether the forcings are loaded into memory.
+
+        Notes
+        -----
+        ``sample_map_f`` maps each date to its position in the forcing stores
+        (``self.f``). When loaded into memory, the whole forcing stores are
+        read.
+        """
+        self.update_self_with_forcings(
+            forcing_data["paths"],
+            fmt=forcing_data.get("format", "auto"),
+            cache_mb=forcing_data.get("zarr_cache_mb", None),
+        )
+        freq = self.f[0].attrs["frequency"]
+        dates_yaml = get_dates_from_yaml(forcing_data["years"], freq=freq)
+        self.sample_map_f, _, _ = get_sample_map(dates_yaml, self.f)
+        load_in_memory = input_data.get("load_in_memory", True)
+        if load_in_memory:
+            f_data = [np.array(f["data"]) for f in self.f]
+            self.data.update({"f": f_data})
+            logger.info("Forcing data loaded into memory.")
+        else:
+            self.data.update({"f": [f["data"] for f in self.f]})
+
+    def _setup_coordinates(self) -> None:
+        """
+        Set the output coordinates: ``template`` from ``saving_info["template"]``
+        when given, otherwise ``lats`` and ``lons`` from the checkpoint
+        metadata.
+        """
+        template_path = None
+        if self.saving_info is not None:
+            template_path = self.saving_info.get("template", None)
+        if template_path is not None:
+            self.template = xr.open_dataset(template_path)
+            self.lats = None
+            self.lons = None
+            logger.info("Using provided template for coordinates.")
+        else:
+            self.template = None
+            self.lats = self.metadata["lats_y"]
+            self.lons = self.metadata["lons_y"]
+            logger.warning("No template provided; using lats/lons from metadata.")
+
+    def _setup_formatting(self) -> None:
+        """
+        Resolve the optional output formatting function.
+
+        Sets ``format_output`` and, when formatting is configured,
+        ``formatting_func`` (from ``deep4production.utils.formatting``) and
+        ``formatting_kwargs``.
+        """
+        self.format_output = None
+        if self.saving_info is None:
+            return
+        self.format_output = self.saving_info.get("formatting", None)
+        if self.format_output is not None:
+            formatting_module = "deep4production.utils.formatting"
+            formatting_name = self.saving_info["formatting"]["name"]
+            self.formatting_func = get_func_from_string(
+                formatting_module, formatting_name
+            )
+            self.formatting_kwargs = self.saving_info["formatting"].get("kwargs", None)
+
+    def _setup_graph(self, id_dir: str) -> None:
+        """
+        Load or build the graph edge index (``self.edge_index``).
+
+        With ``graph["path"]`` the edge index is loaded from the run's aux
+        folder; otherwise it is built with ``graph["module"]`` /
+        ``graph["name"]`` and saved to ``edge_index_B.pt`` in that folder.
+
+        Parameters
+        ----------
+        id_dir : str
+            Run directory.
+        """
+        if self.graph["path"] is not None:
+            self.edge_index = torch.load(
+                f"{aux_dir(id_dir)}/{self.graph['path']}", weights_only=False
+            )
+            logger.info("Graph loaded from %s", self.graph["path"])
+            return
+        self.edge_index = get_func_from_string(
+            module_string=self.graph["module"],
+            func_string=self.graph["name"],
+            kwargs=self.graph.get("kwargs", None),
+        )
+        torch.save(self.edge_index, f"{aux_dir(id_dir)}/edge_index_B.pt")
+        logger.info(
+            "Graph ready: function %s from %s",
+            self.graph["name"],
+            self.graph["module"],
+        )
+
+    def _setup_postprocess_func(self) -> None:
+        """
+        Select the function that turns the model output into the prediction,
+        depending on the training loss.
+
+        Sets ``post_func`` (from ``deep4production.deep.postprocessors``),
+        ``post_func_kwargs`` and ``_distributional`` (whether the model outputs
+        distribution parameters, from which ``post_func`` samples).
+
+        Notes
+        -----
+        For ``NLLBerGammaLoss`` the ``threshold`` of the loss kwargs is passed
+        to ``from_bergamma_to_pred``; a loss without kwargs or without a
+        threshold gives ``threshold=None`` (the sample is not shifted).
+        """
+        postprocess_module = "deep4production.deep.postprocessors"
+        self.post_func_kwargs = {}
+        self._distributional = self.loss_params["name"] in (
+            "NLLBerGammaLoss",
+            "NLLGaussianLoss",
+        )
+        if self.loss_params["name"] == "NLLBerGammaLoss":
+            postprocess_name = "from_bergamma_to_pred"
+            loss_kwargs = self.loss_params.get("kwargs", None) or {}
+            self.post_func_kwargs = {"threshold": loss_kwargs.get("threshold", None)}
+        elif self.loss_params["name"] == "NLLGaussianLoss":
+            postprocess_name = "from_gaussian_to_pred"
+        else:
+            postprocess_name = "standard"
+        self.post_func = get_func_from_string(postprocess_module, postprocess_name)
+
+    def _setup_normalizers(
+        self,
+        forcing_data: dict | None,
+        normalizer_x: dict | None,
+        normalizer_y: dict | None,
+        normalizer_f: dict | None,
+    ) -> None:
+        """
+        Apply the recipe normalizer overrides and build the normalizer modules.
+
+        Sets ``norm_x``, ``norm_y`` and ``norm_f`` (``InputNormalizer`` on
+        ``self.device``, or None). The overrides are applied first, so an
+        override is indistinguishable downstream from a checkpoint normalizer.
+
+        Parameters
+        ----------
+        forcing_data : dict or None
+            Forcing configuration; ``norm_f`` is only built when it is given.
+
+        normalizer_x : dict or None
+            Predictor normalizer override.
+
+        normalizer_y : dict or None
+            Predictand normalizer override.
+
+        normalizer_f : dict or None
+            Forcing normalizer override.
+        """
         self._apply_normalizer_overrides(normalizer_x, normalizer_y, normalizer_f)
 
-        # --- Build InputNormalizer modules from saved metadata --------
-        # The metadata's normalizer dicts were resolved at training time by
-        # pydataset._resolve_normalizer_info — kwargs / methods / stats_transform
-        # are all baked in. Buffers travel with the module to GPU.
+        # The metadata dicts were resolved at training time by
+        # PyDataset._resolve_normalizer_info; buffers travel with the modules.
         self.norm_x = self._build_input_normalizer(
             self.normalizer_x, self.vars_x, channel_dim=1
         )
@@ -319,51 +942,60 @@ class downscaler:
         if self.norm_f is not None:
             self.norm_f = self.norm_f.to(self.device)
 
-        # --- Pre-compute the template's spatial NaN mask ONCE -----------
-        # `from_pred_to_xarray` computes this per call when given a template;
-        # caching avoids redoing the isnull → mean → where chain for every
-        # member's xarray build at the end of the run.
-        self._template_mask = (
-            compute_valid_mask(self.template) if self.template is not None else None
-        )
-
-        # --- Runtime/inference flags (set by downscale()) ---------------
-        self._amp_dtype = None  # torch.dtype or None
-        self._is_compiled = False  # set True after first torch.compile()
-        self._cuda = self.device == "cuda"
-
-    # ---------------------------------------------------------------------------------------------------------------------<
     @staticmethod
-    def _build_operator_pipeline(operator_info, vars):
+    def _build_operator_pipeline(
+        operator_info: dict | None, vars: list[str]
+    ) -> list[Callable | None] | None:
         """
-        Resolve per-channel operator callables once.
+        Resolve the per-channel operator callables once.
+
+        Parameters
+        ----------
+        operator_info : dict or None
+            Operator dictionary (``module`` and ``operator_func_per_variable``).
+
+        vars : list[str]
+            Variable names, in channel order.
 
         Returns
         -------
-        ops : list[callable or None] or None
-        """
-        if operator_info is None:
-            return None
-        ops = []
-        for var in vars:
-            name = operator_info["operator_func_per_variable"].get(var)
-            if name is None:
-                ops.append(None)
-            else:
-                ops.append(get_func_from_string(operator_info["module"], name))
-        return ops
+        list or None
+            One callable (or None, for channels without operator) per variable,
+            or None when ``operator_info`` is None.
 
-    # ---------------------------------------------------------------------------------------------------------------------<
-    def _apply_normalizer_overrides(self, normalizer_x, normalizer_y, normalizer_f):
+        Notes
+        -----
+        Delegates to ``deep4production.utils.preprocess.build_operator_pipeline``,
+        shared with ``PyDataset``.
         """
-        Replace the checkpoint's resolved normalizer dicts with ones built from
-        recipe blocks supplied at inference time.
+        return build_operator_pipeline(operator_info, vars)
 
-        Each override is resolved exactly as at training time — via
-        ``pydataset._resolve_normalizer_info``, with this run's variable order
-        and operator info — so ``stats_transform`` is set for operator-carrying
-        channels and the resulting affine matches what the trainer would have
-        built from the same block.
+    def _apply_normalizer_overrides(
+        self,
+        normalizer_x: dict | None,
+        normalizer_y: dict | None,
+        normalizer_f: dict | None,
+    ) -> None:
+        """
+        Replace the checkpoint's normalizer dicts with ones built from recipe
+        blocks given at inference time.
+
+        Each override is resolved as at training time, through
+        ``PyDataset._resolve_normalizer_info`` with this run's variable order
+        and operator info, so the resulting affine matches what the trainer
+        would have built from the same block. An override for a group of
+        variables the run does not have is ignored with a warning.
+
+        Parameters
+        ----------
+        normalizer_x : dict or None
+            Predictor normalizer block.
+
+        normalizer_y : dict or None
+            Predictand normalizer block.
+
+        normalizer_f : dict or None
+            Forcing normalizer block.
         """
         overrides = (
             ("normalizer_x", normalizer_x, "vars_x", "operator_x", False, False),
@@ -375,13 +1007,13 @@ class downscaler:
                 continue
             vars = getattr(self, vars_attr, None)
             if vars is None:
-                log.warning(
+                logger.warning(
                     "%s override given but this run has no %s; ignoring.",
                     attr,
                     vars_attr,
                 )
                 continue
-            resolved = pydataset._resolve_normalizer_info(
+            resolved = PyDataset._resolve_normalizer_info(
                 block,
                 vars,
                 predictand=predictand,
@@ -389,216 +1021,80 @@ class downscaler:
                 operator_info=getattr(self, op_attr, None),
             )
             setattr(self, attr, resolved)
-            log.info(
+            logger.info(
                 "%s overridden by recipe: stats from %s",
                 attr,
                 block.get("path_reference"),
             )
 
-    # ---------------------------------------------------------------------------------------------------------------------<
     @staticmethod
-    def _build_input_normalizer(normalizer_info, vars, channel_dim=1):
+    def _build_input_normalizer(
+        normalizer_info: dict | None, vars: list[str], channel_dim: int = 1
+    ) -> InputNormalizer | None:
         """
-        Construct an InputNormalizer from a metadata-resolved normalizer dict
-        (the same shape produced by pydataset._resolve_normalizer_info at
-        training time and saved in the checkpoint metadata). Returns None if
-        ``normalizer_info`` is None.
+        Build an ``InputNormalizer`` from a resolved normalizer dict (as
+        produced by ``PyDataset._resolve_normalizer_info`` and stored in the
+        checkpoint metadata).
+
+        Parameters
+        ----------
+        normalizer_info : dict or None
+            Resolved normalizer dict.
+
+        vars : list[str]
+            Variable names, in channel order.
+
+        channel_dim : int, optional
+            Channel dimension of the tensors to normalize. By default 1.
+
+        Returns
+        -------
+        InputNormalizer or None
+            The normalizer, or None if ``normalizer_info`` is None.
         """
         if normalizer_info is None:
             return None
         return InputNormalizer(normalizer_info, vars, channel_dim=channel_dim)
 
-    # ---------------------------------------------------------------------------------------------------------------------<
-    def update_self(self, paths, fmt="auto", cache_mb=None):
+    def _preprocess_single_date(self, target_date: str) -> torch.Tensor:
         """
-        Updates internal attributes using input paths and metadata.
-        Parameters:
-            paths (list): List of Zarr file paths.
-            fmt   (str):  "d4p", "anemoi", or "auto" — opens stores via
-                          utils.zarr.open_zarr_store.
-            cache_mb (int or None): If set, wrap each store in a
-                          zarr.LRUStoreCache of the given megabyte budget.
-        """
-        # --- Files (X)---
-        self.x = [open_zarr_store(p, fmt=fmt, cache_mb=cache_mb) for p in paths]
-        # --- Variables ---
-        self.vars_y = self.metadata["vars_y"]
-        self.vars_x = self.metadata["vars_x"]
-        self.idx_vars_x = [self.x[0].attrs["variables"][var] for var in self.vars_x]
-        self.num_lagged_x = self.metadata["num_lagged_x"]
-        # --- Normalizer ---
-        self.normalizer_x = self.metadata.get("normalizer_x", None)
-        if self.normalizer_x is not None:
-            log.debug(
-                "Normalizer (X): %s",
-                self.normalizer_x.get("normalizer_func_per_variable"),
-            )
-        # --- Denormalizer (Prediction) ---
-        self.normalizer_y = self.metadata.get("normalizer_y", None)
-        if self.normalizer_y is not None:
-            log.debug(
-                "Denormalizer (Y): %s",
-                self.normalizer_y.get("normalizer_func_per_variable"),
-            )
-        # --- Operator ---
-        self.operator_x = self.metadata.get("operator_x", None)
-        if self.operator_x is not None:
-            log.debug(
-                "Operator (X): %s", self.operator_x.get("operator_func_per_variable")
-            )
-        # --- Deoperator (Prediction) ---
-        self.operator_y = self.metadata.get("operator_y", None)
-        if self.operator_y is not None:
-            log.debug(
-                "Deoperator (Y): %s", self.operator_y.get("operator_func_per_variable")
-            )
-        # --- Loss params ---
-        self.loss_params = self.metadata.get("loss_params", None)
-        # --- Transform to 2D ---
-        self.transform_to_2D_x = self.metadata.get("transform_to_2D_x", False)
-        self.transform_to_2D_y = self.metadata.get("transform_to_2D_y", False)
-        # --- Input and output 2D spatial dimensions ---
-        self.H_x, self.W_x = (
-            self.metadata.get("H_x", None),
-            self.metadata.get("W_x", None),
-        )
-        self.H_y, self.W_y = (
-            self.metadata.get("H_y", None),
-            self.metadata.get("W_y", None),
-        )
-        # --- Input and output expected number of gridpoints ---
-        self.G_x = self.metadata.get("G_x", None)
-        self.G_y = self.metadata.get("G_y", None)
+        Preprocess the predictors of one target date as an unbatched CPU tensor.
 
-    # ---------------------------------------------------------------------------------------------------------------------<
-    def update_self_with_forcings(self, fpaths, fmt="auto", cache_mb=None):
-        """
-        Updates internal attributes for forcings using input paths and metadata.
-        Parameters:
-            fpaths (list): List of Zarr file paths for forcings.
-            fmt    (str):  "d4p", "anemoi", or "auto".
-            cache_mb (int or None): If set, wrap each store in an LRU cache.
-        """
-        # --- Forcings info ---
-        self.f = [open_zarr_store(p, fmt=fmt, cache_mb=cache_mb) for p in fpaths]
-        self.vars_f = self.metadata["vars_f"]
-        self.idx_vars_f = [self.f[0].attrs["variables"][var] for var in self.vars_f]
-        self.normalizer_f = self.metadata.get("normalizer_f", None)
-        if self.normalizer_f is not None:
-            log.debug(
-                "Normalizer (F): %s",
-                self.normalizer_f.get("normalizer_func_per_variable"),
-            )
-        self.operator_f = self.metadata.get("operator_f", None)
-        if self.operator_f is not None:
-            log.debug(
-                "Operator (F): %s", self.operator_f.get("operator_func_per_variable")
-            )
-
-    # ---------------------------------------------------------------------------------------------------------------------<
-    def graphPredict(self, x, edge_index, model, f=["N/A"]):
-        """
-        Placeholder for graph prediction. Should be implemented in subclass for PyTorch Geometric models.
-        Parameters:
-            x (torch.Tensor): Input tensor.
-            edge_index: Graph edge indices.
-            model: PyTorch model.
-            f: Forcing tensor (optional).
-        Returns:
-            np.ndarray: Prediction array.
-        """
-        assert False, (
-            "🛑 Placeholder for the graphPredict function. Create a subclass of d4p_downscaler "
-            "that implements graphPredict to convert the PyTorch data into a format compatible "
-            "with PyTorch Geometric (PyG) graph objects."
-        )
-
-    # ---------------------------------------------------------------------------------------------------------------------<
-    def preprocess(
-        self,
-        date,
-        data,
-        vars,
-        idx_vars,
-        sample_map,
-        operator=None,
-        transform_to_2D=False,
-        H=None,
-        W=None,
-        ops=None,
-        to_device=True,
-    ):
-        """
-        Preprocess a sample: index → operator → reshape → to-tensor.
-
-        Normalization no longer happens here — the downscaler applies
-        ``self.norm_x`` (and ``self.norm_f``) on the GPU after the H2D
-        transfer, mirroring the trainer's GPU-side path.
-
-        Accepts two equivalent operator interfaces:
-          - Fast path: pre-resolved callable list ``ops``.
-          - Legacy path: dict-based ``operator`` (resolved on the fly).
+        Parameters
+        ----------
+        target_date : str
+            Target date.
 
         Returns
         -------
-        torch.Tensor on ``self.device`` (when to_device=True) or CPU.
-        """
-        # -- Lazily resolve operator callables if only the legacy dict was given --
-        if ops is None and operator is not None:
-            ops = [
-                get_func_from_string(
-                    operator["module"], operator["operator_func_per_variable"][v]
-                )
-                if operator["operator_func_per_variable"].get(v) is not None
-                else None
-                for v in vars
-            ]
-
-        # -- Get sample --
-        i, j = sample_map[date]
-        x = data[i][j][idx_vars]  # (C, G)
-
-        # --- Operator (per-channel) ---
-        if ops is not None:
-            for c, fn in enumerate(ops):
-                if fn is not None:
-                    x[c, :] = fn(x[c, :])
-        # --- Transform to 2D ---
-        if transform_to_2D:
-            C, G = x.shape
-            x = x.reshape(C, H, W)
-        # --- Convert to torch tensor ---
-        x = from_numpy(x.copy())
-        return x.to(self.device) if to_device else x
-
-    # ---------------------------------------------------------------------------------------------------------------------<
-    def _preprocess_single_date(self, target_date) -> torch.Tensor:
-        """
-        Preprocess one target date into an unbatched CPU tensor.
-        Returns (C, H, W) for single-step models or (n_lag, C, H, W) for lagged ones.
-        Caller is responsible for stacking and transferring to GPU once.
+        torch.Tensor
+            ``(C, H, W)`` (or ``(C, G)``) for single-step models, or
+            ``(n_lag, C, H, W)`` for lagged ones. The caller stacks the batch
+            and moves it to the device.
         """
         dates = self.pairs[target_date]
         if len(dates) > 1:
             return torch.stack(
-                [
-                    self.preprocess(
-                        date,
-                        self.data["x"],
-                        self.vars_x,
-                        self.idx_vars_x,
-                        self.sample_map,
-                        ops=self._ops_x,
-                        transform_to_2D=self.transform_to_2D_x,
-                        H=self.H_x,
-                        W=self.W_x,
-                        to_device=False,
-                    )
-                    for date in dates
-                ]
-            )  # (n_lag, C, H, W) on CPU
+                [self._preprocess_predictor_sample(date) for date in dates]
+            )  # (n_lag, C, H, W)
+        return self._preprocess_predictor_sample(target_date)
+
+    def _preprocess_predictor_sample(self, date: str) -> torch.Tensor:
+        """
+        Preprocess the predictors of a single date as a CPU tensor.
+
+        Parameters
+        ----------
+        date : str
+            Date of the sample.
+
+        Returns
+        -------
+        torch.Tensor
+            ``(C, H, W)`` or ``(C, G)`` tensor on the CPU.
+        """
         return self.preprocess(
-            target_date,
+            date,
             self.data["x"],
             self.vars_x,
             self.idx_vars_x,
@@ -610,11 +1106,21 @@ class downscaler:
             to_device=False,
         )
 
-    # ---------------------------------------------------------------------------------------------------------------------<
-    def _preprocess_forcing_date(self, target_date) -> torch.Tensor:
+    def _preprocess_forcing_date(self, target_date: str) -> torch.Tensor:
         """
-        Preprocess forcings for one date as an unbatched CPU tensor.
-        Returns (C_y, H, W) or a CPU zeros tensor when no forcing data is configured.
+        Preprocess the forcings of one date as an unbatched CPU tensor.
+
+        Parameters
+        ----------
+        target_date : str
+            Target date.
+
+        Returns
+        -------
+        torch.Tensor
+            ``(C_f, H_y, W_y)`` (or ``(C_f, G_y)``) forcings, or a zeros tensor
+            of shape ``(C_y, H_y, W_y)`` (or ``(C_y, G_y)``) when no forcing
+            data is configured. The caller moves it to the device.
         """
         if self.forcing_data is not None:
             return self.preprocess(
@@ -631,25 +1137,102 @@ class downscaler:
             )
         Cy = len(self.vars_y)
         spatial = [self.H_y, self.W_y] if self.transform_to_2D_y else [self.G_y]
-        return torch.zeros(Cy, *spatial)  # CPU; caller transfers to device
+        return torch.zeros(Cy, *spatial)
 
-    # ---------------------------------------------------------------------------------------------------------------------<
-    def _stack_to_device(self, tensors_cpu) -> torch.Tensor:
+    def _stack_to_device(self, tensors_cpu: list[torch.Tensor]) -> torch.Tensor:
         """
-        Stack a list of CPU tensors and issue a single async H2D transfer.
-        On CPU-only runs this just stacks (no-op transfer).
+        Stack CPU tensors and move the batch to the device in one asynchronous
+        transfer (pinned memory). On CPU-only runs it only stacks.
+
+        Parameters
+        ----------
+        tensors_cpu : list[torch.Tensor]
+            Unbatched CPU tensors of equal shape.
+
+        Returns
+        -------
+        torch.Tensor
+            Batch on ``self.device``.
         """
         batch_cpu = torch.stack(tensors_cpu)
         if not self._cuda:
             return batch_cpu
-        # pin_memory enables true async; cost is one allocation per batch.
         batch_cpu = batch_cpu.pin_memory()
         return batch_cpu.to(self.device, non_blocking=True)
 
-    # ---------------------------------------------------------------------------------------------------------------------<
+    def _prepare_predictors(self, batch_dates: list[str]) -> torch.Tensor:
+        """
+        Preprocess the predictors of a batch of dates, move them to the device
+        and normalize them with ``norm_x`` (if any).
+
+        Parameters
+        ----------
+        batch_dates : list[str]
+            Target dates of the batch.
+
+        Returns
+        -------
+        torch.Tensor
+            ``(B, C_x, H_x, W_x)`` (or lagged / 1D equivalent) on the device.
+        """
+        inp = self._stack_to_device(
+            [self._preprocess_single_date(d) for d in batch_dates]
+        )
+        if self.norm_x is not None:
+            # Lagged predictors are (B, n_lag, C, ...): their channels are at dim 2.
+            channel_dim = 2 if self.num_lagged_x > 0 else 1
+            inp = self.norm_x(inp, channel_dim=channel_dim)
+        return inp
+
+    def _prepare_forcings(self, batch_dates: list[str]) -> torch.Tensor | None:
+        """
+        Preprocess the forcings of a batch of dates, move them to the device
+        and normalize them with ``norm_f`` (if any).
+
+        Used as high-resolution conditioning (``cond_high``) by the SongUNet
+        based subclasses.
+
+        Parameters
+        ----------
+        batch_dates : list[str]
+            Target dates of the batch.
+
+        Returns
+        -------
+        torch.Tensor or None
+            ``(B, C_f, H_y, W_y)`` on the device, or None when no forcing data
+            is configured.
+        """
+        if self.forcing_data is None:
+            return None
+        f = self._stack_to_device(
+            [self._preprocess_forcing_date(d) for d in batch_dates]
+        )
+        if self.norm_f is not None:
+            f = self.norm_f(f)
+        return f
+
     @staticmethod
-    def _parse_amp_dtype(amp_dtype):
-        """Convert YAML-friendly amp_dtype (str/None/torch.dtype) into a torch.dtype or None."""
+    def _parse_amp_dtype(amp_dtype: str | torch.dtype | None) -> torch.dtype | None:
+        """
+        Convert the ``amp_dtype`` option into an autocast dtype.
+
+        Parameters
+        ----------
+        amp_dtype : str, torch.dtype or None
+            Name (see ``_AMP_DTYPES``, case-insensitive) or dtype.
+
+        Returns
+        -------
+        torch.dtype or None
+            Autocast dtype, or None for full precision (also for float32 and
+            unknown names).
+
+        Raises
+        ------
+        TypeError
+            If ``amp_dtype`` is not a string, a dtype or None.
+        """
         if amp_dtype is None:
             return None
         if isinstance(amp_dtype, torch.dtype):
@@ -660,86 +1243,322 @@ class downscaler:
             f"amp_dtype must be str, None, or torch.dtype; got {type(amp_dtype)}"
         )
 
-    # ---------------------------------------------------------------------------------------------------------------------<
-    def _amp_ctx(self):
-        """Autocast context for mixed-precision inference, or nullcontext if disabled."""
+    def _amp_ctx(self) -> AbstractContextManager:
+        """
+        Autocast context for mixed-precision inference.
+
+        Returns
+        -------
+        AbstractContextManager
+            ``torch.autocast`` on CUDA when an AMP dtype is set, otherwise a
+            ``nullcontext``.
+        """
         if self._amp_dtype is None or not self._cuda:
             return nullcontext()
-        return torch.autocast(device_type="cuda", dtype=self._amp_dtype)
+        return torch.autocast(device_type=self.device, dtype=self._amp_dtype)
 
-    # ---------------------------------------------------------------------------------------------------------------------<
-    def _maybe_compile(self, model, compile_flag):
+    def _maybe_compile(
+        self, model: torch.nn.Module, compile_flag: bool
+    ) -> torch.nn.Module:
         """
-        Wrap model with torch.compile on first invocation.
-        dynamic=True so the last (smaller) batch does not trigger recompilation.
-        Failures fall back to eager mode with a warning.
+        Wrap the model with ``torch.compile`` the first time it is requested.
+
+        Uses ``dynamic=True`` so the last (smaller) batch does not trigger a
+        recompilation. If compilation fails, the eager model is used and a
+        warning is logged.
+
+        Parameters
+        ----------
+        model : torch.nn.Module
+            Model to compile.
+
+        compile_flag : bool
+            Whether compilation is requested.
+
+        Returns
+        -------
+        torch.nn.Module
+            The compiled model, or ``model`` unchanged.
         """
         if not compile_flag or self._is_compiled:
             return model
         try:
             compiled = torch.compile(model, dynamic=True, mode="reduce-overhead")
             self._is_compiled = True
-            log.info("Model compiled (torch.compile, dynamic=True, reduce-overhead)")
+            logger.info("Model compiled (torch.compile, dynamic=True, reduce-overhead)")
             return compiled
         except Exception as e:
-            log.warning("torch.compile failed (%s); falling back to eager mode.", e)
+            logger.warning("torch.compile failed (%s); falling back to eager mode.", e)
             return model
 
-    # ---------------------------------------------------------------------------------------------------------------------<
-    def _async_d2h(self, t_gpu) -> torch.Tensor:
+    def _async_d2h(self, t_gpu: torch.Tensor) -> torch.Tensor:
         """
-        Start an async GPU→CPU copy into a freshly-allocated pinned buffer.
-        Caller MUST torch.cuda.synchronize() (or explicitly wait on the stream)
-        before reading the returned tensor as numpy.
+        Start an asynchronous device-to-host copy into a new pinned buffer.
+
+        The caller must call ``torch.cuda.synchronize()`` (see
+        :meth:`_collect_prediction`) before reading the result as numpy.
+
+        Parameters
+        ----------
+        t_gpu : torch.Tensor
+            Tensor on the device.
+
+        Returns
+        -------
+        torch.Tensor
+            CPU tensor (``t_gpu`` itself on CPU-only runs).
         """
         if not self._cuda:
-            return t_gpu  # already on CPU
+            return t_gpu
         out_cpu = torch.empty(
             t_gpu.shape, dtype=t_gpu.dtype, device="cpu", pin_memory=True
         )
         out_cpu.copy_(t_gpu, non_blocking=True)
         return out_cpu
 
-    # ---------------------------------------------------------------------------------------------------------------------<
-    def _postprocess_numpy(self, data: np.ndarray) -> np.ndarray:
+    def _denormalize_prediction(self, p_torch: torch.Tensor) -> torch.Tensor:
         """
-        Applies post_func and the deoperator using pre-resolved callables.
-        Denormalization is no longer done here — the caller has already applied
-        ``self.norm_y.inverse_transform`` on the GPU prior to the D2H copy, so
-        ``data`` arrives in operator-applied (e.g. sqrt) physical space.
-        Returns a numpy array of shape (B, C, G) ready for xarray conversion.
+        Map a model output from normalized space back to operator space (e.g.
+        ``sqrt(pr)``) with ``norm_y`` on the device. The operator inverse runs
+        later on the CPU, in :meth:`_postprocess_numpy`.
+
+        Parameters
+        ----------
+        p_torch : torch.Tensor
+            Model output.
+
+        Returns
+        -------
+        torch.Tensor
+            Denormalized output (float32), or ``p_torch`` unchanged when there
+            is no predictand normalizer or the model outputs distribution
+            parameters.
+
+        Notes
+        -----
+        The output of a distributional model (Bernoulli-Gamma or Gaussian NLL)
+        holds distribution parameters, not values of the predictand, so it is
+        not denormalized here: :meth:`_postprocess_numpy` samples from it in
+        normalized space and denormalizes the sample.
         """
+        if self.norm_y is not None and not self._distributional:
+            p_torch = self.norm_y.inverse_transform(p_torch.float())
+        return p_torch
+
+    def _collect_prediction(self, pending_cpu: torch.Tensor) -> np.ndarray:
+        """
+        Wait for a pending device-to-host copy and postprocess it.
+
+        Parameters
+        ----------
+        pending_cpu : torch.Tensor
+            CPU buffer returned by :meth:`_async_d2h`.
+
+        Returns
+        -------
+        np.ndarray
+            ``(B, C, G)`` prediction in physical space.
+        """
+        if self._cuda:
+            torch.cuda.synchronize()
+        return self._postprocess_numpy(pending_cpu.numpy())
+
+    def _collect_members(self, pending_cpu: torch.Tensor) -> np.ndarray:
+        """
+        Wait for a pending device-to-host copy of distribution parameters and
+        draw one postprocessed sample per ensemble member.
+
+        Parameters
+        ----------
+        pending_cpu : torch.Tensor
+            CPU buffer returned by :meth:`_async_d2h`, holding the distribution
+            parameters of a batch in normalized space.
+
+        Returns
+        -------
+        np.ndarray
+            ``(M, B, C, G)`` samples in physical space, with M
+            ``ensemble_size``.
+
+        Notes
+        -----
+        Member 0 is sampled from NumPy's global random state, from the buffer
+        itself, exactly as :meth:`_collect_prediction` does. Members 1 to M-1
+        are sampled from the same parameters with their own generators (see
+        :meth:`_member_generators`), each from a fresh copy of the parameters
+        taken before member 0 is postprocessed. Every sample then goes through
+        the same postprocessing (denormalization, deoperator, physical bounds
+        and unit conversion).
+        """
+        rngs = self._member_generators()
+        if self._cuda:
+            torch.cuda.synchronize()
+        params = pending_cpu.numpy()
+        params_ref = params.copy()
+
+        samples = [self._postprocess_numpy(params)]
+        for rng in rngs:
+            samples.append(self._postprocess_numpy(params_ref.copy(), rng=rng))
+        return np.stack(samples)
+
+    def _member_generators(self) -> list[np.random.Generator]:
+        """
+        Random generators of ensemble members 1 to ``ensemble_size - 1``.
+
+        They are created on the first call (before the first batch is
+        sampled) and reused afterwards, so each member draws from one stream
+        across all batches and chunks of the run, and across later calls to
+        :meth:`downscale` on the same object.
+
+        Returns
+        -------
+        list[np.random.Generator]
+            One generator per member after the first.
+
+        Notes
+        -----
+        The generators are seeded from the current state of NumPy's global
+        random state, read with ``np.random.get_state`` without drawing from
+        it: its key words and position are the entropy of a
+        ``np.random.SeedSequence`` with ``spawn_key=(m,)`` for member m. A run
+        whose global state is seeded beforehand (``np.random.seed``) is
+        therefore reproducible, and the global stream used by member 0 is not
+        changed.
+        """
+        if self._member_rngs is None:
+            _, keys, pos, _, _ = np.random.get_state()
+            entropy = [int(word) for word in keys] + [int(pos)]
+            self._member_rngs = [
+                np.random.default_rng(np.random.SeedSequence(entropy, spawn_key=(m,)))
+                for m in range(1, self.ensemble_size)
+            ]
+        return self._member_rngs
+
+    def _prediction_to_numpy(self, p_torch: torch.Tensor) -> np.ndarray:
+        """
+        Denormalize a model output, copy it to the host and postprocess it,
+        synchronously.
+
+        Parameters
+        ----------
+        p_torch : torch.Tensor
+            Model output in normalized space, on the device.
+
+        Returns
+        -------
+        np.ndarray
+            ``(B, C, G)`` prediction in physical space.
+        """
+        p_torch = self._denormalize_prediction(p_torch)
+        return self._collect_prediction(self._async_d2h(p_torch.float()))
+
+    def _denormalize_sample(self, data: np.ndarray) -> np.ndarray:
+        """
+        Denormalize a sample drawn from the output of a distributional model.
+
+        Parameters
+        ----------
+        data : np.ndarray
+            ``(B, C, G)`` sample in normalized space.
+
+        Returns
+        -------
+        np.ndarray
+            ``(B, C, G)`` sample in operator space (float32).
+        """
+        sample = torch.from_numpy(np.ascontiguousarray(data, dtype=np.float32))
+        sample = self.norm_y.inverse_transform(sample.to(self.device))
+        return sample.cpu().numpy()
+
+    def _postprocess_numpy(
+        self, data: np.ndarray, rng: np.random.Generator | None = None
+    ) -> np.ndarray:
+        """
+        Apply the post function, the deoperator, the physical bounds and the
+        unit conversion to a batch of predictions.
+
+        Parameters
+        ----------
+        data : np.ndarray
+            ``(B, C, G)`` or ``(B, C, H, W)`` prediction in operator space
+            (already denormalized with ``norm_y`` on the device). For a
+            distributional model, the distribution parameters in normalized
+            space: ``(B, 3, ...)`` (Bernoulli-Gamma) or ``(B, C, 2, ...)``
+            (Gaussian).
+
+        rng : np.random.Generator, optional
+            Generator the post function of a distributional model samples
+            from. By default None (NumPy's global random state).
+
+        Returns
+        -------
+        np.ndarray
+            ``(B, C, G)`` prediction in physical space, ready for conversion
+            to xarray.
+
+        Raises
+        ------
+        ValueError
+            If ``rng`` is given for a model that is not distributional.
+
+        Notes
+        -----
+        A deterministic prediction is modified in place by the deoperator, the
+        physical bounds and the unit conversion. The parameters of a
+        distributional model are only read: those steps act on the sample.
+        """
+        if rng is not None and not self._distributional:
+            raise ValueError(
+                "rng is only used to sample from the output of a distributional "
+                "model (NLLBerGammaLoss or NLLGaussianLoss)."
+            )
         if self.transform_to_2D_y:
-            B, C, H, W = data.shape
-            data = data.reshape(B, C, H * W)
-        data = self.post_func(data, **self.post_func_kwargs)
+            # (..., H, W) -> (..., H*W); distributional outputs carry an extra
+            # parameter dimension before the spatial ones.
+            data = data.reshape(*data.shape[:-2], -1)
+        if rng is None:
+            data = self.post_func(data, **self.post_func_kwargs)
+        else:
+            data = self.post_func(data, rng=rng, **self.post_func_kwargs)
+        if self._distributional and self.norm_y is not None:
+            data = self._denormalize_sample(data)
         if self._ops_y is not None:
             for c, fn in enumerate(self._ops_y):
                 if fn is not None:
                     data[:, c, :] = fn(data[:, c, :], back=True)
-        # Physical-space clamp (e.g. hurs ∈ [0, 100]) — after the deoperator.
         if self._bounds_y is not None:
             self._apply_physical_bounds(data)
-        # Per-variable unit conversion (e.g. pr mm/day -> kg m-2 s-1) — LAST, so
-        # clamping happens in the model's physical units before rescaling.
+        # Unit conversion goes last, so the clamp acts in the model's units.
         if self._units_y is not None:
             self._apply_unit_conversion(data)
         return data
 
-    # ---------------------------------------------------------------------------------------------------------------------<
-    def _resolve_physical_bounds(self, physical_bounds):
+    def _resolve_physical_bounds(
+        self, physical_bounds: dict | None
+    ) -> dict[int, tuple[float, float, str]] | None:
         """
-        Resolves a ``{var: [lo, hi]}`` config into ``{channel: (lo, hi, var)}``
-        aligned to ``self.vars_y``. A ``null`` bound becomes ``-inf`` / ``+inf``
-        (one-sided clamp). Keys not present in ``vars_y`` are warned and skipped.
-        Returns ``None`` when nothing usable is configured (clamp becomes a no-op).
+        Resolve a ``{var: [lo, hi]}`` config against ``self.vars_y``.
+
+        A ``None`` bound becomes ``-inf`` / ``+inf`` (one-sided clamp).
+        Variables not in ``vars_y`` are skipped with a warning.
+
+        Parameters
+        ----------
+        physical_bounds : dict or None
+            Bounds per variable.
+
+        Returns
+        -------
+        dict or None
+            ``{channel: (lo, hi, var)}``, or None when nothing usable is
+            configured (the clamp is then a no-op).
         """
         if not physical_bounds:
             return None
         resolved = {}
         for var, bounds in physical_bounds.items():
             if var not in self.vars_y:
-                log.warning(
+                logger.warning(
                     "physical_bounds: '%s' is not an output variable (vars_y=%s); "
                     "skipping.",
                     var,
@@ -751,15 +1570,19 @@ class downscaler:
             hi = np.inf if hi is None else float(hi)
             c = self.vars_y.index(var)
             resolved[c] = (lo, hi, var)
-            log.info("physical_bounds: clamping '%s' to [%s, %s].", var, lo, hi)
+            logger.info("physical_bounds: clamping '%s' to [%s, %s].", var, lo, hi)
         return resolved or None
 
-    # ---------------------------------------------------------------------------------------------------------------------<
     def _apply_physical_bounds(self, data: np.ndarray) -> None:
         """
-        Clamps bounded channels of ``data`` in place and accumulates per-variable
-        violation statistics into ``self._clip_stats`` (flushed by
-        ``_log_clip_stats`` once the output file is written).
+        Clamp the bounded channels of ``data`` in place and accumulate the
+        per-variable violation statistics in ``self._clip_stats`` (logged by
+        :meth:`_log_clip_stats`).
+
+        Parameters
+        ----------
+        data : np.ndarray
+            ``(B, C, G)`` prediction in physical space, modified in place.
         """
         for c, (lo, hi, var) in self._bounds_y.items():
             ch = data[:, c, :]
@@ -772,16 +1595,15 @@ class downscaler:
             st["max"] = max(st["max"], float(ch.max()))
             data[:, c, :] = np.clip(ch, lo, hi)
 
-    # ---------------------------------------------------------------------------------------------------------------------<
     def _log_clip_stats(self) -> None:
         """
-        Emits a one-line-per-variable summary of physical-bounds clamping for the
-        current output file, then resets the accumulator. Called after ``to_netcdf``.
+        Log one line per variable summarizing the physical-bounds clamping, then
+        reset the accumulator.
         """
         for var, st in self._clip_stats.items():
             pct = 100.0 * st["clipped"] / max(st["total"], 1)
             if st["clipped"] > 0:
-                log.warning(
+                logger.warning(
                     "physical_bounds — %s: %.3f%% cells clamped "
                     "(raw min=%.4g, max=%.4g).",
                     var,
@@ -790,7 +1612,7 @@ class downscaler:
                     st["max"],
                 )
             else:
-                log.info(
+                logger.info(
                     "physical_bounds — %s: no violations (raw min=%.4g, max=%.4g).",
                     var,
                     st["min"],
@@ -798,20 +1620,30 @@ class downscaler:
                 )
         self._clip_stats = {}
 
-    # ---------------------------------------------------------------------------------------------------------------------<
-    def _resolve_unit_conversion(self, unit_conversion):
+    def _resolve_unit_conversion(
+        self, unit_conversion: dict | None
+    ) -> dict[int, tuple[str, dict, str]] | None:
         """
-        Resolves a ``{var: {name: ..., **kwargs}}`` config into
-        ``{channel: (conv_name, kwargs, var)}`` aligned to ``self.vars_y``. Keys
-        not present in ``vars_y`` are warned and skipped. Returns ``None`` when
-        nothing usable is configured (conversion becomes a no-op).
+        Resolve a ``{var: {name: ..., **kwargs}}`` config against
+        ``self.vars_y``. Variables not in ``vars_y`` are skipped with a warning.
+
+        Parameters
+        ----------
+        unit_conversion : dict or None
+            Conversion per variable.
+
+        Returns
+        -------
+        dict or None
+            ``{channel: (conv_name, kwargs, var)}``, or None when nothing
+            usable is configured (the conversion is then a no-op).
         """
         if not unit_conversion:
             return None
         resolved = {}
         for var, conv in unit_conversion.items():
             if var not in self.vars_y:
-                log.warning(
+                logger.warning(
                     "unit_conversion: '%s' is not an output variable (vars_y=%s); "
                     "skipping.",
                     var,
@@ -822,48 +1654,69 @@ class downscaler:
             kwargs_conv = {k: v for k, v in conv.items() if k != "name"}
             c = self.vars_y.index(var)
             resolved[c] = (conv_name, kwargs_conv, var)
-            log.info("unit_conversion: '%s' via '%s'.", var, conv_name)
+            logger.info("unit_conversion: '%s' via '%s'.", var, conv_name)
         return resolved or None
 
-    # ---------------------------------------------------------------------------------------------------------------------<
     def _apply_unit_conversion(self, data: np.ndarray) -> None:
         """
-        Applies the resolved per-channel unit conversion to ``data`` in place and
-        records each converted variable's target-unit string in
-        ``self._out_units`` (stamped onto the output by ``_stamp_units``).
+        Apply the per-channel unit conversion to ``data`` in place and record
+        the target units of each converted variable in ``self._out_units``.
+
+        Parameters
+        ----------
+        data : np.ndarray
+            ``(B, C, G)`` prediction in physical space, modified in place.
         """
         for c, (conv_name, kwargs_conv, var) in self._units_y.items():
-            converted, target_units = getattr(d4dunits(data[:, c, :]), conv_name)(
+            converted, target_units = getattr(UnitConverter(data[:, c, :]), conv_name)(
                 **kwargs_conv
             )
             data[:, c, :] = converted
             self._out_units[var] = target_units
 
-    # ---------------------------------------------------------------------------------------------------------------------<
-    def _stamp_units(self, ds):
+    def _stamp_units(self, ds: xr.Dataset) -> xr.Dataset:
         """
-        Writes the target ``units`` recorded during unit conversion onto the
-        matching output variables' attributes, so the prediction NetCDF is
-        self-describing (and matches the reference units). No-op when no
-        conversion ran. Returns ``ds`` for call-site convenience.
+        Write the units recorded during unit conversion to the ``units``
+        attribute of the matching output variables (no-op without conversion).
+
+        Parameters
+        ----------
+        ds : xr.Dataset
+            Output Dataset, modified in place.
+
+        Returns
+        -------
+        xr.Dataset
+            The same Dataset.
         """
         for var, units in self._out_units.items():
             if var in ds.data_vars:
                 ds[var].attrs["units"] = units
         return ds
 
-    # ---------------------------------------------------------------------------------------------------------------------<
     @staticmethod
-    def _resolve_split(saving_info):
+    def _resolve_split(saving_info: dict) -> dict | None:
         """
-        Resolves the optional ``split`` block into
-        ``{"prefix", "by_variable", "years_per_file"}``, or ``None`` when the
-        recipe asks for the legacy single-file output. Absent ``split``, every
-        downstream code path behaves exactly as it did before.
+        Resolve the optional ``split`` block of ``saving_info``.
 
-        Presence of the key is what opts in, so a bare ``split:`` (YAML ``None``)
-        or an empty ``split: {}`` enables splitting with defaults rather than
-        silently falling back to a single file.
+        The presence of the key is what enables splitting, so a bare
+        ``split:`` (YAML ``None``) or ``split: {}`` splits with the defaults.
+
+        Parameters
+        ----------
+        saving_info : dict
+            Output configuration.
+
+        Returns
+        -------
+        dict or None
+            ``{"prefix", "by_variable", "years_per_file"}``, or None for the
+            legacy single-file output.
+
+        Raises
+        ------
+        ValueError
+            If ``split`` is set without ``prefix``.
         """
         if "split" not in saving_info:
             return None
@@ -871,11 +1724,11 @@ class downscaler:
         prefix = saving_info.get("prefix", None)
         if not prefix:
             raise ValueError(
-                "❌ saving_info.split requires saving_info.prefix — the stem used "
+                "saving_info.split requires saving_info.prefix, the stem used "
                 "to build '<var>_<prefix>_<freq>_<start>-<end>.nc'."
             )
         if saving_info.get("file", None) is not None:
-            log.warning(
+            logger.warning(
                 "saving_info: 'file' (%s) and 'split' are both set; 'split' wins "
                 "and 'file' is ignored.",
                 saving_info["file"],
@@ -886,11 +1739,31 @@ class downscaler:
             "years_per_file": int(split.get("years_per_file", 5)),
         }
 
-    # ---------------------------------------------------------------------------------------------------------------------<
-    def _prepare_model(self, model, amp_dtype, compile):
+    def _prepare_model(
+        self,
+        model: torch.nn.Module | None,
+        amp_dtype: str | torch.dtype | None,
+        compile: bool,
+    ) -> torch.nn.Module:
         """
-        Shared per-run model setup: resolve the AMP dtype, optionally compile,
-        and switch to eval mode. Returns the model to run inference with.
+        Per-run model setup: resolve the AMP dtype, optionally compile and
+        switch to eval mode.
+
+        Parameters
+        ----------
+        model : torch.nn.Module or None
+            Model to run, or None for ``self.model``.
+
+        amp_dtype : str, torch.dtype or None
+            Mixed-precision option (see :meth:`downscale`).
+
+        compile : bool
+            Whether to compile the model.
+
+        Returns
+        -------
+        torch.nn.Module
+            The model to run inference with.
         """
         if model is None:
             model = self.model
@@ -899,26 +1772,222 @@ class downscaler:
         model.eval()
         return model
 
-    # ---------------------------------------------------------------------------------------------------------------------<
-    def _output_chunks(self, return_pred):
+    def _output_chunks(self, return_pred: bool) -> list[tuple[int, int]]:
         """
-        Index slices of ``self.target_dates`` that each become one output file
-        set. Splitting disabled — or an in-memory Dataset requested — collapses
-        to a single chunk covering the whole run, i.e. the original behaviour.
+        Index ranges of ``self.target_dates`` that each become one output file
+        set.
+
+        Parameters
+        ----------
+        return_pred : bool
+            Whether the predictions are returned in memory.
+
+        Returns
+        -------
+        list[tuple[int, int]]
+            ``(start, end)`` ranges. Without splitting, or when the predictions
+            are returned in memory, a single range covers the whole run.
         """
         if self._split is None or return_pred:
             return [(0, len(self.target_dates))]
         return cordex_year_chunks(self.target_dates, self._split["years_per_file"])
 
-    # ---------------------------------------------------------------------------------------------------------------------<
-    def _build_dataset(self, preds, stamps):
+    def _iter_date_batches(
+        self,
+        dates: list[str],
+        batch_size: int,
+        verbose: bool,
+        n_members: int | None = None,
+    ) -> Iterator[tuple[int, list[str]]]:
         """
-        Builds the output Dataset for one chunk from ``preds`` of shape
-        ``(M, T, C, G)``.
+        Iterate over consecutive batches of dates, logging each batch.
 
-        Stochastic subclasses pass one entry per ensemble member. Deterministic
-        models pass ``M == 1`` and are broadcast across ``ensemble_size``, since
-        rerunning the model would only reproduce the same field.
+        Parameters
+        ----------
+        dates : list[str]
+            Dates to split into batches.
+
+        batch_size : int
+            Dates per batch (the last batch may be smaller).
+
+        verbose : bool
+            Whether to log each batch.
+
+        n_members : int, optional
+            Number of ensemble members, added to the log message when given.
+            By default None.
+
+        Yields
+        ------
+        tuple[int, list[str]]
+            Index of the first date of the batch in ``dates`` and the batch.
+        """
+        n_batches = (len(dates) + batch_size - 1) // batch_size
+        for b_idx in range(n_batches):
+            i = b_idx * batch_size
+            batch_dates = dates[i : i + batch_size]
+            if verbose and n_members is None:
+                logger.info(
+                    "Batch %d/%d: %s → %s (%d dates)",
+                    b_idx + 1,
+                    n_batches,
+                    batch_dates[0],
+                    batch_dates[-1],
+                    len(batch_dates),
+                )
+            elif verbose:
+                logger.info(
+                    "Batch %d/%d: %s → %s (%d dates) x %d member(s)",
+                    b_idx + 1,
+                    n_batches,
+                    batch_dates[0],
+                    batch_dates[-1],
+                    len(batch_dates),
+                    n_members,
+                )
+            yield i, batch_dates
+
+    def _predict_block(
+        self,
+        dates: list[str],
+        model: torch.nn.Module,
+        batch_size: int = 1,
+        verbose: bool = True,
+    ) -> np.ndarray:
+        """
+        Run the model over ``dates``, once per batch of dates.
+
+        Calling a deterministic model ``ensemble_size`` times would give the
+        same field, so it predicts once and returns a single member; the
+        broadcast to the ``member`` coordinate is done by
+        :meth:`_build_dataset`. A distributional model (``NLLBerGammaLoss`` or
+        ``NLLGaussianLoss``) also runs once per batch; with
+        ``ensemble_size > 1`` one sample per member is drawn from its output
+        (:meth:`_collect_members`), otherwise a single sample. Stochastic
+        subclasses override this method.
+
+        Parameters
+        ----------
+        dates : list[str]
+            Target dates.
+
+        model : torch.nn.Module
+            Model to run.
+
+        batch_size : int, optional
+            Dates per forward pass. By default 1.
+
+        verbose : bool, optional
+            Whether to log every batch. By default True.
+
+        Returns
+        -------
+        np.ndarray
+            ``(M, T, C, G)`` prediction in physical space, with M
+            ``ensemble_size`` for a distributional model with
+            ``ensemble_size > 1`` and M = 1 otherwise.
+
+        Notes
+        -----
+        The device-to-host copy of each batch overlaps with the preprocessing
+        and forward pass of the next one; the copy is only waited for when its
+        values are needed for postprocessing.
+        """
+        sample_members = self._distributional and self.ensemble_size > 1
+        if sample_members:
+            collect = self._collect_members
+            n_members = self.ensemble_size
+        else:
+            collect = self._collect_prediction
+            n_members = None
+
+        all_preds = []
+        pending_cpu = None
+        for _, batch_dates in self._iter_date_batches(
+            dates, batch_size, verbose, n_members=n_members
+        ):
+            p_torch = self._predict_batch(batch_dates, model)
+            p_torch = self._denormalize_prediction(p_torch)
+
+            if pending_cpu is not None:
+                all_preds.append(collect(pending_cpu))
+            # Cast to float32 for the numpy postprocessing.
+            pending_cpu = self._async_d2h(p_torch.float())
+            del p_torch
+
+        if pending_cpu is not None:
+            all_preds.append(collect(pending_cpu))
+
+        if sample_members:
+            return np.concatenate(all_preds, axis=1)  # (M, T, C, G)
+        return np.concatenate(all_preds, axis=0)[None]  # (1, T, C, G)
+
+    def _predict_batch(
+        self, batch_dates: list[str], model: torch.nn.Module
+    ) -> torch.Tensor:
+        """
+        Preprocess a batch of dates and run the model on it.
+
+        This is the step deterministic subclasses override for models with a
+        different call signature. The base version calls ``model(x, f)``, or
+        :meth:`graph_predict` for graph models, with ``f`` the forcings (zeros
+        when no forcing data is configured).
+
+        Parameters
+        ----------
+        batch_dates : list[str]
+            Target dates of the batch.
+
+        model : torch.nn.Module
+            Model to run.
+
+        Returns
+        -------
+        torch.Tensor
+            Model output in normalized space, on the device.
+        """
+        inp = self._stack_to_device(
+            [self._preprocess_single_date(d) for d in batch_dates]
+        )  # (B, ..., H, W)
+        f = self._stack_to_device(
+            [self._preprocess_forcing_date(d) for d in batch_dates]
+        )  # (B, C_f, ...)
+
+        if self.norm_x is not None:
+            # Lagged predictors are (B, n_lag, C, ...): their channels are at dim 2.
+            channel_dim = 2 if self.num_lagged_x > 0 else 1
+            inp = self.norm_x(inp, channel_dim=channel_dim)
+        if self.forcing_data is not None and self.norm_f is not None:
+            f = self.norm_f(f)
+
+        with torch.inference_mode(), self._amp_ctx():
+            if self.graph is not None:
+                return self.graph_predict(
+                    x=inp, edge_index=self.edge_index, model=model, f=f
+                )
+            return model(inp, f)
+
+    def _build_dataset(self, preds: np.ndarray, stamps: np.ndarray) -> xr.Dataset:
+        """
+        Build the output Dataset of one chunk.
+
+        Stochastic subclasses, and distributional models with
+        ``ensemble_size > 1``, pass one entry per ensemble member.
+        Deterministic models pass a single entry, which is replicated across
+        ``ensemble_size`` members.
+
+        Parameters
+        ----------
+        preds : np.ndarray
+            ``(M, T, C, G)`` predictions in physical space.
+
+        stamps : np.ndarray
+            ``(T,)`` timestamps of the predictions.
+
+        Returns
+        -------
+        xr.Dataset
+            Predictions with a ``member`` dimension.
         """
         members = [
             from_pred_to_xarray(
@@ -935,7 +2004,6 @@ class downscaler:
             for m in range(preds.shape[0])
         ]
         if len(members) == 1:
-            # Deterministic: replicate the single field across the member axis.
             n = self.ensemble_size if self.ensemble_size > 1 else 1
             ds = members[0].expand_dims(member=np.arange(n))
         else:
@@ -945,16 +2013,31 @@ class downscaler:
             )
         return ds
 
-    # ---------------------------------------------------------------------------------------------------------------------<
-    def _chunk_paths(self, ds, label):
+    def _chunk_paths(
+        self, ds: xr.Dataset, label: str | None
+    ) -> list[tuple[str, xr.Dataset]]:
         """
-        Output paths for one chunk, as ``[(path, Dataset), ...]``.
+        Output paths of one chunk.
 
-        Legacy mode yields the single configured ``output_path``. Split mode
-        yields one CORDEX-style name per variable — variable first, so that a
-        ``pr_*.nc`` glob selects a whole time series:
+        The legacy layout gives the single configured ``output_path``. The
+        split layout gives one CORDEX-style name per variable, variable first
+        so that a ``pr_*.nc`` glob selects a whole time series:
+        ``<var>_<prefix>_<freq>_<StartTime>-<EndTime>.nc`` (or a single
+        ``<prefix>_<freq>_<StartTime>-<EndTime>.nc`` when ``by_variable`` is
+        False).
 
-            ``<var>_<prefix>_<freq>_<StartTime>-<EndTime>.nc``
+        Parameters
+        ----------
+        ds : xr.Dataset
+            Output Dataset of the chunk.
+
+        label : str or None
+            Time label of the chunk (split layout only).
+
+        Returns
+        -------
+        list[tuple[str, xr.Dataset]]
+            ``(path, Dataset)`` pairs to write.
         """
         if self._split is None:
             return [(self.output_path, ds)]
@@ -967,18 +2050,41 @@ class downscaler:
             if var in ds.data_vars
         ]
 
-    # ---------------------------------------------------------------------------------------------------------------------<
-    def _write_chunk(self, ds, label=None):
+    def _apply_formatting(self, ds: xr.Dataset) -> xr.Dataset:
         """
-        Applies output formatting and unit stamping, then writes one chunk to
-        disk — as a single file in legacy mode, or one file per variable in
-        split mode, where fields are deflated float32 per CORDEX §2.
+        Apply the configured output formatting function (if any).
 
-        The legacy path deliberately keeps xarray's default encoding so that
-        recipes without a ``split`` block produce the same file as before.
+        Parameters
+        ----------
+        ds : xr.Dataset
+            Output Dataset.
+
+        Returns
+        -------
+        xr.Dataset
+            The formatted Dataset, or ``ds`` when no formatting is configured.
         """
         if self.format_output:
             ds = self.formatting_func(ds, **self.formatting_kwargs)
+        return ds
+
+    def _write_chunk(self, ds: xr.Dataset, label: str | None = None) -> None:
+        """
+        Format, stamp units and write one chunk to disk.
+
+        Writes a single file in the legacy layout, or one file per variable in
+        the split layout, where fields are stored as deflated float32 (CORDEX).
+        The legacy layout keeps xarray's default encoding.
+
+        Parameters
+        ----------
+        ds : xr.Dataset
+            Output Dataset of the chunk.
+
+        label : str, optional
+            Time label of the chunk (split layout only). By default None.
+        """
+        ds = self._apply_formatting(ds)
         ds = self._stamp_units(ds)
         os.makedirs(self.predictions_dir, exist_ok=True)
         for path, ds_out in self._chunk_paths(ds, label):
@@ -990,191 +2096,6 @@ class downscaler:
                     for v in ds_out.data_vars
                 }
             )
-            log.info("Writing %s", path)
-            log.debug("Prediction xarray\n%s", ds_out)
+            logger.info("Writing %s", path)
+            logger.debug("Prediction xarray\n%s", ds_out)
             ds_out.to_netcdf(path, encoding=encoding)
-
-    # ---------------------------------------------------------------------------------------------------------------------<
-    def postprocess(
-        self,
-        date,
-        data,
-        vars,
-        member,
-        operator=None,
-        normalizer=None,
-        lats=None,
-        lons=None,
-        template=None,
-        func=None,
-        kwargs=None,
-    ):
-        """
-        Postprocesses model output: denormalization, deoperator, formatting, and conversion to xarray.
-        The operator/normalizer/func/kwargs arguments are kept for API compatibility but are no longer
-        used — the pre-resolved callables built in __init__ are used instead.
-        """
-        data = self._postprocess_numpy(data)
-        date = np.datetime64(date)
-        ds_pred = from_pred_to_xarray(
-            data, date, vars, lats, lons, template, self.H_y, self.W_y
-        )
-        ds_pred = ds_pred.assign_coords({"member": member})
-        return ds_pred
-
-    # ---------------------------------------------------------------------------------------------------------------------<
-    def downscale(
-        self,
-        model=None,
-        return_pred=False,
-        verbose=True,
-        batch_size=1,
-        amp_dtype=None,
-        compile=False,
-    ):
-        """
-        Runs the downscaling process: preprocesses input, predicts, postprocesses, and saves or returns output.
-
-        Loop structure: outer over output CHUNKS, inner over date batches
-        (``_predict_block``, which subclasses override). With a ``split`` block
-        in ``saving_info`` each chunk is written and freed before the next one
-        is predicted, so peak memory is one chunk rather than the whole run;
-        without it there is a single chunk covering everything, exactly as
-        before.
-
-        Parameters
-        ----------
-        batch_size : int
-            Dates per forward pass. Larger → better GPU utilisation, more memory.
-        amp_dtype  : str or None
-            "bfloat16" / "float16" / None. Mixed-precision autocast for the
-            forward pass. bf16 is the safe default on Ampere+; fp16 may need
-            careful handling on older GPUs.
-        compile    : bool
-            If True, wraps the model in torch.compile(dynamic=True,
-            mode="reduce-overhead"). Pays a one-shot compilation cost on the
-            first batch, then much faster steady-state (CUDA-graph-backed).
-        """
-        if verbose:
-            log.info("Starting downscaling process")
-        if len(self.target_dates) == 0:
-            raise ValueError(
-                "❌ No dates to downscale: none of the requested years were found "
-                "in the input store(s). Check input_data.years against the data."
-            )
-        model = self._prepare_model(model, amp_dtype, compile)
-
-        chunks = self._output_chunks(return_pred)
-        if len(chunks) > 1:
-            log.info("Output will be written as %d time chunks.", len(chunks))
-
-        ds_pred = None
-        for n, (i0, i1) in enumerate(chunks):
-            dates = self.target_dates[i0:i1]
-            stamps = self.target_stamps[i0:i1]
-            label = chunk_time_label(stamps)
-            if len(chunks) > 1:
-                log.info(
-                    "Chunk %d/%d: %s (%d dates)", n + 1, len(chunks), label, len(dates)
-                )
-
-            preds = self._predict_block(dates, model, batch_size, verbose)
-            ds = self._build_dataset(preds, stamps)
-
-            if return_pred:
-                # The returned Dataset has always been formatted but NOT
-                # unit-stamped; keep that contract for notebook callers.
-                if self.format_output:
-                    ds = self.formatting_func(ds, **self.formatting_kwargs)
-                ds_pred = ds
-            else:
-                self._write_chunk(ds, label)
-            # Release the chunk before the next one is predicted — this is what
-            # keeps peak memory at one chunk instead of the whole run.
-            del preds, ds
-
-        self._log_clip_stats()
-        return ds_pred
-
-    # ---------------------------------------------------------------------------------------------------------------------<
-    def _predict_block(self, dates, model, batch_size=1, verbose=True):
-        """
-        Runs the model over ``dates`` and returns ``(M, T, C, G)`` in final
-        physical space, ready for :meth:`_build_dataset`.
-
-        This base implementation is for DETERMINISTIC models (DeepESD, GNN, ...):
-        calling the model ``ensemble_size`` times would give identical results,
-        so it predicts once and returns ``M == 1``, leaving the broadcast across
-        the ``member`` coordinate to ``_build_dataset``. Stochastic subclasses
-        (CPMGEM, ResDiff) override this and return one entry per member.
-        """
-        T = len(dates)
-        n_batches = (T + batch_size - 1) // batch_size
-
-        # -- Pipelined date loop with async D2H overlap ----------------------
-        # While batch N's tensor copies GPU→CPU, batch N+1's preprocessing
-        # runs on CPU and its forward starts on GPU. We only sync just before
-        # we need the previous batch's bytes for postprocess.
-        all_preds = []
-        pending_cpu = None  # async D2H buffer from the previous batch
-
-        for b_idx in range(n_batches):
-            i = b_idx * batch_size
-            batch_dates = dates[i : i + batch_size]
-            if verbose:
-                log.info(
-                    "Batch %d/%d: %s → %s (%d dates)",
-                    b_idx + 1,
-                    n_batches,
-                    batch_dates[0],
-                    batch_dates[-1],
-                    len(batch_dates),
-                )
-
-            # -- Preprocess on CPU then one transfer to GPU --
-            inp = self._stack_to_device(
-                [self._preprocess_single_date(d) for d in batch_dates]
-            )  # (B, ..., H, W)
-            f = self._stack_to_device(
-                [self._preprocess_forcing_date(d) for d in batch_dates]
-            )  # (B, Cy, ...)
-
-            # -- GPU-side normalization (mirrors trainer) --
-            if self.norm_x is not None:
-                inp = self.norm_x(inp)
-            if self.forcing_data is not None and self.norm_f is not None:
-                f = self.norm_f(f)
-
-            # -- Predict --
-            with torch.inference_mode(), self._amp_ctx():
-                if self.graph is not None:
-                    p_torch = self.graphPredict(
-                        x=inp, edge_index=self.edge_index, model=model, f=f
-                    )
-                else:
-                    p_torch = model(inp, f)
-
-            # -- GPU-side denormalization of the prediction back to operator space --
-            # The model output is in normalized space; inverse_transform recovers
-            # operator-applied values (e.g. sqrt(pr)). Operator inverse runs on
-            # the CPU side inside _postprocess_numpy.
-            if self.norm_y is not None:
-                p_torch = self.norm_y.inverse_transform(p_torch.float())
-
-            # -- Async D2H for this batch; flush previous --
-            if pending_cpu is not None:
-                if self._cuda:
-                    torch.cuda.synchronize()
-                all_preds.append(self._postprocess_numpy(pending_cpu.numpy()))
-            pending_cpu = self._async_d2h(
-                p_torch.float()
-            )  # cast back to float32 for numpy postprocess
-            del inp, f, p_torch
-
-        # Final flush
-        if pending_cpu is not None:
-            if self._cuda:
-                torch.cuda.synchronize()
-            all_preds.append(self._postprocess_numpy(pending_cpu.numpy()))
-
-        return np.concatenate(all_preds, axis=0)[None]  # (1, T, C, G)

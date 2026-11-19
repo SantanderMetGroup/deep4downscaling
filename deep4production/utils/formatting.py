@@ -1,59 +1,80 @@
-def cordex_ml(ds, attributes_dict):
-    """
-    Set CORDEX ESD-specific global attributes on an xarray Dataset according to
-    the CORDEX experiment design for statistical downscaling of CMIP6.
-    This function removes all existing global attributes and replaces them with
-    only the CORDEX ESD-compliant metadata.
+# SPDX-License-Identifier: MIT
 
+"""
+Output formatting functions applied to the predictions before saving them.
+
+They are referenced by name from the inference recipes
+(``saving_info.formatting.name``, e.g. ``cordex_ml``).
+
+Author: Jorge Baño-Medina
+"""
+
+import xarray as xr
+
+
+def cordex_ml(ds: xr.Dataset, attributes_dict: dict) -> xr.Dataset:
+    """
+    Set the CORDEX ESD global attributes on a dataset.
+
+    The attributes follow the CORDEX experiment design for statistical
+    downscaling of CMIP6:
     https://cordex.org/wp-content/uploads/2024/04/Second-order-draft-CORDEX-experiment-design-for-statistical-downscaling-of-CMIP6.pdf
 
-    Parameters:
-    -----------
-    ds : xarray.Dataset
-        The dataset to modify
+    All existing global attributes are removed and replaced by the ones in
+    ``attributes_dict``.
+
+    Parameters
+    ----------
+    ds : xr.Dataset
+        The dataset to format. It is not modified (a copy is returned).
+
     attributes_dict : dict
-        Dictionary containing the attributes to set. Required keys:
-        - 'project_id': Should be 'CORDEX'
-        - 'activity_id': Should be 'ML-Benchmark'
-        - 'source_type': Should be 'ESD-Combined'
-        - 'esd_method_id': Short identifier of the ESD method
-        - 'esd_method_version': Version of the ESD method
-        - 'esd_method_description': Free text describing the ESD method
-        - 'training_methodology': Free text describing training methodology and data
-        - 'training_methodology_id': Short identifier for training configuration (no dashes)
-        - 'training_experiment': What training experiment was used to train the model
-        - 'evaluation_experiment': What evaluation experiment was used to evaluate the model
-        - 'probabilistic_output': 'yes' if probabilistic method
-        - 'realization_generation_id':
-            For a single realization: 'rM' (where M is the realization number, e.g., 'r1')
-            For an ensemble of realizations: 'ensemble'
-        - 'institution_id': Institution identifier
-        - 'further_info_url': URL for further information (e.g. publication or repository)
-        - 'source_id': Full source identifier (esd_method_id-esd_version-training_methodology_id-realization_generation_id)
+        Attributes to set. Expected keys:
 
-    Returns:
-    --------
-    xarray.Dataset
-        Dataset with updated attributes
+        - ``project_id``: should be ``"CORDEX"``.
+        - ``activity_id``: should be ``"ML-Benchmark"``.
+        - ``source_type``: should be ``"ESD-Combined"``.
+        - ``esd_method_id``: short identifier of the ESD method.
+        - ``esd_method_version``: version of the ESD method.
+        - ``esd_method_description``: free text describing the ESD method.
+        - ``training_methodology``: free text describing the training
+          methodology and data.
+        - ``training_methodology_id``: short identifier of the training
+          configuration (no dashes).
+        - ``training_experiment``: experiment used to train the model.
+        - ``evaluation_experiment``: experiment used to evaluate the model.
+        - ``probabilistic_output``: ``"yes"`` for probabilistic methods. A
+          boolean is converted to its string representation.
+        - ``realization_generation_id``: ``"rM"`` for a single realization
+          (e.g. ``"r1"``) or ``"ensemble"`` for an ensemble of realizations.
+        - ``institution_id``: institution identifier.
+        - ``further_info_url``: URL for further information (e.g. publication
+          or repository).
+        - ``source_id``: full source identifier
+          (``esd_method_id-esd_version-training_methodology_id-realization_generation_id``).
+
+    Returns
+    -------
+    xr.Dataset
+        Copy of ``ds`` with the new global attributes.
+
+    Notes
+    -----
+    If ``source_id`` is missing and ``esd_method_id``, ``training_methodology_id``
+    and ``esd_version`` are present, ``source_id`` is built from them and
+    ``realization_generation_id``. A boolean ``probabilistic_output`` is
+    converted in place in ``attributes_dict``.
     """
-
-    # Fix the boolean
     if isinstance(attributes_dict.get("probabilistic_output"), bool):
         attributes_dict["probabilistic_output"] = str(
             attributes_dict["probabilistic_output"]
         )
 
-    # Create a copy to avoid modifying the original
     ds_copy = ds.copy()
-
-    # Clear all existing global attributes
     ds_copy.attrs.clear()
-
-    # Set all provided attributes
     for key, value in attributes_dict.items():
         ds_copy.attrs[key] = value
 
-    # Generate the source_id
     if (
         "source_id" not in attributes_dict
         and "esd_method_id" in attributes_dict

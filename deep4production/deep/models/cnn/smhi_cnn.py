@@ -1,241 +1,159 @@
-# Ref: https://agupubs.onlinelibrary.wiley.com/doi/10.1029/2025JH000630
+# SPDX-License-Identifier: MIT
+
+"""
+SMHI convolutional network for statistical downscaling: dilated convolutions
+with learnable maps, pixel-shuffle upscaling and bilinear interpolation to the
+target grid.
+
+Author: Jorge Baño-Medina
+"""
+
+from collections.abc import Sequence
+
 import torch
 import torch.nn as nn
 import torch.nn.functional as F
-from deep4production.utils.general import get_func_from_string
-from typing import Tuple, List
 
-
-def impute_padding(kernel_size, dilation=1):
-    """
-    Computes padding for convolution given kernel size and dilation.
-    Parameters:
-        kernel_size (int): Kernel size.
-        dilation (int): Dilation rate.
-    Returns:
-        int: Padding value.
-    """
-    return dilation * (kernel_size - 1) // 2
-
-
-class ConvWithLearnableMapsBlock(nn.Module):
-    """
-    Convolutional block with learnable maps and batch normalization.
-    Parameters:
-        in_channels (int): Input channels.
-        out_channels (int): Output channels.
-        img_shape (tuple): Image shape.
-        kernel_size (int): Kernel size.
-        dilation (int): Dilation rate.
-        num_pre_maps (int): Number of learnable pre-maps.
-    """
-
-    def __init__(
-        self,
-        in_channels,
-        out_channels,
-        img_shape,
-        kernel_size=3,
-        dilation=1,
-        num_pre_maps=10,
-    ):
-        super().__init__()
-        padding = impute_padding(kernel_size, dilation)
-
-        # Main convolution
-        self.conv = nn.Conv2d(
-            in_channels,
-            out_channels,
-            kernel_size=kernel_size,
-            padding=padding,
-            dilation=dilation,
-        )
-
-        # Learnable maps
-        self.pre_maps = nn.Parameter(
-            torch.zeros(1, num_pre_maps, img_shape[0], img_shape[1])
-        )
-        self.pre_conv = nn.Conv2d(num_pre_maps, out_channels, kernel_size=1)
-
-        # Batch norm and ReLU activation
-        self.bn = nn.BatchNorm2d(out_channels)
-        self.act = nn.ReLU(inplace=True)
-
-    def forward(self, x):
-        """
-        Forward pass for ConvWithLearnableMapsBlock.
-        Parameters:
-            x (torch.Tensor): Input tensor.
-        Returns:
-            torch.Tensor: Output tensor.
-        """
-        x = self.conv(x)
-        x = self.bn(x)
-        x = x + self.pre_conv(self.pre_maps)
-        x = self.act(x)
-        x = self.bn(x)
-        return x
-
-
-class PixelShuffleBlock(nn.Module):
-    """
-    Pixel shuffle upscaling block with learnable maps.
-    Parameters:
-        in_channels (int): Input channels.
-        out_channels (int): Output channels.
-        img_shape (tuple): Image shape.
-        kernel_size (int): Kernel size.
-        upscale_factor (int): Upscale factor.
-        num_pre_maps (int): Number of learnable pre-maps.
-        use_post_map (bool): Use post-map for output.
-    """
-
-    def __init__(
-        self,
-        in_channels,
-        out_channels,
-        img_shape,
-        kernel_size=3,
-        upscale_factor=2,
-        num_pre_maps=10,
-        use_post_map=False,
-    ):
-        super().__init__()
-        padding = impute_padding(kernel_size, dilation=1)
-
-        # Main convolution
-        self.conv = nn.Conv2d(
-            in_channels, out_channels, kernel_size=kernel_size, padding=padding
-        )
-        self.pixel_shuffle = nn.PixelShuffle(upscale_factor)
-
-        # Learnable maps
-        self.use_post_map = use_post_map
-        if self.use_post_map:
-            # One post-map per output channel
-            self.post_maps = nn.Parameter(
-                torch.zeros(
-                    1,
-                    out_channels // (upscale_factor**2),
-                    img_shape[0] * upscale_factor,
-                    img_shape[1] * upscale_factor,
-                )
-            )
-        else:
-            # num_pre_maps pre-maps
-            self.pre_maps = nn.Parameter(
-                torch.zeros(
-                    1,
-                    num_pre_maps,
-                    img_shape[0] * upscale_factor,
-                    img_shape[1] * upscale_factor,
-                )
-            )
-            self.pre_conv = nn.Conv2d(
-                num_pre_maps, out_channels // (upscale_factor**2), kernel_size=1
-            )
-
-        # Batch norm and ReLU activation
-        self.bn_1 = nn.BatchNorm2d(out_channels)
-        self.bn_2 = nn.BatchNorm2d(out_channels // (upscale_factor**2))
-        self.act = nn.ReLU(inplace=True)
-
-    def forward(self, x):
-        """
-        Forward pass for PixelShuffleBlock.
-        Parameters:
-            x (torch.Tensor): Input tensor.
-        Returns:
-            torch.Tensor: Output tensor.
-        """
-        x = self.conv(x)
-        x = self.bn_1(x)
-        x = self.pixel_shuffle(x)
-        if self.use_post_map:
-            x = x + self.post_maps
-        else:
-            x = x + self.pre_conv(self.pre_maps)
-        x = self.act(x)
-        x = self.bn_2(x)
-        return x
+from deep4production.deep.models.blocks import (
+    apply_output_activations,
+    build_output_activations,
+    impute_padding,
+)
 
 
 class SMHICNN(nn.Module):
     """
-    CNN model for climate downscaling as described in SMHI paper.
-    Purpose: Implements convolutional layers, pixel shuffle upscaling, and output activations.
-    Parameters:
-        x_shape (tuple): Input shape.
-        y_shape (tuple): Output shape.
-        base_channels (int): Base channels.
-        kernel_size (int): Kernel size.
-        dilation_rates (list): Dilation rates.
-        dilated_layer_indices (list): Layer indices for dilation.
-        pixel_shuffle_blocks (int): Number of pixel shuffle blocks.
-        pixel_shuffle_upscale_factor (int): Upscale factor for pixel shuffle.
-        num_pre_maps (int): Number of learnable pre-maps.
-        use_post_map_on_last (bool): Use post-map on last block.
-        loss_function_name (str): Loss function name.
-        output_activation (dict): Output activation specification.
+    CNN for statistical downscaling following the SMHI design: a stack of
+    dilated convolution blocks with learnable maps at the input resolution,
+    pixel-shuffle blocks that increase the resolution, and a bilinear
+    interpolation to the target grid.
+
+    The number of output channels and the output format depend on
+    ``loss_function_name``:
+
+    - ``"NLLGaussianLoss"``: 2 * C_out channels, split into the mean and the
+      log-variance.
+    - ``"NLLBerGammaLoss"``: 3 channels, the probability of occurrence ``p``
+      (passed through a sigmoid) and the log-shape and log-scale of the gamma
+      distribution. C_out should be 1 (e.g. precipitation).
+    - Any other value (or None): C_out channels that go through the
+      per-variable activations of ``output_activation``.
+
+    Fuentes-Franco, R., Krus, K., Ivanov, M., Koenigk, T., Wang, F., and
+    Aldama-Campino, A.: Pan-European high-resolution downscaling using deep
+    learning, Journal of Geophysical Research: Machine Learning and Computation,
+    2(4), e2025JH000630, https://doi.org/10.1029/2025JH000630, 2025.
+
+    Parameters
+    ----------
+    x_shape : Sequence[int]
+        Shape of the predictors without the batch dimension, (C_in, H_in, W_in).
+
+    y_shape : Sequence[int]
+        Shape of the predictand without the batch dimension, (C_out, H_out,
+        W_out). The bilinear interpolation needs two spatial dimensions.
+
+    base_channels : int, optional
+        Number of channels of the convolution blocks. By default 50.
+
+    kernel_size : int, optional
+        Kernel size of the convolutions. By default 3.
+
+    dilation_rates : Sequence[int] | None, optional
+        Dilation rate of each convolution block. By default ``[1, 2, 4, 8, 16]``.
+
+    dilated_layer_indices : Sequence[int] | None, optional
+        One entry per convolution block; must have the same length as
+        ``dilation_rates``. Block ``k`` uses the dilation rate at the position
+        of the first occurrence of ``dilated_layer_indices[k]``. By default
+        ``[1, 2, 3, 4, 5]``.
+
+    pixel_shuffle_blocks : int, optional
+        Number of pixel-shuffle blocks. By default 2.
+
+    pixel_shuffle_upscale_factor : int, optional
+        Upscale factor of each pixel-shuffle block. By default 2.
+
+    num_pre_maps : int, optional
+        Number of learnable pre-maps of the convolution blocks and of every
+        pixel-shuffle block except the last. By default 10.
+
+    use_post_map_on_last : bool, optional
+        Passed as ``use_post_map`` to every pixel-shuffle block. By default True.
+
+    loss_function_name : str | None, optional
+        Name of the loss function, which selects the output format (see above).
+        By default None.
+
+    output_activation : dict | None, optional
+        Per-variable activations of the deterministic output, see
+        :func:`deep4production.deep.models.blocks.build_output_activations`.
+        By default None (identity for every variable).
     """
 
     def __init__(
         self,
-        x_shape: Tuple[int, int, int],
-        y_shape: Tuple[int, int, int],
+        x_shape: Sequence[int],
+        y_shape: Sequence[int],
         *,
         base_channels: int = 50,
         kernel_size: int = 3,
-        dilation_rates: List[int] = [1, 2, 4, 8, 16],
-        dilated_layer_indices: List[int] = [1, 2, 3, 4, 5],
+        dilation_rates: Sequence[int] | None = None,
+        dilated_layer_indices: Sequence[int] | None = None,
         pixel_shuffle_blocks: int = 2,
         pixel_shuffle_upscale_factor: int = 2,
         num_pre_maps: int = 10,
         use_post_map_on_last: bool = True,
-        loss_function_name: str = None,
+        loss_function_name: str | None = None,
         output_activation: dict | None = None,
-    ):
-        """
-        x_shape: (C_in, H_in, W_in)  -- Input shape
-        y_shape: (C_out, H_out, W_out) -- Output shape. If loss is negative log-likelihood of Bernoulli-Gamma then C_out should be 1 (e.g., precip)
-        """
+    ) -> None:
         super().__init__()
 
-        # ---- Some checks ----
-        assert len(dilated_layer_indices) == len(dilation_rates)
+        if dilation_rates is None:
+            dilation_rates = [1, 2, 4, 8, 16]
+        if dilated_layer_indices is None:
+            dilated_layer_indices = [1, 2, 3, 4, 5]
 
-        # --- Predictor checks ---
+        if len(dilated_layer_indices) != len(dilation_rates):
+            raise ValueError(
+                "dilated_layer_indices and dilation_rates must have the same "
+                f"length, got {len(dilated_layer_indices)} and {len(dilation_rates)}"
+            )
         if len(x_shape) != 3:
-            error_msg = "X must have a dimension of length 3: (C, H, W)"
-            raise ValueError(error_msg)
-        C_in, H_in, W_in = x_shape
-
-        # --- Predictand checks ---
+            raise ValueError("X must have a dimension of length 3: (C, H, W)")
         if len(y_shape) < 2:
-            error_msg = (
+            raise ValueError(
                 "Y must have a dimension of length 3: (C, H, W) or length 2: (C, GP)"
             )
-            raise ValueError(error_msg)
+
+        C_in, H_in, W_in = x_shape
         C_out, *spatial_dims_out = y_shape
         self.C_out = C_out
         self.spatial_dims_out = spatial_dims_out
 
-        # --- C_out parameters ---
+        self.x_shape = x_shape
+        self.y_shape = y_shape
+        self.base_channels = base_channels
+        self.kernel_size = kernel_size
+        self.dilation_rates = dilation_rates
+        self.dilated_layer_indices = dilated_layer_indices
+        self.pixel_shuffle_blocks = pixel_shuffle_blocks
+        self.pixel_shuffle_upscale_factor = pixel_shuffle_upscale_factor
+        self.num_pre_maps = num_pre_maps
+        self.use_post_map_on_last = use_post_map_on_last
         self.loss_function_name = loss_function_name
+
         C_out_params = C_out
         if loss_function_name == "NLLGaussianLoss":
-            C_out_params = C_out * 2  # Mean and std
+            C_out_params = C_out * 2  # mean and log-variance
         elif loss_function_name == "NLLBerGammaLoss":
-            C_out_params = 3  # p, shape, scale
+            C_out_params = 3  # p, log-shape and log-scale
 
-        # --- Initialize conv blocks + learnable maps (with dilation) ---
+        # Dilated convolution blocks
         self.conv_blocks = nn.ModuleList()
         in_ch = C_in
         for i in dilated_layer_indices:
-            # Map layer index to a dilation rate in given order
-            dilation_idx = dilated_layer_indices.index(i)
-            dilation = dilation_rates[dilation_idx]
-            # Convolutional layer with dilation
+            dilation = dilation_rates[dilated_layer_indices.index(i)]
             conv = ConvWithLearnableMapsBlock(
                 in_channels=in_ch,
                 out_channels=base_channels,
@@ -247,103 +165,298 @@ class SMHICNN(nn.Module):
             self.conv_blocks.append(conv)
             in_ch = base_channels
 
-        # ---- Pixel shuffle upscaling blocks ----
+        # Pixel-shuffle blocks; the last one outputs the C_out_params channels
         self.ps_blocks = nn.ModuleList()
         H_ps = H_in
         W_ps = W_in
-
         npm = num_pre_maps
         out_ch = base_channels * (pixel_shuffle_upscale_factor**2)
         for i in range(pixel_shuffle_blocks):
-            img_shape = (H_ps, W_ps)
             if (i + 1) == pixel_shuffle_blocks:
                 npm = C_out_params * (pixel_shuffle_upscale_factor**2)
                 out_ch = C_out_params * (pixel_shuffle_upscale_factor**2)
             ps_block = PixelShuffleBlock(
                 in_channels=base_channels,
                 out_channels=out_ch,
-                img_shape=img_shape,
+                img_shape=(H_ps, W_ps),
                 kernel_size=kernel_size,
                 upscale_factor=pixel_shuffle_upscale_factor,
                 num_pre_maps=npm,
                 use_post_map=use_post_map_on_last,
             )
             self.ps_blocks.append(ps_block)
-            # Update shape for next block
             H_ps *= pixel_shuffle_upscale_factor
             W_ps *= pixel_shuffle_upscale_factor
-            img_shape = (H_ps, W_ps)
 
-        # --- Per-variable activations ---
-        self.output_activation = nn.ModuleDict()
-        self._activation_map = {
-            i: nn.Identity() for i in range(self.C_out)
-        }  # default: linear
-        if output_activation:
-            for var_name, spec in output_activation.items():
-                idx = spec["idx"]
-                act_class = get_func_from_string(
-                    spec.get("module", "torch.nn"),
-                    spec["name"],
-                    kwargs=spec.get("kwargs", None),
-                )
-                act = (
-                    act_class if isinstance(act_class, torch.nn.Module) else act_class()
-                )
-                self.output_activation[var_name] = act
-                self._activation_map[idx] = act
+        # Per-variable activations of the deterministic output
+        self.output_activation, self._activation_map = build_output_activations(
+            output_activation, self.C_out
+        )
 
-    def forward(self, x):
+    def forward(self, x: torch.Tensor, f: torch.Tensor | None = None) -> torch.Tensor:
         """
-        Forward pass for SMHICNN model.
-        Parameters:
-            x (torch.Tensor): Input tensor.
-        Returns:
-            torch.Tensor: Output tensor.
+        Compute the downscaled prediction.
+
+        Parameters
+        ----------
+        x : torch.Tensor
+            Predictors of shape (B, C_in, H_in, W_in).
+
+        f : torch.Tensor, optional
+            Forcings. This model does not use them; the argument exists because
+            the trainer and the downscaler call every model as ``model(x, f)``.
+            By default None.
+
+        Returns
+        -------
+        torch.Tensor
+            With ``"NLLGaussianLoss"``, shape (B, C_out, 2, H_out, W_out)
+            holding the mean and log-variance along dim 2. With
+            ``"NLLBerGammaLoss"``, shape (B, 3, H_out, W_out) holding ``p``,
+            log-shape and log-scale along dim 1. Otherwise, shape
+            (B, C_out, H_out, W_out).
         """
-        # Number of samples
         B = x.shape[0]
 
-        # Pass through conv blocks
+        # Dilated convolution blocks
         for block in self.conv_blocks:
             x = block(x)
 
-        # Pass through pixel shuffle blocks
+        # Pixel-shuffle upscaling
         for ps_block in self.ps_blocks:
             x = ps_block(x)
 
-        # Bilinear interpolation to target grid
+        # Interpolation to the target grid
         x = F.interpolate(
             x, size=tuple(self.spatial_dims_out), mode="bilinear", align_corners=False
         )
 
         # Output layers
         if self.loss_function_name == "NLLGaussianLoss":
-            mean = x[:, : self.C_out, ...].view(
-                B, self.C_out, 1, *self.spatial_dims_out
-            )  # (batch_size, channel, 1, *spatial)
-            log_var = x[:, self.C_out :, ...].view(
-                B, self.C_out, 1, *self.spatial_dims_out
-            )  # (batch_size, channel, 1, *spatial)
+            mean = x[:, : self.C_out, ...]
+            # (B, C_out, H_out, W_out) -> (B, C_out, 1, H_out, W_out)
+            mean = mean.view(B, self.C_out, 1, *self.spatial_dims_out)
+            log_var = x[:, self.C_out :, ...]
+            log_var = log_var.view(B, self.C_out, 1, *self.spatial_dims_out)
             out = torch.cat((mean, log_var), dim=2)
         elif self.loss_function_name == "NLLBerGammaLoss":
-            p = x[:, 0, ...].view(
-                B, 1, *self.spatial_dims_out
-            )  # (batch_size, 1, *spatial)
+            p = x[:, 0, ...]
+            # (B, H_out, W_out) -> (B, 1, H_out, W_out)
+            p = p.view(B, 1, *self.spatial_dims_out)
             p = torch.sigmoid(p)
-            log_shape = x[:, 1, ...].view(
-                B, 1, *self.spatial_dims_out
-            )  # (batch_size, 1, *spatial)
-            log_scale = x[:, 2, ...].view(
-                B, 1, *self.spatial_dims_out
-            )  # (batch_size, 1, *spatial)
+            log_shape = x[:, 1, ...]
+            log_shape = log_shape.view(B, 1, *self.spatial_dims_out)
+            log_scale = x[:, 2, ...]
+            log_scale = log_scale.view(B, 1, *self.spatial_dims_out)
             out = torch.cat((p, log_shape, log_scale), dim=1)
         else:
-            # Apply per-channel activations
-            activated = []
-            for idx in range(x.shape[1]):
-                act = self._activation_map.get(idx, nn.Identity())
-                activated.append(act(x[:, idx : idx + 1, ...]))
-            out = torch.cat(activated, dim=1)
-        # Return
+            out = apply_output_activations(x, self._activation_map)
+
         return out
+
+
+class ConvWithLearnableMapsBlock(nn.Module):
+    """
+    Convolution block with a learnable map added after batch normalization:
+    conv => batch norm => + 1x1 conv(learnable pre-maps) => ReLU => batch norm.
+
+    Parameters
+    ----------
+    in_channels : int
+        Number of input channels.
+
+    out_channels : int
+        Number of output channels.
+
+    img_shape : tuple[int, int]
+        Spatial shape (H, W) of the input, used for the learnable pre-maps.
+
+    kernel_size : int, optional
+        Kernel size of the main convolution. The padding keeps the spatial
+        size. By default 3.
+
+    dilation : int, optional
+        Dilation rate of the main convolution. By default 1.
+
+    num_pre_maps : int, optional
+        Number of learnable pre-maps, projected to ``out_channels`` with a 1x1
+        convolution. By default 10.
+
+    Notes
+    -----
+    The same batch normalization layer (``bn``) is applied twice, before and
+    after the activation.
+    """
+
+    def __init__(
+        self,
+        in_channels: int,
+        out_channels: int,
+        img_shape: tuple[int, int],
+        kernel_size: int = 3,
+        dilation: int = 1,
+        num_pre_maps: int = 10,
+    ) -> None:
+        super().__init__()
+        padding = impute_padding(kernel_size, dilation)
+
+        self.conv = nn.Conv2d(
+            in_channels=in_channels,
+            out_channels=out_channels,
+            kernel_size=kernel_size,
+            padding=padding,
+            dilation=dilation,
+        )
+
+        # Learnable maps
+        self.pre_maps = nn.Parameter(
+            torch.zeros(1, num_pre_maps, img_shape[0], img_shape[1])
+        )
+        self.pre_conv = nn.Conv2d(
+            in_channels=num_pre_maps, out_channels=out_channels, kernel_size=1
+        )
+
+        self.bn = nn.BatchNorm2d(num_features=out_channels)
+        self.act = nn.ReLU(inplace=True)
+
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        """
+        Apply the block.
+
+        Parameters
+        ----------
+        x : torch.Tensor
+            Input tensor of shape (B, in_channels, H, W).
+
+        Returns
+        -------
+        torch.Tensor
+            Output tensor of shape (B, out_channels, H, W).
+        """
+        x = self.conv(x)
+        x = self.bn(x)
+
+        maps = self.pre_conv(self.pre_maps)
+        x = x + maps
+
+        x = self.act(x)
+        x = self.bn(x)
+        return x
+
+
+class PixelShuffleBlock(nn.Module):
+    """
+    Pixel-shuffle upscaling block with learnable maps:
+    conv => batch norm => pixel shuffle => + learnable map => ReLU => batch norm.
+
+    Parameters
+    ----------
+    in_channels : int
+        Number of input channels.
+
+    out_channels : int
+        Number of channels of the convolution. The pixel shuffle divides them by
+        ``upscale_factor ** 2``.
+
+    img_shape : tuple[int, int]
+        Spatial shape (H, W) of the input. The learnable maps have shape
+        (H * upscale_factor, W * upscale_factor).
+
+    kernel_size : int, optional
+        Kernel size of the convolution. The padding keeps the spatial size.
+        By default 3.
+
+    upscale_factor : int, optional
+        Upscale factor of the pixel shuffle. By default 2.
+
+    num_pre_maps : int, optional
+        Number of learnable pre-maps, projected to the output channels with a
+        1x1 convolution. Only used if ``use_post_map`` is False. By default 10.
+
+    use_post_map : bool, optional
+        If True, add one learnable map per output channel directly. Otherwise,
+        add the 1x1 projection of ``num_pre_maps`` learnable pre-maps. By
+        default False.
+    """
+
+    def __init__(
+        self,
+        in_channels: int,
+        out_channels: int,
+        img_shape: tuple[int, int],
+        kernel_size: int = 3,
+        upscale_factor: int = 2,
+        num_pre_maps: int = 10,
+        use_post_map: bool = False,
+    ) -> None:
+        super().__init__()
+        padding = impute_padding(kernel_size, dilation=1)
+
+        self.conv = nn.Conv2d(
+            in_channels=in_channels,
+            out_channels=out_channels,
+            kernel_size=kernel_size,
+            padding=padding,
+        )
+        self.pixel_shuffle = nn.PixelShuffle(upscale_factor)
+
+        # Learnable maps
+        self.use_post_map = use_post_map
+        if self.use_post_map:
+            self.post_maps = nn.Parameter(
+                torch.zeros(
+                    1,
+                    out_channels // (upscale_factor**2),
+                    img_shape[0] * upscale_factor,
+                    img_shape[1] * upscale_factor,
+                )
+            )
+        else:
+            self.pre_maps = nn.Parameter(
+                torch.zeros(
+                    1,
+                    num_pre_maps,
+                    img_shape[0] * upscale_factor,
+                    img_shape[1] * upscale_factor,
+                )
+            )
+            self.pre_conv = nn.Conv2d(
+                in_channels=num_pre_maps,
+                out_channels=out_channels // (upscale_factor**2),
+                kernel_size=1,
+            )
+
+        self.bn_1 = nn.BatchNorm2d(num_features=out_channels)
+        self.bn_2 = nn.BatchNorm2d(num_features=out_channels // (upscale_factor**2))
+        self.act = nn.ReLU(inplace=True)
+
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        """
+        Apply the block.
+
+        Parameters
+        ----------
+        x : torch.Tensor
+            Input tensor of shape (B, in_channels, H, W).
+
+        Returns
+        -------
+        torch.Tensor
+            Output tensor of shape (B, out_channels // upscale_factor**2,
+            H * upscale_factor, W * upscale_factor).
+        """
+        x = self.conv(x)
+        x = self.bn_1(x)
+
+        # (B, C * r**2, H, W) -> (B, C, H * r, W * r)
+        x = self.pixel_shuffle(x)
+
+        if self.use_post_map:
+            x = x + self.post_maps
+        else:
+            maps = self.pre_conv(self.pre_maps)
+            x = x + maps
+
+        x = self.act(x)
+        x = self.bn_2(x)
+        return x

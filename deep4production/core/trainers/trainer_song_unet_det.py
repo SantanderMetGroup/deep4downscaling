@@ -1,60 +1,109 @@
+# SPDX-License-Identifier: MIT
+
 """
 Deterministic SongUNet trainer for precipitation downscaling.
 
-The SongUNet backbone is repurposed as a pure regression model by bypassing
-the diffusion process entirely:
-  - x_in (the "noisy input" slot) is filled with zeros — no noise is ever added
-  - t is set to zeros — the sinusoidal noise embedding collapses to a fixed vector
-  - cond_low carries the normalised low-resolution predictor fields
+The SongUNet backbone is used as a pure regression model, bypassing the
+diffusion process:
 
-This preserves the full UNet capacity (multi-scale ResBlocks, FIR resampling,
-self-attention) while making training deterministic and compatible with any
-standard regression loss (Asym, MseLoss, MaeLoss, ...).
+- the noisy-input slot ``x`` is filled with zeros (no noise is added),
+- the noise label ``t`` is zero, so the noise embedding is a fixed vector,
+- ``cond_low`` carries the normalized low-resolution predictors.
 
-Authors:
-    Jorge Baño-Medina
+This keeps the full UNet capacity (multi-scale ResBlocks, FIR resampling,
+self-attention) with deterministic training and any regression loss (Asym,
+MseLoss, MaeLoss, ...).
+
+Author: Jorge Baño-Medina
 """
+
+import logging
+from collections.abc import Callable
+from typing import Any
 
 import torch
 import torch.nn.functional as F
-from deep4production.core.trainers.trainer import trainer
-from deep4production.deep.models.unet.padding import build_padder
+
+from deep4production.core.trainers.trainer import Trainer
 from deep4production.deep.models.diffusion.patching import (
-    build_train_patcher,
     assemble_cond_patches,
+    build_train_patcher,
     validate_patched_cond_high,
 )
-from deep4production.utils.log import get_logger
+from deep4production.deep.models.unet.padding import build_padder
 
-log = get_logger("trainer.songunet")
+logger = logging.getLogger(__name__)
 
 
-class trainer_custom(trainer):
+class SongUNetDetTrainer(Trainer):
     """
     Deterministic SongUNet trainer.
 
-    Inherits all dataset / dataloader / MLflow logic from the base trainer.
-    Only ``model_backprop`` is overridden to wire up the SongUNet signature
-    (x, t, cond_low) instead of the default (x, f) used by CNN-based models.
+    Overrides ``model_backprop`` and ``predict_batch`` to call the SongUNet
+    signature ``(x, t, cond_low, cond_high)`` instead of the default ``(x, f)``.
+    No extra recipe keys are required; two optional ``training_params`` keys
+    are read:
 
-    No extra YAML keys are required beyond the standard model_info block.
+    - ``patching`` (with ``enabled: true``): CorrDiff-style training on random
+      patches of a large domain, with a global positional embedding.
+    - ``pad_to_multiple``: reflection padding of domains whose size is not a
+      multiple of the UNet downsampling factor.
+
+    Both are stored in the metadata so the downscaler reproduces them.
+
+    Parameters
+    ----------
+    data : dict
+        The ``data`` block of the recipe.
+
+    dataloader : dict
+        The ``dataloader`` block of the recipe.
+
+    id_dir : str
+        Run directory (``output_dir/run_ID``).
+
+    model_info : dict
+        The ``model_info`` block of the recipe.
+
+    graph : dict or None
+        Graph builder, or None.
+
+    d4dpy : dict or None
+        Custom pydataset class, or None (or empty) for the default one.
+
+    tracker : dict, optional
+        The ``tracker`` block of the recipe. By default None.
+
+    normalizer_info_x : dict, optional
+        Normalizer block of the predictors. By default None.
+
+    normalizer_info_y : dict, optional
+        Normalizer block of the predictands. By default None.
+
+    normalizer_info_f : dict, optional
+        Normalizer block of the forcings. By default None.
+
+    hardware : dict, optional
+        The ``hardware`` block of the recipe. By default None.
     """
 
     def __init__(
         self,
-        data,
-        dataloader,
-        id_dir,
-        model_info,
-        graph,
-        d4dpy,
-        Mlflow,
-        tracker=None,
-        normalizer_info_x=None,
-        normalizer_info_y=None,
-        normalizer_info_f=None,
-        hardware=None,
-    ):
+        data: dict,
+        dataloader: dict,
+        id_dir: str,
+        model_info: dict,
+        graph: dict | None,
+        d4dpy: dict | None,
+        tracker: dict | None = None,
+        normalizer_info_x: dict | None = None,
+        normalizer_info_y: dict | None = None,
+        normalizer_info_f: dict | None = None,
+        hardware: dict | None = None,
+    ) -> None:
+        """
+        Build the trainer. See the class docstring for the parameters.
+        """
         super().__init__(
             data=data,
             dataloader=dataloader,
@@ -62,7 +111,6 @@ class trainer_custom(trainer):
             model_info=model_info,
             graph=graph,
             d4dpy=d4dpy,
-            Mlflow=Mlflow,
             tracker=tracker,
             normalizer_info_x=normalizer_info_x,
             normalizer_info_y=normalizer_info_y,
@@ -70,12 +118,7 @@ class trainer_custom(trainer):
             hardware=hardware,
         )
 
-        # --- Optional CorrDiff-style patching (large-domain tiling) -----------
-        # Enabled via model_info.training_params.patching.enabled. When on, the
-        # deterministic regressor is trained on random P×P patches with a GLOBAL
-        # positional embedding and cond_high = [img_lr_hr | forcing_hr | global_lr].
-        # The geometry is persisted to metadata so the downscaler (and the
-        # resdiff pydataset/downscaler that reuse this regressor) tile identically.
+        # Patched training: cond_high = [img_lr_hr | forcing_hr | global_lr].
         self.patcher = None
         self.K_pe = 0
         self._patch_validated = False
@@ -85,11 +128,9 @@ class trainer_custom(trainer):
                 patch_cfg, model_info["model_params"]["kwargs"]
             )
             self.metadata_dict["patching"] = resolved_cfg
-            log.info("Patched regressor training enabled: %s", resolved_cfg)
+            logger.info("Patched regressor training enabled: %s", resolved_cfg)
 
-        # --- Optional reflection padding (non-divisible domains) --------------
-        # Enabled via model_info.training_params.pad_to_multiple. Built lazily on
-        # the first batch, when (H_y, W_y) are known, and persisted to metadata.
+        # The padder is built on the first batch, when (H_y, W_y) are known.
         self.pad_multiple = (model_info.get("training_params") or {}).get(
             "pad_to_multiple"
         )
@@ -100,152 +141,223 @@ class trainer_custom(trainer):
                 "already reflection-pads the domain to a full patch cover."
             )
 
-        log.info("Deterministic SongUNet trainer ready")
+        logger.info("Deterministic SongUNet trainer ready")
 
-    # ─────────────────────────────────────────────────────────────────────────
     def model_backprop(
         self,
-        model,
-        data,
-        optimizer,
-        loss_function,
-        device,
-        is_this_training=True,
-        **kwargs,
-    ):
+        model: torch.nn.Module,
+        data: tuple,
+        optimizer: torch.optim.Optimizer,
+        loss_function: Callable,
+        device: str | torch.device,
+        is_this_training: bool = True,
+        **kwargs: Any,
+    ) -> torch.Tensor:
         """
-        One forward / backward pass for deterministic SongUNet.
-
-        SongUNet forward signature: (x, t, cond_low, cond_high).
-        Deterministic mapping:
-            x_in    = zeros(B, C_y, H_y, W_y)   — no noisy sample to denoise
-            t       = zeros(B,)                   — noise label fixed at 0
-            cond_low = x predictor                — low-res conditioning
+        Run the deterministic SongUNet forward pass of one batch, compute the loss and backpropagate.
 
         Parameters
         ----------
-        model         : SongUNet instance
-        data          : (x, y, f) from standard pydataset DataLoader
-                        x : (B, C_x, H_x, W_x)  low-res predictor fields
-                        y : (B, C_y, H_y, W_y)  high-res precipitation target
-                        f : (B, C_f, H_y, W_y) high-res forcing (cond_high, e.g.
-                            orography) or "N/A" sentinel when no forcings are
-                            configured
-        optimizer     : torch.optim.Optimizer
-        loss_function : any d4p loss with forward(target, output)
-        device        : str
-        is_this_training : bool
+        model : torch.nn.Module
+            SongUNet, called as ``model(x, t, cond_low, cond_high)`` with
+            ``x = 0``, ``t = 0`` and ``cond_low`` the predictors.
+
+        data : tuple
+            Batch ``(x, y, f)``: predictors (B, C_x, H_x, W_x), target
+            (B, C_y, H_y, W_y) and high-resolution forcing (B, C_f, H_y, W_y)
+            used as ``cond_high`` (e.g. orography), or the ``"N/A"`` sentinel
+            when no forcing is configured.
+
+        optimizer : torch.optim.Optimizer
+            Optimizer whose gradients are reset.
+
+        loss_function : Callable
+            Loss called as ``loss_function(target, output)``.
+
+        device : str or torch.device
+            Device of the model.
+
+        is_this_training : bool, optional
+            Whether to backpropagate the loss. By default True.
+
+        **kwargs : Any
+            The ``training_params.kwargs`` of the recipe (unused).
+
+        Returns
+        -------
+        torch.Tensor
+            Detached loss of the batch.
         """
-        x, y, f = data
-        non_blocking = self.device_type == "cuda"
-        x = x.to(device, non_blocking=non_blocking)
-        y = y.to(device, non_blocking=non_blocking)
-        B = y.shape[0]
-
-        # High-res conditioning (cond_high), e.g. static orography. pydataset
-        # emits the "N/A" string sentinel when no forcings are configured; only a
-        # real tensor is routed to the model. This keeps recipes without forcings
-        # (cond_high_channels=0) working unchanged, where cond_high stays None.
-        # NOTE: test for a tensor rather than for the sentinel -- the DataLoader's
-        # default collate turns the per-sample "N/A" strings into a LIST of B
-        # strings, so ``isinstance(f, str)`` is False for a batch and the code
-        # would fall through to ``f.to(device)`` on a list.
-        use_cond_high = torch.is_tensor(f)
-        if use_cond_high:
-            f = f.to(device, non_blocking=non_blocking)
-
-        # --- GPU-side normalization (predictors + predictands + forcings) ---
-        # The forcing f (e.g. orography) is normalized with its own
-        # InputNormalizer (norm_f) when a forcing normalizer is configured.
-        if use_cond_high:
-            x, y, f = self._normalize_inputs(x=x, y=y, f=f)
-        else:
-            x, y, _ = self._normalize_inputs(x=x, y=y)
+        x, y, f = self._prepare_batch_with_cond_high(data, device)
 
         optimizer.zero_grad(set_to_none=True)
 
-        # ── Patched (CorrDiff-style) branch ──────────────────────────────────
         if self.patcher is not None:
-            loss = self._patched_forward_loss(
-                model, x, y, f if use_cond_high else None, loss_function
-            )
+            loss = self._patched_forward_loss(model, x, y, f, loss_function)
         else:
-            # ── Whole-domain branch ──────────────────────────────────────────
             with self._amp_ctx():
-                prediction = self._forward_whole(model, x, y, f if use_cond_high else None)
+                prediction = self._forward_whole(model, x, y, f)
                 loss = loss_function(target=y, output=prediction)
 
         if is_this_training:
-            if self._scaler is not None:
-                self._scaler.scale(loss).backward()
-            else:
-                loss.backward()
+            self._backward(loss)
 
         return loss.detach()
 
-    # ─────────────────────────────────────────────────────────────────────────
-    def _forward_whole(self, model, x, y, f):
-        """Whole-domain deterministic forward; ``f`` is the normalized forcing or None. Call under autocast."""
+    def predict_batch(
+        self, model: torch.nn.Module, data: tuple, device: str | torch.device
+    ) -> tuple[torch.Tensor, torch.Tensor]:
+        """
+        Predict one batch over the whole domain, for the training-time metrics.
+
+        Parameters
+        ----------
+        model : torch.nn.Module
+            SongUNet to evaluate.
+
+        data : tuple
+            Batch ``(x, y, f)``.
+
+        device : str or torch.device
+            Device of the model.
+
+        Returns
+        -------
+        torch.Tensor
+            Prediction, in the normalized space of the model.
+
+        torch.Tensor
+            Target, in the normalized space of the model.
+        """
+        x, y, f = self._prepare_batch_with_cond_high(data, device)
+        with self._amp_ctx():
+            prediction = self._forward_whole(model, x, y, f)
+        return prediction, y
+
+    def _forward_whole(
+        self,
+        model: torch.nn.Module,
+        x: torch.Tensor,
+        y: torch.Tensor,
+        f: torch.Tensor | None,
+    ) -> torch.Tensor:
+        """
+        Run the deterministic forward pass over the whole domain.
+
+        Call it under the autocast context.
+
+        Parameters
+        ----------
+        model : torch.nn.Module
+            SongUNet.
+
+        x : torch.Tensor
+            Normalized predictors (``cond_low``).
+
+        y : torch.Tensor
+            Normalized target, used for the shapes.
+
+        f : torch.Tensor or None
+            Normalized high-resolution forcing (``cond_high``), or None.
+
+        Returns
+        -------
+        torch.Tensor
+            Prediction on the grid of ``y``.
+
+        Notes
+        -----
+        With padding the model runs on the padded grid and the prediction is
+        cropped back before the loss, so the rim contributes no gradient.
+        """
         B = y.shape[0]
         if self.pad_multiple and self.padder is None:
             self.padder = build_padder(self.pad_multiple, y.shape[-2:])
             if self.padder is not None:
                 self.metadata_dict["padding"] = self.padder.as_config()
-                log.info("Reflection padding: %dx%d -> %dx%d (pad %s)",
-                         self.padder.H, self.padder.W, self.padder.padded_H,
-                         self.padder.padded_W, self.padder.amounts)
+                logger.info(
+                    "Reflection padding: %dx%d -> %dx%d (pad %s)",
+                    self.padder.H,
+                    self.padder.W,
+                    self.padder.padded_H,
+                    self.padder.padded_W,
+                    self.padder.amounts,
+                )
         t = torch.zeros(B, device=y.device)
-        # When padding, the model runs on the padded grid and the prediction is
-        # cropped back before the loss, so the rim contributes no gradient.
         if self.padder is not None:
             x_in = torch.zeros(
                 self.padder.padded_shape(B, y.shape[1]),
-                device=y.device, dtype=y.dtype,
+                device=y.device,
+                dtype=y.dtype,
             )
             cond_low = self.padder.apply_cond_low(x)
             cond_high = self.padder.apply(f) if f is not None else None
         else:
-            x_in = torch.zeros_like(y)  # model conditions via cond_low/high
+            x_in = torch.zeros_like(y)
             cond_low, cond_high = x, f
-        # cond_high carries any high-res forcing already at predictand resolution
-        # (None when no forcings are configured); cond_low is the low-res stream.
         prediction = model(x=x_in, t=t, cond_low=cond_low, cond_high=cond_high)
         if self.padder is not None:
             prediction = self.padder.crop(prediction)
         return prediction
 
-    # ─────────────────────────────────────────────────────────────────────────
-    def _check_metrics_support(self):
+    def _check_metrics_support(self) -> None:
+        """
+        Fail early when training-time metrics are combined with patched training.
+
+        Returns
+        -------
+        None
+        """
         super()._check_metrics_support()
         if self.patcher is not None:
-            raise ValueError("training_params.metrics is not supported with patched regressor training.")
+            raise ValueError(
+                "training_params.metrics is not supported with patched regressor training."
+            )
 
-    # ─────────────────────────────────────────────────────────────────────────
-    def predict_batch(self, model, data, device):
-        """(prediction, target) in normalized space for the training-time metrics (whole domain only)."""
-        x, y, f = data
-        non_blocking = self.device_type == "cuda"
-        x = x.to(device, non_blocking=non_blocking)
-        y = y.to(device, non_blocking=non_blocking)
-        use_cond_high = torch.is_tensor(f)
-        if use_cond_high:
-            f = f.to(device, non_blocking=non_blocking)
-            x, y, f = self._normalize_inputs(x=x, y=y, f=f)
-        else:
-            x, y, _ = self._normalize_inputs(x=x, y=y)
-        with self._amp_ctx():
-            prediction = self._forward_whole(model, x, y, f if use_cond_high else None)
-        return prediction, y
-
-    # ─────────────────────────────────────────────────────────────────────────
-    def _patched_forward_loss(self, model, x, y, f, loss_function):
+    def _patched_forward_loss(
+        self,
+        model: torch.nn.Module,
+        x: torch.Tensor,
+        y: torch.Tensor,
+        f: torch.Tensor | None,
+        loss_function: Callable,
+    ) -> torch.Tensor:
         """
-        Patched deterministic forward + loss. Predictors `x` (native LR) are
-        bilinearly upsampled to the HR grid, then random P×P patches are drawn;
-        each patch is conditioned on cond_high = [img_lr_hr | forcing_hr | global_lr]
-        plus a global positional embedding, and the loss is computed directly on
-        the patched target (spatially-invariant losses only — the per-gridpoint
-        Asym loss is unsupported here).
+        Run the patched deterministic forward pass and compute the loss.
+
+        The predictors are bilinearly upsampled to the high-resolution grid and
+        random P x P patches are drawn. Each patch is conditioned on
+        ``cond_high = [img_lr_hr | forcing_hr | global_lr]`` plus a global
+        positional embedding, and the loss is computed on the target patches.
+
+        Parameters
+        ----------
+        model : torch.nn.Module
+            SongUNet.
+
+        x : torch.Tensor
+            Normalized predictors (B, C_x, H_x, W_x).
+
+        y : torch.Tensor
+            Normalized target (B, C_y, H, W).
+
+        f : torch.Tensor or None
+            Normalized high-resolution forcing (B, C_f, H, W), or None.
+
+        loss_function : Callable
+            Spatially invariant loss (e.g. MseLoss, MaeLoss).
+
+        Returns
+        -------
+        torch.Tensor
+            Loss over the patches.
+
+        Raises
+        ------
+        ValueError
+            On the first call, if ``cond_high_channels`` does not match the
+            conditioning or the loss has per-gridpoint parameters (Asym-style),
+            which cannot be cropped to random patches.
         """
         B, C_y, H, W = y.shape
         C_x = x.shape[1]
@@ -254,7 +366,10 @@ class trainer_custom(trainer):
         if not self._patch_validated:
             validate_patched_cond_high(
                 self.model_params["kwargs"]["cond_high_channels"],
-                C_x, C_y, C_f, stage="regressor",
+                C_x,
+                C_y,
+                C_f,
+                stage="regressor",
             )
             if torch.is_tensor(getattr(loss_function, "shape", None)):
                 raise ValueError(
@@ -269,11 +384,15 @@ class trainer_custom(trainer):
         cond_local = x_hr if f is None else torch.cat([x_hr, f], dim=1)
 
         self.patcher.new_origins(H, W, y.device)
-        cond_high, pos_embd = assemble_cond_patches(self.patcher, cond_local, x_hr, self.K_pe)
+        cond_high, pos_embd = assemble_cond_patches(
+            self.patcher, cond_local, x_hr, self.K_pe
+        )
         y_patches = self.patcher.extract(y)
         Pn = self.patcher.patch_num
-        x_in = torch.zeros(Pn * B, C_y, self.patcher.Py, self.patcher.Px,
-                           device=y.device, dtype=y.dtype)
+        x_in = torch.zeros(
+            Pn * B, C_y, self.patcher.Py, self.patcher.Px,
+            device=y.device, dtype=y.dtype,
+        )
         t = torch.zeros(Pn * B, device=y.device)
 
         with self._amp_ctx():

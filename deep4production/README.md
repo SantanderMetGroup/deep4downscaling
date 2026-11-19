@@ -1,75 +1,62 @@
 ## Package Structure
 
-This section provides an overview of the internal structure of the `deep4production` Python package to help contributors quickly understand where to place new code and how components interact.
-
-![Package structure](../images/structure.png)
+This section gives an overview of the `deep4production` Python package, to help contributors find where code belongs and how the parts interact. Each subfolder has its own `README.md` with more detail.
 
 ### Overview
 
-The package is organized into four main layers:
+The package has five subpackages:
 
-- **CLI layer (`cli/`)** → User-facing commands
-- **Core layer (`core/`)** → Main application logic
-- **Utilities & deep learning modules (`utils/`, `deep/`)** → Supporting functionality and models
-- **Visualization (`viz/`)** → code for visualize the predicted meteorological fields.
+- **`cli/`**: command-line entry points.
+- **`core/`**: the workflow: datasets, PyTorch datasets, trainers, downscalers and explainers.
+- **`deep/`**: deep learning components: models, losses, preprocessing, postprocessors and schedulers.
+- **`utils/`**: helper modules shared by the rest of the package.
+- **`viz/`**: plotting functions.
 
-This modular design separates responsibilities, making the codebase easier to maintain and extend.
-
-______________________________________________________________________
-
-### CLI Layer (`cli/`)
-
-The `cli/` module provides entry points for interacting with the library from the command line:
-
-- `d4p-create` → Prepare AI ready datasets
-- `d4p-inspect` → Inspect AI ready datasets
-- `d4p-train` → Train deep learning models
-- `d4p-downscale` → Run inference using trained models
-
-These commands orchestrate workflows and call into the `core/` modules.
+The command-line tools in `cli/` read a YAML recipe and call the classes in `core/`. The classes in `core/` use the components in `deep/` and the helpers in `utils/`. The training tracker uses `viz/` to write figures.
 
 ______________________________________________________________________
 
-### Core Layer (`core/`)
+### CLI (`cli/`)
 
-The `core/` directory contains the main building blocks:
+Console scripts registered in `pyproject.toml`:
 
-#### `datasets/`
-
-- Generates AI-ready datasets
-- Handles preprocessing and formatting
-
-#### `pydatasets/`
-
-- Stores samples and corresponding labels
-- Provides standardized dataset interfaces
-
-#### `trainers/`
-
-- Implements training pipelines
-- Handles optimization and training loops
-
-#### `downscalers/`
-
-- Performs inference using trained models
-- Produces predictions with appropriate metadata
+- `d4p-create`: build an AI-ready Zarr dataset from NetCDF files.
+- `d4p-inspect`: print the metadata and statistics of a d4p or anemoi-datasets Zarr store.
+- `d4p-train`: train a model in a run directory, optionally on several GPUs.
+- `d4p-downscale`: apply a trained model to new inputs and write the predictions.
+- `d4p-explain`: compute gradient-based input-attribution maps of a trained model.
 
 ______________________________________________________________________
 
-### Deep Learning Modules (`deep/`)
+### Core (`core/`)
 
-- Includes functions for training, postprocessors, schedulers and utilities.
+- `datasets/`: conversion of NetCDF climate data into d4p Zarr v2 stores.
+- `pydatasets/`: PyTorch datasets that read the stores and serve training samples (base, ResDiff residuals, multi-source pooling).
+- `trainers/`: the base training loop and model-specific trainers (DeepESD, GNN4CD, CPMGEM, ResDiff, deterministic SongUNet).
+- `downscalers/`: inference with a trained model, with model-specific downscalers (GNN4CD, CPMGEM, ResDiff, deterministic SongUNet).
+- `explainers/`: gradient-based input attribution (saliency) of trained deterministic models, used by `d4p-explain`.
+
+Recipes select these classes by module and class name, so the names are part of the recipe interface.
+
+______________________________________________________________________
+
+### Deep learning (`deep/`)
+
+- `models/`: neural network architectures by family (`cnn/`, `unet/`, `gnn/`, `diffusion/`) and the shared `blocks.py`.
+- `loss/`: loss functions (regression, NLL, asymmetric, CRPS, classification, diffusion).
+- `preprocessing/`: `InputNormalizer`, applied to tensors on the model's device.
+- `postprocessors.py`: functions applied by the downscaler to the model output.
+- `schedulers.py`: learning-rate schedules referenced from training recipes.
+- `utils.py`: checkpoint functions, the EMA of model weights and other helpers.
 
 ______________________________________________________________________
 
 ### Utilities (`utils/`)
 
-- General helper functions
+Helper modules for diagnostics, training metrics, the file-based tracker, xarray transformations, unit conversions, operators, imputers, forcings, dates, Zarr I/O, distributed training, run-directory paths and logging configuration.
 
 ______________________________________________________________________
 
 ### Visualization (`viz/`)
 
-- Utilities for visualizing outputs (e.g., prediction maps)
-
-______________________________________________________________________
+Plotting functions that return matplotlib figures: maps of target and prediction fields and power spectral density curves. They are used by the training tracker and the tutorials.

@@ -1,78 +1,251 @@
-## Load libraries
-import os
-import csv
-import math
-import time
-import inspect
-import torch
-import contextlib
-import numpy as np
-from functools import partial
-from torch_geometric.loader import DataLoader as PyGDataLoader
-from torch.utils.data import DataLoader as TorchDataLoader, Subset
-from torch.utils.data.distributed import DistributedSampler
-from torch.nn.parallel import DistributedDataParallel as DDP
+# SPDX-License-Identifier: MIT
 
-## Deep4production
-from deep4production.deep.utils import EMA
-from deep4production.deep.utils import save_model, resume_model
-from deep4production.deep.preprocessing.normalizer import InputNormalizer
+"""
+Base trainer of deep4production.
+
+The ``trainer`` class builds the pydatasets, data loaders, model and loss from the
+blocks of a training recipe and runs the training loop: optimizer and scheduler,
+mixed precision (AMP), exponential moving average (EMA) of the weights,
+multi-GPU training (DDP), early stopping, training-time metrics, checkpoints and
+monitoring through the file-based tracker. Model-specific trainers
+(``trainer_<model>.py``) subclass it and override ``model_backprop``.
+
+Author: Jorge Baño-Medina
+"""
+
+import contextlib
+import csv
+import inspect
+import logging
+import math
+import os
+import time
+from collections.abc import Callable
+from dataclasses import dataclass, field
+from functools import partial
+from typing import Any
+
+import numpy as np
+import torch
+import xarray as xr
+from torch.nn.parallel import DistributedDataParallel as DDP
+from torch.utils.data import DataLoader as TorchDataLoader
+from torch.utils.data import Dataset, Subset
+from torch.utils.data.distributed import DistributedSampler
+from torch_geometric.loader import DataLoader as PyGDataLoader
+
 from deep4production.core.pydatasets.pydataset_multi import (
     MultiSourceDataset,
     merge_source_block,
 )
-from deep4production.utils.general import get_func_from_string
-from deep4production.utils.monitors import build_monitor
-from deep4production.utils.metrics import build_metrics, check_constraints, summarize
-from deep4production.utils.log import get_logger
-from deep4production.utils.paths import models_dir, aux_dir as aux_dir_for
+from deep4production.deep.postprocessors import expected_value
+from deep4production.deep.preprocessing.normalizer import InputNormalizer
+from deep4production.deep.utils import EMA, resume_model, save_model
 from deep4production.utils.distributed import (
-    is_distributed,
-    is_main_process,
+    all_reduce_mean,
+    barrier,
     get_rank,
     get_world_size,
-    barrier,
-    all_reduce_mean,
+    is_distributed,
+    is_main_process,
     unwrap_model,
 )
+from deep4production.utils.general import get_func_from_string
+from deep4production.utils.metrics import build_metrics, check_constraints, summarize
+from deep4production.utils.monitors import build_monitor
+from deep4production.utils.paths import aux_dir as aux_dir_for
+from deep4production.utils.paths import models_dir
 
-log = get_logger("trainer")
+logger = logging.getLogger(__name__)
 
 
-##################################################################################################################################
-class trainer:
+@dataclass
+class _MetricsSetup:
+    """
+    Static configuration of the training-time metrics of a run.
+
+    Parameters
+    ----------
+    metrics : list
+        Metric objects built by ``build_metrics`` (empty when no metric is set).
+
+    constraints : dict
+        Upper bounds per metric. Epochs that violate them cannot become the best
+        epoch.
+
+    constraint_patience : int or None
+        Number of consecutive violating epochs that stops the training, or None
+        to never stop because of the constraints.
+
+    loaders : dict
+        Data loaders scored by the metrics, keyed by split (``"validation"``,
+        ``"train"``).
+
+    csv_path : str
+        Path of the ``<model>_metrics.csv`` file.
+    """
+
+    metrics: list
+    constraints: dict
+    constraint_patience: int | None
+    loaders: dict
+    csv_path: str
+
+
+@dataclass
+class _TrainingState:
+    """
+    Progress of a training run, updated in place by the training loop.
+
+    Parameters
+    ----------
+    current_lr : float
+        Learning rate after the last scheduler step.
+
+    epoch_init : int, optional
+        First epoch of the loop. When resuming, the epoch after the one stored
+        in the checkpoint. By default 0.
+
+    global_step : int, optional
+        Number of optimizer steps done so far. By default 0.
+
+    epoch_ref : int, optional
+        Epoch of the last periodic (``save_every_n_epochs``) checkpoint, or the
+        epoch of the resumed checkpoint. By default 0.
+
+    step_ref : int, optional
+        Step of the last periodic (``save_every_n_steps``) checkpoint.
+        By default 0.
+
+    best_val_loss : float, optional
+        Lowest validation loss of an epoch that met the metric constraints.
+        By default infinity.
+
+    early_stopping_counter : int, optional
+        Number of epochs since the best epoch. By default 0.
+
+    violation_counter : int, optional
+        Number of consecutive epochs that violated the metric constraints.
+        By default 0.
+
+    train_losses : list[float], optional
+        Training loss of every epoch, indexed by epoch. After resuming from an
+        old checkpoint that kept only the last 100 losses, the missing early
+        epochs are NaN. By default empty.
+
+    valid_losses : list[float], optional
+        Validation loss of every epoch, indexed by epoch (NaN for the missing
+        early epochs, as ``train_losses``). By default empty.
+
+    metrics_history : list[dict], optional
+        One row per epoch with the losses and the training-time metrics.
+        By default empty.
+    """
+
+    current_lr: float
+    epoch_init: int = 0
+    global_step: int = 0
+    epoch_ref: int = 0
+    step_ref: int = 0
+    best_val_loss: float = math.inf
+    early_stopping_counter: int = 0
+    violation_counter: int = 0
+    train_losses: list[float] = field(default_factory=list)
+    valid_losses: list[float] = field(default_factory=list)
+    metrics_history: list[dict] = field(default_factory=list)
+
+
+def _steps_on_metric(scheduler: torch.optim.lr_scheduler.LRScheduler) -> bool:
+    """
+    Check whether a scheduler is stepped with a metric instead of after every batch.
+
+    Parameters
+    ----------
+    scheduler : torch.optim.lr_scheduler.LRScheduler
+        Learning rate scheduler.
+
+    Returns
+    -------
+    bool
+        True for ``ReduceLROnPlateau``, which needs the monitored loss.
+    """
+    return isinstance(scheduler, torch.optim.lr_scheduler.ReduceLROnPlateau)
+
+
+class Trainer:
+    """
+    Base trainer: builds every training component from a recipe and trains the model.
+
+    Parameters
+    ----------
+    data : dict
+        The ``data`` block of the recipe: predictor/predictand/forcing blocks,
+        ``training_period``, ``validation_period``, ``load_in_memory`` and the
+        optional ``sources`` list for multi-source runs.
+
+    dataloader : dict
+        The ``dataloader`` block of the recipe (``batch_size``, ``shuffle``,
+        ``num_workers``, ``pin_memory``, ``persistent_workers``,
+        ``prefetch_factor``).
+
+    id_dir : str
+        Run directory (``output_dir/run_ID``).
+
+    model_info : dict
+        The ``model_info`` block of the recipe, with ``model_params``,
+        ``loss_params``, ``saving_params`` and ``training_params``.
+
+    graph : dict, optional
+        Graph builder (``module``, ``name``, ``kwargs``) for graph models. The
+        built edge index is saved to the auxiliary folder. By default None.
+
+    d4dpy : dict, optional
+        Custom pydataset class (``module``, ``name``, ``kwargs``). When not
+        provided, ``deep4production.core.pydatasets.pydataset.pydataset`` is used.
+
+    tracker : dict, optional
+        The ``tracker`` block of the recipe. When not provided, nothing is
+        monitored.
+
+    normalizer_info_x : dict, optional
+        Normalizer block of the predictors. By default None (no normalization).
+
+    normalizer_info_y : dict, optional
+        Normalizer block of the predictands. By default None (no normalization).
+
+    normalizer_info_f : dict, optional
+        Normalizer block of the forcings. By default None (no normalization).
+
+    hardware : dict, optional
+        The ``hardware`` block of the recipe. By default an empty dict.
+
+    Notes
+    -----
+    Mixed precision is enabled with ``training_params.amp: true`` on CUDA. It
+    uses bfloat16 when the GPU supports it and float16 with a ``GradScaler``
+    otherwise.
+    """
+
     def __init__(
         self,
-        data,
-        dataloader,
-        id_dir,
-        model_info,
-        graph=None,
-        d4dpy={},
-        Mlflow=None,
-        tracker=None,
-        normalizer_info_x=None,
-        normalizer_info_y=None,
-        normalizer_info_f=None,
-        hardware=None,
-    ):
+        data: dict,
+        dataloader: dict,
+        id_dir: str,
+        model_info: dict,
+        graph: dict | None = None,
+        d4dpy: dict | None = None,
+        tracker: dict | None = None,
+        normalizer_info_x: dict | None = None,
+        normalizer_info_y: dict | None = None,
+        normalizer_info_f: dict | None = None,
+        hardware: dict | None = None,
+    ) -> None:
         """
-        Initializes the trainer class.
-
-        Purpose:
-            Sets up the trainer with data, dataloader, model info, graph, metadata, and MLflow tracking.
-
-        Parameters:
-            data (dict): Dataset configuration and paths.
-            dataloader (dict): Dataloader parameters (batch size, shuffle, num_workers).
-            id_dir (str): Directory for experiment outputs.
-            model_info (dict): Model, loss, saving, and training parameters.
-            graph (dict, optional): Graph configuration for GNN models.
-            d4dpy (dict, optional): Custom pydataset configuration.
-            Mlflow (dict, optional): MLflow tracking configuration.
+        Build the trainer. See the class docstring for the parameters.
         """
-        log.info("Starting d4p trainer")
-        # --- SELF PARAMETERS ---------------------------------------
+        if d4dpy is None:
+            d4dpy = {}
+        logger.info("Starting d4p trainer")
         self.data = data
         self.dataloader = dataloader
         self.model_info = model_info
@@ -82,344 +255,90 @@ class trainer:
         self.model_params = model_info["model_params"]
         self.training_params = model_info["training_params"]
         self.d4dpy = d4dpy
-        if d4dpy:  # Is d4dpy dict not empty?
+        if d4dpy:
             self.pydataset = get_func_from_string(d4dpy["module"], d4dpy["name"])
             self.d4dpy = d4dpy["kwargs"]
         else:
             self.pydataset = get_func_from_string(
-                "deep4production.core.pydatasets.pydataset", "pydataset"
+                "deep4production.core.pydatasets.pydataset", "PyDataset"
             )
 
-        # --- Device + DDP awareness -----------------------------------------
-        # When DDP is active each rank pins its local GPU; otherwise fall back
-        # to plain "cuda"/"cpu" so single-GPU training behaves unchanged.
         self.hardware = hardware or {}
-        self._distributed = is_distributed()
-        self._world_size = get_world_size()
-        self._rank = get_rank()
-        self._is_main = is_main_process()
-        if self._distributed:
-            self._local_rank = int(
-                os.environ.get("LOCAL_RANK", os.environ.get("SLURM_LOCALID", 0))
-            )
-            self.device = f"cuda:{self._local_rank}"
-        else:
-            self._local_rank = 0
-            self.device = "cuda" if torch.cuda.is_available() else "cpu"
-        # Coarse type ("cuda" or "cpu") for comparisons that should not
-        # care about the per-rank device index.
-        self.device_type = "cuda" if str(self.device).startswith("cuda") else "cpu"
-
-        # --- Mixed precision (AMP) setup ---
-        # Activate via YAML: model_info.training_params.amp: true
-        # Uses bf16 on Ampere+ (A100/H100) when available — no GradScaler needed
-        # — and falls back to fp16 + GradScaler elsewhere.
-        amp_cfg = self.training_params.get("amp", False)
-        want_amp = bool(amp_cfg) and self.device_type == "cuda"
-        amp_dtype = (
-            torch.bfloat16
-            if (want_amp and torch.cuda.is_bf16_supported())
-            else torch.float16
-        )
-        self._amp_enabled = want_amp
-        self._amp_dtype = amp_dtype
-        # GradScaler only needed for fp16; bf16 has the same exponent range as fp32.
-        self._scaler = (
-            torch.amp.GradScaler("cuda")
-            if want_amp and amp_dtype == torch.float16
-            else None
-        )
-        if want_amp:
-            log.info(
-                "AMP enabled (dtype=%s, scaler=%s)",
-                amp_dtype,
-                "on" if self._scaler else "off",
-            )
+        self._setup_device()
+        self._setup_amp()
 
         self.id_dir = id_dir
         self.model_dir = models_dir(id_dir)
         self.aux_dir = aux_dir_for(id_dir)
 
-        # --- BUILD GRAPH ---------------------------------------
         self.kwargs_training = self.training_params.get("kwargs", {})
-        self.graph_loc = {}
-        if graph is not None:
-            edge_index = get_func_from_string(
-                module_string=graph["module"],
-                func_string=graph["name"],
-                kwargs=graph.get("kwargs", None),
-            )
-            self.graph_loc["path"] = "edge_index.pt"
-            torch.save(edge_index, f"{self.aux_dir}/{self.graph_loc["path"]}")
-            log.info("Graph ready: function %s from %s", graph["name"], graph["module"])
-        else:
-            self.graph_loc = None
+        self.graph_loc = self._save_graph(graph)
 
-        # --- LOSS FUNCTION ---------------------------------------
-        self.loss_function = get_func_from_string(
-            module_string=self.loss_params["module"],
-            func_string=self.loss_params["name"],
-            kwargs=self.loss_params.get("kwargs", None),
-        )
-        log.info(
-            "Loss ready: %s from %s",
-            self.loss_params["name"],
-            self.loss_params["module"],
-        )
-
-        # --- MODEL ---------------------------------------
+        self.loss_function = self._build_from_recipe(self.loss_params, "Loss")
         self.model_save_name = model_info["saving_params"]["model_save_name"]
-        self.model = get_func_from_string(
-            module_string=self.model_params["module"],
-            func_string=self.model_params["name"],
-            kwargs=self.model_params.get("kwargs", None),
-        )
+        self.model = self._build_from_recipe(self.model_params, "Model")
         self.model_path = f"{self.model_dir}/{self.model_save_name}.pt"
-        log.info(
-            "Model ready: %s from %s",
-            self.model_params["name"],
-            self.model_params["module"],
+
+        self._setup_normalizers(
+            data, normalizer_info_x, normalizer_info_y, normalizer_info_f
         )
 
-        # --- INPUT NORMALIZERS (GPU-side, replaces per-sample CPU loop) -------
-        # Each is an nn.Module with persistent buffers; .to(device) at training
-        # time, and round-trips through state_dict so inference normalization
-        # matches training normalization without recomputation.
-        self.normalizer_info_x = normalizer_info_x
-        self.normalizer_info_y = normalizer_info_y
-        self.normalizer_info_f = normalizer_info_f
-        self.norm_x = None
-        self.norm_y = None
-        self.norm_f = None
-        # Multi-source (``data.sources``) runs normalize per source on the CPU,
-        # because each source carries its own statistics. The GPU modules are
-        # still built — the checkpoint needs them as the inference default — but
-        # never applied to a training batch. See _normalize_inputs.
-        self.sources = data.get("sources", None)
-        self._norm_on_cpu = self.sources is not None
-        if self._norm_on_cpu:
-            # The shared blocks carry `default:` and the per-variable methods but
-            # no `path_reference` — that is per source. Resolve the checkpoint's
-            # default normalizers against the FIRST source so the metadata (and
-            # hence inference) has a usable, complete recipe. Any other source is
-            # equally valid as a default; inference is expected to override
-            # `normalizer_x`/`_y`/`_f` with the stats of the case being run.
-            ref = self.sources[0]
-            self.normalizer_info_x = merge_source_block(
-                data.get("predictors", {}), ref.get("predictors", {})
-            ).get("normalizer", None)
-            self.normalizer_info_y = merge_source_block(
-                data.get("predictands", {}), ref.get("predictands", {})
-            ).get("normalizer", None)
-            self.normalizer_info_f = (
-                merge_source_block(
-                    data.get("forcings", {}), ref.get("forcings", {})
-                ).get("normalizer", None)
-                if data.get("forcings")
-                else None
-            )
-            log.info(
-                "Multi-source run: %d sources, normalization applied per source "
-                "on CPU. Checkpoint default normalizers taken from '%s'.",
-                len(self.sources),
-                ref.get("name", "source_0"),
-            )
-
-        # --- CREATE AND SAVE METADATA ---------------------------------------
         self.metadata_dict = self.build_metadata()
 
-        # --- Monitoring backend (MLflow or d4p-tracker) ---------------------
-        # MLflow and d4p-tracker are mutually exclusive (enforced in
-        # cli/train.py). The active backend is wrapped in a single ``Monitor``
-        # so the training loop never branches on which one is in use; non-main
-        # ranks get a no-op monitor so monitoring I/O stays on rank 0.
-        self._monitor_runner = None  # lazily built on the first diagnostic epoch
-        self.monitor = build_monitor(
-            Mlflow, tracker, id_dir=id_dir, is_main=self._is_main
-        )
-        # Predictions over the validation period are only needed when the active
-        # backend logs diagnostics; set up that machinery once here.
+        # Non-main ranks get a no-op monitor, so monitoring I/O stays on rank 0.
+        self._monitor_runner = None  # built on the first diagnostic epoch
+        self.monitor = build_monitor(tracker, id_dir=id_dir, is_main=self._is_main)
         if self.monitor.needs_predictions:
-            self._setup_monitor_inputs(Mlflow if Mlflow is not None else tracker, data)
+            self._setup_monitor_inputs(tracker, data)
 
-    # -------------------------------------------------------------------------
-    def _setup_monitor_inputs(self, cfg, data):
+    def build_metadata(self) -> dict:
         """
-        Resolve the d4p downscaler function and the validation-period input /
-        forcing specs used to produce predictions for monitoring diagnostics.
+        Build the metadata dictionary with the loss and model parameters.
 
-        Shared by the MLflow and d4p-tracker backends (they are mutually
-        exclusive, so only one ever calls this) so the prediction machinery is
-        defined in a single place.
+        Returns
+        -------
+        dict
+            Metadata with ``id_dir``, ``loss_params`` and ``model_params``. The
+            ``name`` and ``module`` keys are placed last in each block.
         """
-        d4p_name = cfg.get("func_name", "downscaler")
-        d4p_module = cfg.get(
-            "func_module", "deep4production.core.downscalers.downscaler"
-        )
-        self.d4p_func = get_func_from_string(
-            module_string=d4p_module, func_string=d4p_name
-        )
-        # Under `data.sources` the shared predictor/predictand blocks carry no
-        # `paths` — those are per source. Monitoring predicts a single store, so
-        # it uses the reference (first) source.
-        ref = self.sources[0] if self.sources else data
-        self.input_data = {
-            "paths": ref["predictors"]["paths"],
-            "years": data["validation_period"],
-            "load_in_memory": data["load_in_memory"],
-        }
-        if data.get("forcings", None) is not None:
-            self.forcing_data = {
-                "paths": ref["predictands"]["paths"],
-                "years": data["validation_period"],
-                "load_in_memory": data["load_in_memory"],
-            }
-        else:
-            self.forcing_data = None
-
-    # -------------------------------------------------------------------------
-    def _monitor_predict(self, model, kwargs_save):
-        """
-        Run a validation-period prediction for monitoring diagnostics.
-
-        The d4p downscaler ``runner`` is built lazily on the first call (it
-        needs a checkpoint that carries the metadata) and cached for reuse on
-        subsequent epochs. Returns the prediction xarray.Dataset; the matching
-        ground truth lives in ``self.tgt_monitor``.
-        """
-        if self._monitor_runner is None:
-            path_placeholder = f"{self.model_dir}/modelPlaceholder_monitor.pt"
-            save_model(path=os.path.expanduser(path_placeholder), **kwargs_save)
-            self._monitor_runner = self.d4p_func(
-                id_dir=self.id_dir,
-                input_data=self.input_data,
-                forcing_data=self.forcing_data,
-                model_file="modelPlaceholder_monitor.pt",
-                graph=self.graph_loc,
-            )
-        model.eval()
-        return self._monitor_runner.downscale(
-            model=unwrap_model(model), return_pred=True, verbose=False
-        )
-
-    # -------------------------------------------------------------------------
-    def _predict_from_best(self):
-        """
-        Run a validation-period prediction loading the *best* checkpoint from
-        disk (used by the MLflow on-best figures hook at the end of training).
-        """
-        runner = self.d4p_func(
-            id_dir=self.id_dir,
-            input_data=self.input_data,
-            forcing_data=self.forcing_data,
-            model_file=f"{self.model_save_name}_best.pt",
-            graph=self.graph_loc,
-        )
-        return runner.downscale(return_pred=True, verbose=False)
-
-    # -------------------------------------------------------------------------
-    def _to_model_space(self, ds):
-        """
-        Forward-transform a physical-units predictand xarray.Dataset into the
-        model's normalized [-1,1] space, reproducing the exact training transform:
-        per-variable operator forward (``operator_y``, e.g. ``sqrt`` for pr/hurs)
-        followed by the affine normalizer (``self.norm_y``). Used by tracker
-        metrics declared with ``space: model`` so per-variable errors become
-        dimensionless and comparable across variables.
-
-        No-op when no predictand normalizer is configured (``self.norm_y is
-        None``); in that case the fields are already in raw operator space.
-        """
-        if self.norm_y is None:
-            return ds
-        vars_y = self.metadata_dict["vars_y"]
-        # Stack variables into (T, C, G) in channel order.
-        arr = np.stack(
-            [np.asarray(ds[v].values, dtype=np.float32) for v in vars_y], axis=1
-        )
-        # Operator forward per channel (e.g. sqrt for pr/hurs), if any — this
-        # must precede the affine, exactly as in pydataset.preprocess.
-        op_info = self.metadata_dict.get("operator_y", None)
-        if op_info is not None:
-            for c, v in enumerate(vars_y):
-                op_name = op_info["operator_func_per_variable"].get(v)
-                if op_name is not None:
-                    op_fn = get_func_from_string(op_info["module"], op_name)
-                    arr[:, c] = op_fn(arr[:, c])
-        # Affine normalize (operator space -> [-1,1]) via the trainer's
-        # InputNormalizer, on the normalizer's buffer device.
-        device = next(self.norm_y.buffers()).device
-        t = torch.from_numpy(arr).to(device)
-        t = self.norm_y.transform(t, in_place=False, channel_dim=1)
-        arr = t.detach().cpu().numpy()
-        # Rebuild a Dataset preserving the original coords/dims.
-        out = ds.copy()
-        for c, v in enumerate(vars_y):
-            out[v] = (ds[v].dims, arr[:, c])
-        return out
-
-    # -------------------------------------------------------------------------
-    def _amp_ctx(self):
-        """Return an autocast context (or nullcontext) depending on AMP state."""
-        if self._amp_enabled:
-            return torch.amp.autocast(device_type="cuda", dtype=self._amp_dtype)
-        return contextlib.nullcontext()
-
-    # -------------------------------------------------------------------------
-    def build_metadata(self):
-        """
-        Builds and returns a metadata dictionary containing model and loss parameters.
-
-        Purpose:
-            Collects and organizes model and loss configuration for tracking and reproducibility.
-
-        Parameters:
-            None (uses self attributes)
-        Returns:
-            dict: Metadata dictionary.
-        """
-        # --- INIT METADATA DICTIONARY ---
         metadata_dict = {}
         metadata_dict["id_dir"] = self.id_dir
-        ### Loss parameters
-        metadata_dict["loss_params"] = {}
         metadata_dict["loss_params"] = {
             k: v for k, v in self.loss_params.items() if k not in ["name", "module"]
         }
         metadata_dict["loss_params"]["name"] = self.loss_params["name"]
         metadata_dict["loss_params"]["module"] = self.loss_params["module"]
-        ### Model parameters
-        metadata_dict["model_params"] = {}
         metadata_dict["model_params"] = {
             k: v for k, v in self.model_params.items() if k not in ["name", "module"]
         }
         metadata_dict["model_params"]["name"] = self.model_params["name"]
         metadata_dict["model_params"]["module"] = self.model_params["module"]
-        # --- RETURN ---
         return metadata_dict
 
-    # -------------------------------------------------------------------------
-    def cont_metadata(self, pydataset):
+    def cont_metadata(self, pydataset: Dataset) -> dict:
         """
-        Updates metadata dictionary with additional information from the pydataset.
+        Complete the metadata with the information of the training pydataset.
 
-        Purpose:
-            Adds variables, lagged info, spatial info, normalizer and operator parameters, and forcings to metadata.
+        Adds the variables, lagged information, spatial information, operators
+        and forcings, and builds the input normalizers (``self.norm_x``,
+        ``self.norm_y``, ``self.norm_f``) now that the variable order is known.
 
-        Parameters:
-            pydataset: Dataset object with methods to extract relevant info.
-        Returns:
-            dict: Updated metadata dictionary.
+        Parameters
+        ----------
+        pydataset : Dataset
+            Training pydataset.
+
+        Returns
+        -------
+        dict
+            The updated ``self.metadata_dict`` (modified in place).
         """
-        ### Variables
         self.metadata_dict["vars_x"], self.metadata_dict["vars_y"] = (
             pydataset.get_vars()
         )
-        ### Lagged info
         self.metadata_dict["num_lagged_x"], self.metadata_dict["num_lagged_y"] = (
             pydataset.get_lagged_info()
         )
-        ### Spatial info
         self.metadata_dict["lats_y"], self.metadata_dict["lons_y"] = (
             pydataset.get_coords()
         )
@@ -436,7 +355,6 @@ class trainer:
         self.metadata_dict["G_x"], self.metadata_dict["G_y"] = (
             pydataset.get_num_gridpoints()
         )
-        ### Operator parameters (cont.) — operators still live in pydataset
         if self.data["predictors"].get("operator", None) is not None:
             self.metadata_dict["operator_x"] = pydataset.get_operator_info(
                 predictands=False
@@ -445,92 +363,864 @@ class trainer:
             self.metadata_dict["operator_y"] = pydataset.get_operator_info(
                 predictands=True
             )
-        ### Forcings (vars/operator still come from pydataset; normalizer comes
-        ### from this trainer's kwargs, see below)
         vars_f, idx_vars_f, _, operator_f = pydataset.get_forcings_info()
         self.metadata_dict["vars_f"] = vars_f
         self.metadata_dict["idx_vars_f"] = idx_vars_f
         self.metadata_dict["operator_f"] = operator_f
-        ### Build the per-channel InputNormalizer modules now that we know
-        ### the variable order. The dicts ``self.normalizer_info_*`` were
-        ### populated from the recipe directly (see cli/train.py); pydataset
-        ### never sees them under the new wiring.
-        ###
-        ### After construction, ``cli/train.py`` resolves stats_transform / per-
-        ### variable methods exactly as before via pydataset.get_data_info, so
-        ### we still need to consult pydataset for the merged dict (it knows
-        ### how to fill the kwargs from the reference Zarr's stats arrays).
-        ### Trainer-side: we just take whatever pydataset built for us when
-        ### ``cli/train.py`` passes the recipe dict — pydataset still produces
-        ### a normalized normalizer_info dict via ``_resolve_normalizer_info``.
+        self._build_input_normalizers(pydataset, vars_f, operator_f)
+        return self.metadata_dict
+
+    def get_pydatasets(self) -> tuple[Dataset, Dataset | None]:
+        """
+        Build the training and validation pydatasets and complete the metadata.
+
+        Returns
+        -------
+        Dataset
+            Training pydataset.
+
+        Dataset or None
+            Validation pydataset, or None when no ``validation_period`` is set.
+
+        Notes
+        -----
+        When the tracker logs diagnostics, the ground truth of the validation
+        period is stored in ``self.tgt_monitor``.
+        """
+        kwargs_pydataset = {
+            "predictors": self.data["predictors"],
+            "predictands": self.data["predictands"],
+            "forcings": self.data.get("forcings", {}),
+            "load_in_memory": self.data.get("load_in_memory", True),
+            "cache_mb": self.data.get("zarr_cache_mb", None),
+        }
+        kwargs_pydataset.update(**self.d4dpy)
+        if self.sources:
+            train_dataset = self._build_multi_source(
+                kwargs_pydataset, "training_period"
+            )
+        else:
+            train_dataset = self.pydataset(
+                temporal_period=self.data["training_period"], **kwargs_pydataset
+            )
+        valid_dataset = None
+        if self.data.get("validation_period", None) is not None:
+            if self.sources:
+                valid_dataset = self._build_multi_source(
+                    kwargs_pydataset, "validation_period"
+                )
+            else:
+                valid_dataset = self.pydataset(
+                    temporal_period=self.data["validation_period"], **kwargs_pydataset
+                )
+            if self.monitor.needs_predictions:
+                self.tgt_monitor = valid_dataset.get_target_samples()
+        self.metadata_dict = self.cont_metadata(train_dataset)
+        logger.info("Pydatasets ready")
+        return train_dataset, valid_dataset
+
+    def get_dataloaders(
+        self, train_dataset: Dataset, valid_dataset: Dataset | None
+    ) -> tuple[TorchDataLoader, TorchDataLoader | None]:
+        """
+        Build the training and validation data loaders.
+
+        Parameters
+        ----------
+        train_dataset : Dataset
+            Training pydataset.
+
+        valid_dataset : Dataset or None
+            Validation pydataset, or None without validation.
+
+        Returns
+        -------
+        TorchDataLoader
+            Training data loader (a PyTorch Geometric loader for graph models).
+
+        TorchDataLoader or None
+            Validation data loader, or None without validation.
+
+        Notes
+        -----
+        Under DDP each rank reads its own shard through a ``DistributedSampler``,
+        which also takes over the shuffling.
+        """
+        kwargs_dataloader = self._dataloader_kwargs()
+        loader_class = PyGDataLoader if self.graph is not None else TorchDataLoader
+        if self._distributed:
+            return self._get_distributed_dataloaders(
+                loader_class, train_dataset, valid_dataset, kwargs_dataloader
+            )
+
+        train_dataloader = loader_class(train_dataset, **kwargs_dataloader)
+        valid_dataloader = None
+        if valid_dataset is not None:
+            valid_dataloader = loader_class(valid_dataset, **kwargs_dataloader)
+        logger.info("Dataloaders ready")
+        return train_dataloader, valid_dataloader
+
+    def get_num_trainable_parameters(self) -> int:
+        """
+        Count the trainable parameters of the model.
+
+        Returns
+        -------
+        int
+            Number of parameters with ``requires_grad=True``.
+        """
+        return sum(p.numel() for p in self.model.parameters() if p.requires_grad)
+
+    def model_backprop(
+        self,
+        model: torch.nn.Module,
+        data: tuple,
+        optimizer: torch.optim.Optimizer,
+        loss_function: Callable,
+        device: str | torch.device,
+        is_this_training: bool = True,
+        **kwargs: Any,
+    ) -> torch.Tensor:
+        """
+        Run the forward pass of one batch, compute the loss and backpropagate.
+
+        The optimizer step is done by the training loop, not here.
+
+        Parameters
+        ----------
+        model : torch.nn.Module
+            Model to train, called as ``model(x, f)``.
+
+        data : tuple
+            Batch ``(x, y, f)``. ``f`` is the ``"N/A"`` sentinel when no forcing
+            is configured.
+
+        optimizer : torch.optim.Optimizer
+            Optimizer whose gradients are reset.
+
+        loss_function : Callable
+            Loss called as ``loss_function(target=y, output=prediction)``.
+
+        device : str or torch.device
+            Device of the model.
+
+        is_this_training : bool, optional
+            Whether to backpropagate the loss. By default True.
+
+        **kwargs : Any
+            The ``training_params.kwargs`` of the recipe (unused here).
+
+        Returns
+        -------
+        torch.Tensor
+            Detached loss of the batch. It is not moved to the CPU, so the loop
+            does not synchronize with the GPU at every batch.
+        """
+        x, y, f = self._prepare_batch(data, device)
+
+        optimizer.zero_grad(set_to_none=True)
+
+        with self._amp_ctx():
+            prediction = model(x, f)
+            loss = loss_function(target=y, output=prediction)
+
+        if is_this_training:
+            self._backward(loss)
+
+        return loss.detach()
+
+    def predict_batch(
+        self, model: torch.nn.Module, data: tuple, device: str | torch.device
+    ) -> tuple[torch.Tensor, torch.Tensor]:
+        """
+        Predict one batch without loss or backpropagation, for the training-time metrics.
+
+        Parameters
+        ----------
+        model : torch.nn.Module
+            Model to evaluate.
+
+        data : tuple
+            Batch ``(x, y, f)``.
+
+        device : str or torch.device
+            Device of the model.
+
+        Returns
+        -------
+        torch.Tensor
+            Prediction, in the normalized space of the model, with the shape of
+            the target. For models trained with ``NLLGaussianLoss`` or
+            ``NLLBerGammaLoss`` it is the expected value of the predicted
+            distribution (see ``deep4production.deep.postprocessors.expected_value``);
+            for other losses it is the model output itself.
+
+        torch.Tensor
+            Target, in the normalized space of the model.
+
+        Notes
+        -----
+        Trainers that override ``model_backprop`` must override this method too.
+        The Bernoulli-Gamma expected value adds the ``threshold`` of the loss
+        kwargs, which is in the normalized units of the target.
+        """
+        x, y, f = self._prepare_batch(data, device)
+        with self._amp_ctx():
+            prediction = model(x, f)
+            # Distributional heads are scored on their expected value; other
+            # losses get the model output back unchanged.
+            prediction = expected_value(
+                prediction,
+                self.loss_params.get("name"),
+                threshold=self._loss_threshold(),
+            )
+        return prediction, y
+
+    def _loss_threshold(self) -> float | None:
+        """
+        Read the ``threshold`` of the loss kwargs (used by ``NLLBerGammaLoss``).
+
+        Returns
+        -------
+        float or None
+            The threshold, or None when ``loss_params`` has no ``kwargs`` or the
+            kwargs have no ``threshold``.
+        """
+        loss_kwargs = self.loss_params.get("kwargs") or {}
+        return loss_kwargs.get("threshold", None)
+
+    def update_params(
+        self,
+        optimizer: torch.optim.Optimizer,
+        lr: float,
+        scheduler: torch.optim.lr_scheduler.LRScheduler | None = None,
+    ) -> float:
+        """
+        Step the optimizer and, if given, the scheduler.
+
+        Parameters
+        ----------
+        optimizer : torch.optim.Optimizer
+            Optimizer to step.
+
+        lr : float
+            Current learning rate.
+
+        scheduler : torch.optim.lr_scheduler.LRScheduler, optional
+            Learning rate scheduler. By default None.
+
+        Returns
+        -------
+        float
+            Learning rate after the scheduler step (``lr`` without scheduler).
+        """
+        optimizer.step()
+        if scheduler is not None and not _steps_on_metric(scheduler):
+            scheduler.step()
+            lr = scheduler.get_last_lr()[0]
+        return lr
+
+    def training_loop(
+        self,
+        training_params: dict,
+        saving_params: dict,
+        model: torch.nn.Module,
+        loss_function: Callable,
+        device: str | torch.device,
+        train_data: TorchDataLoader,
+        valid_data: TorchDataLoader | None = None,
+        ema_decay: float | None = None,
+        metadata: dict | None = None,
+        kwargs: dict | None = None,
+    ) -> tuple[list[float], list[float] | None]:
+        """
+        Train the model: epoch loop with validation, early stopping and checkpoints.
+
+        Parameters
+        ----------
+        training_params : dict
+            The ``training_params`` block (``num_epochs``, ``optimizer_params``,
+            ``scheduler_params``, ``patience_early_stopping``, ``grad_clip``,
+            ``compile``, ``metrics``, ...).
+
+        saving_params : dict
+            The ``saving_params`` block (``save_every_n_epochs``,
+            ``save_every_n_steps``, ``resume_checkpoint``).
+
+        model : torch.nn.Module
+            Model to train.
+
+        loss_function : Callable
+            Loss function.
+
+        device : str or torch.device
+            Device to train on.
+
+        train_data : TorchDataLoader
+            Training data loader.
+
+        valid_data : TorchDataLoader, optional
+            Validation data loader. By default None.
+
+        ema_decay : float, optional
+            Decay of the exponential moving average of the weights. By default
+            None (no EMA).
+
+        metadata : dict, optional
+            Metadata stored in the checkpoints. By default None.
+
+        kwargs : dict, optional
+            Extra keyword arguments of ``model_backprop``. By default an empty dict.
+
+        Returns
+        -------
+        list[float]
+            Training loss of every epoch.
+
+        list[float] or None
+            Validation loss of every epoch, or None without validation losses.
+
+        Notes
+        -----
+        Checkpoints are written by rank 0 only and, with EMA, hold the EMA
+        weights. With validation data, every epoch whose validation loss is the
+        lowest so far (among the epochs that met the metric constraints) writes
+        the best checkpoint (``<model>_best.pt``), whether or not
+        ``patience_early_stopping`` is set; the patience only decides when the
+        training stops. When early stopping triggers, the loop stops before the
+        checkpoints of that epoch are written.
+
+        Every checkpoint is written at the end of an epoch, so its ``epoch`` is
+        the last epoch that was fully trained and validated. A resumed run
+        continues at the next epoch, and nothing is trained when that epoch is
+        already ``num_epochs``. Before the first epoch the monitor is told the
+        first epoch of the run (``on_training_start``), so the tracker removes
+        the metric rows of the epochs that are trained again.
+        """
+        if kwargs is None:
+            kwargs = {}
+        num_epochs = training_params["num_epochs"]
+        patience_early_stopping = training_params.get("patience_early_stopping", None)
+        grad_clip = training_params.get("grad_clip", None)
+
+        model = self._prepare_model(model, training_params, device)
+        metric_setup = self._setup_training_metrics(
+            training_params, train_data, valid_data
+        )
+
+        optimizer_params = training_params.get("optimizer_params", {})
+        optimizer = torch.optim.Adam(model.parameters(), **optimizer_params)
+        state = _TrainingState(current_lr=optimizer_params["lr"])
+        scheduler = self._build_scheduler(training_params, optimizer)
+        self._resume_from_checkpoint(
+            saving_params, model, optimizer, scheduler, state, metric_setup
+        )
+        # The tracker drops the metric rows of the epochs trained again.
+        self.monitor.on_training_start(state.epoch_init)
+
+        # EMA is built on the unwrapped module so its keys have no DDP prefix.
+        ema = None
+        if ema_decay is not None:
+            ema = EMA(unwrap_model(model), decay=ema_decay, device=device)
+
+        self._log_training_start(num_epochs, device)
+        if state.epoch_init > 0 and state.epoch_init >= num_epochs and self._is_main:
+            logger.info(
+                "The resumed checkpoint already completed %d of %d epochs: "
+                "nothing left to train.",
+                state.epoch_init,
+                num_epochs,
+            )
+        for epoch in range(state.epoch_init, num_epochs):
+            epoch_start = time.time()
+            self._set_sampler_epoch(train_data, epoch)
+
+            train_loss = self._train_one_epoch(
+                model, train_data, optimizer, scheduler, ema, loss_function,
+                device, grad_clip, state, kwargs,
+            )
+            state.train_losses.append(train_loss)
+            # Losses with adaptive per-channel weights (e.g. DWA) update them here.
+            if hasattr(loss_function, "on_epoch_end"):
+                loss_function.on_epoch_end(epoch=epoch)
+
+            val_loss = self._validate_one_epoch(
+                model, valid_data, optimizer, loss_function, device, kwargs
+            )
+            if valid_data is not None:
+                state.valid_losses.append(val_loss)
+
+            # Schedulers driven by a metric step once per epoch, on the validation
+            # loss when there is validation data and on the training loss otherwise.
+            if scheduler is not None and _steps_on_metric(scheduler):
+                scheduler.step(val_loss if valid_data is not None else train_loss)
+                state.current_lr = scheduler.get_last_lr()[0]
+
+            constraints_ok, violated, metric_values = self._score_training_metrics(
+                model, metric_setup, state, epoch, train_loss, val_loss, device
+            )
+            self.monitor.log_losses(
+                epoch,
+                state.train_losses,
+                state.valid_losses if valid_data is not None else None,
+            )
+
+            epoch_time = np.round(time.time() - epoch_start, 2)
+            timestamp = time.strftime("[%H:%M:%S]")
+            log_msg = self._format_epoch_line(
+                timestamp, epoch, epoch_time, state, train_loss, val_loss,
+                metric_setup, metric_values, violated,
+            )
+
+            is_best, stop_early = self._check_early_stopping(
+                state, epoch, val_loss, constraints_ok, patience_early_stopping,
+                metric_setup, metric_values, metadata, timestamp,
+            )
+            if stop_early:
+                break
+            if self._constraints_exhausted(
+                state, metric_setup, constraints_ok, violated, log_msg, timestamp
+            ):
+                break
+
+            kwargs_save = self._checkpoint_kwargs(
+                model, optimizer, scheduler, state, epoch, valid_data, metadata,
+                metric_setup,
+            )
+            log_msg += self._save_checkpoints(
+                kwargs_save, ema, saving_params, valid_data, state, epoch, is_best
+            )
+            # Other ranks wait until rank 0 has written the checkpoints.
+            barrier()
+
+            self.monitor.maybe_log_diagnostics(
+                epoch=epoch,
+                vars=self.metadata_dict["vars_y"],
+                tgt=getattr(self, "tgt_monitor", None),
+                predict=lambda: self._monitor_predict(model, kwargs_save),
+                to_model_space=self._to_model_space,
+            )
+
+            if self._is_main:
+                logger.info("%s", log_msg)
+
+        # Metrics always have validation data, so the best epoch is tracked.
+        if (
+            metric_setup.metrics
+            and math.isinf(state.best_val_loss)
+            and self._is_main
+        ):
+            logger.warning(
+                "No epoch met the metric constraints %s: no %s_best.pt was written.",
+                metric_setup.constraints,
+                self.model_save_name,
+            )
+
+        if self._is_main:
+            logger.info("Training completed successfully.")
+        return state.train_losses, state.valid_losses if state.valid_losses else None
+
+    def train(
+        self, train_dataloader: TorchDataLoader, valid_dataloader: TorchDataLoader | None
+    ) -> tuple[list[float], list[float] | None]:
+        """
+        Train the model with the configuration of the recipe.
+
+        Parameters
+        ----------
+        train_dataloader : TorchDataLoader
+            Training data loader.
+
+        valid_dataloader : TorchDataLoader or None
+            Validation data loader, or None without validation.
+
+        Returns
+        -------
+        list[float]
+            Training loss of every epoch.
+
+        list[float] or None
+            Validation loss of every epoch, or None without validation losses.
+        """
+        logger.info("Configuration ready for: %s", self.model_save_name)
+        train_loss, val_loss = self.training_loop(
+            model=self.model,
+            train_data=train_dataloader,
+            valid_data=valid_dataloader,
+            loss_function=self.loss_function,
+            training_params=self.training_params,
+            saving_params=self.saving_params,
+            device=self.device,
+            ema_decay=self.training_params.get("ema_decay", None),
+            metadata=self.metadata_dict,
+            kwargs=self.kwargs_training,
+        )
+        logger.info("%s: training finished successfully.", self.model_save_name)
+        return train_loss, val_loss
+
+    # Construction helpers
+
+    def _setup_device(self) -> None:
+        """
+        Select the training device and read the DDP rank information.
+
+        Sets ``_distributed``, ``_world_size``, ``_rank``, ``_is_main``,
+        ``_local_rank``, ``device`` and ``device_type``.
+
+        Returns
+        -------
+        None
+
+        Notes
+        -----
+        Under DDP each rank uses its local GPU (``cuda:<LOCAL_RANK>``); otherwise
+        the device is ``"cuda"`` when available and ``"cpu"`` if not.
+        ``device_type`` is the coarse type (``"cuda"`` or ``"cpu"``) used where
+        the device index does not matter.
+        """
+        self._distributed = is_distributed()
+        self._world_size = get_world_size()
+        self._rank = get_rank()
+        self._is_main = is_main_process()
+        if self._distributed:
+            self._local_rank = int(
+                os.environ.get("LOCAL_RANK", os.environ.get("SLURM_LOCALID", 0))
+            )
+            self.device = f"cuda:{self._local_rank}"
+        else:
+            self._local_rank = 0
+            self.device = "cuda" if torch.cuda.is_available() else "cpu"
+        self.device_type = "cuda" if str(self.device).startswith("cuda") else "cpu"
+
+    def _setup_amp(self) -> None:
+        """
+        Configure mixed precision from ``training_params.amp``.
+
+        Sets ``_amp_enabled``, ``_amp_dtype`` and ``_scaler``.
+
+        Returns
+        -------
+        None
+
+        Notes
+        -----
+        AMP is only enabled on CUDA. bfloat16 is used when the GPU supports it,
+        float16 otherwise. Only float16 needs a ``GradScaler``, since bfloat16
+        has the exponent range of float32.
+        """
+        amp_cfg = self.training_params.get("amp", False)
+        want_amp = bool(amp_cfg) and self.device_type == "cuda"
+        amp_dtype = (
+            torch.bfloat16
+            if (want_amp and torch.cuda.is_bf16_supported())
+            else torch.float16
+        )
+        self._amp_enabled = want_amp
+        self._amp_dtype = amp_dtype
+        self._scaler = (
+            torch.amp.GradScaler(self.device_type)
+            if want_amp and amp_dtype == torch.float16
+            else None
+        )
+        if want_amp:
+            logger.info(
+                "AMP enabled (dtype=%s, scaler=%s)",
+                amp_dtype,
+                "on" if self._scaler else "off",
+            )
+
+    def _save_graph(self, graph: dict | None) -> dict | None:
+        """
+        Build the graph of a graph model and save its edge index.
+
+        Parameters
+        ----------
+        graph : dict or None
+            Graph builder (``module``, ``name``, ``kwargs``), or None.
+
+        Returns
+        -------
+        dict or None
+            ``{"path": "edge_index.pt"}`` (relative to the auxiliary folder), or
+            None without graph.
+        """
+        if graph is None:
+            return None
+        edge_index = get_func_from_string(
+            module_string=graph["module"],
+            func_string=graph["name"],
+            kwargs=graph.get("kwargs", None),
+        )
+        graph_loc = {"path": "edge_index.pt"}
+        torch.save(edge_index, f"{self.aux_dir}/{graph_loc['path']}")
+        logger.info("Graph ready: function %s from %s", graph["name"], graph["module"])
+        return graph_loc
+
+    @staticmethod
+    def _build_from_recipe(params: dict, label: str) -> Any:
+        """
+        Instantiate the class named in a recipe block (loss or model).
+
+        Parameters
+        ----------
+        params : dict
+            Recipe block with ``module``, ``name`` and optional ``kwargs``.
+
+        label : str
+            Name used in the log message (``"Loss"`` or ``"Model"``).
+
+        Returns
+        -------
+        Any
+            The instance (or the class itself when the block has no ``kwargs``).
+        """
+        instance = get_func_from_string(
+            module_string=params["module"],
+            func_string=params["name"],
+            kwargs=params.get("kwargs", None),
+        )
+        logger.info("%s ready: %s from %s", label, params["name"], params["module"])
+        return instance
+
+    def _setup_normalizers(
+        self,
+        data: dict,
+        normalizer_info_x: dict | None,
+        normalizer_info_y: dict | None,
+        normalizer_info_f: dict | None,
+    ) -> None:
+        """
+        Store the normalizer blocks; the normalizer modules are built later.
+
+        Parameters
+        ----------
+        data : dict
+            The ``data`` block of the recipe.
+
+        normalizer_info_x : dict or None
+            Normalizer block of the predictors.
+
+        normalizer_info_y : dict or None
+            Normalizer block of the predictands.
+
+        normalizer_info_f : dict or None
+            Normalizer block of the forcings.
+
+        Returns
+        -------
+        None
+
+        Notes
+        -----
+        Multi-source runs (``data.sources``) normalize each source on the CPU
+        with its own statistics, and the GPU normalizers are never applied to a
+        batch. They are still built, since the checkpoint needs them as the
+        default for inference: their blocks are resolved against the first
+        source. Inference is expected to override ``normalizer_x``/``_y``/``_f``
+        with the statistics of the case being run.
+        """
+        self.normalizer_info_x = normalizer_info_x
+        self.normalizer_info_y = normalizer_info_y
+        self.normalizer_info_f = normalizer_info_f
+        self.norm_x = None
+        self.norm_y = None
+        self.norm_f = None
+        self.sources = data.get("sources", None)
+        self._norm_on_cpu = self.sources is not None
+        if not self._norm_on_cpu:
+            return
+
+        ref = self.sources[0]
+        self.normalizer_info_x = merge_source_block(
+            data.get("predictors", {}), ref.get("predictors", {})
+        ).get("normalizer", None)
+        self.normalizer_info_y = merge_source_block(
+            data.get("predictands", {}), ref.get("predictands", {})
+        ).get("normalizer", None)
+        self.normalizer_info_f = (
+            merge_source_block(
+                data.get("forcings", {}), ref.get("forcings", {})
+            ).get("normalizer", None)
+            if data.get("forcings")
+            else None
+        )
+        logger.info(
+            "Multi-source run: %d sources, normalization applied per source "
+            "on CPU. Checkpoint default normalizers taken from '%s'.",
+            len(self.sources),
+            ref.get("name", "source_0"),
+        )
+
+    def _setup_monitor_inputs(self, cfg: dict, data: dict) -> None:
+        """
+        Prepare the validation-period prediction used by the tracker diagnostics.
+
+        Resolves the downscaler class and the input and forcing specifications
+        of the validation period.
+
+        Parameters
+        ----------
+        cfg : dict
+            The ``tracker`` block. Optional keys ``func_name`` and
+            ``func_module`` select the downscaler (by default
+            ``deep4production.core.downscalers.downscaler.downscaler``).
+
+        data : dict
+            The ``data`` block of the recipe.
+
+        Returns
+        -------
+        None
+
+        Notes
+        -----
+        In multi-source runs the shared blocks carry no ``paths``, so the
+        prediction uses the first source. The forcings are read from the
+        predictand stores, as the pydataset does.
+        """
+        d4p_name = cfg.get("func_name", "Downscaler")
+        d4p_module = cfg.get(
+            "func_module", "deep4production.core.downscalers.downscaler"
+        )
+        self.d4p_func = get_func_from_string(
+            module_string=d4p_module, func_string=d4p_name
+        )
+        ref = self.sources[0] if self.sources else data
+        self.input_data = {
+            "paths": ref["predictors"]["paths"],
+            "years": data["validation_period"],
+            "load_in_memory": data["load_in_memory"],
+        }
+        if data.get("forcings", None) is not None:
+            self.forcing_data = {
+                "paths": ref["predictands"]["paths"],
+                "years": data["validation_period"],
+                "load_in_memory": data["load_in_memory"],
+            }
+        else:
+            self.forcing_data = None
+
+    def _build_input_normalizers(
+        self, pydataset: Dataset, vars_f: list[str] | None, operator_f: dict | None
+    ) -> None:
+        """
+        Build the GPU input normalizers and store their resolved blocks in the metadata.
+
+        Parameters
+        ----------
+        pydataset : Dataset
+            Training pydataset, which resolves the normalizer blocks against its
+            reference statistics.
+
+        vars_f : list[str] or None
+            Forcing variables, or None without forcings.
+
+        operator_f : dict or None
+            Operator information of the forcings.
+
+        Returns
+        -------
+        None
+        """
         if self.normalizer_info_x is not None:
-            resolved_x = pydataset._resolve_normalizer_info(
-                self.normalizer_info_x, self.metadata_dict["vars_x"], predictand=False,
+            resolved_x, self.norm_x = self._build_input_normalizer(
+                pydataset, self.normalizer_info_x, self.metadata_dict["vars_x"], "X",
+                predictand=False,
                 operator_info=self.metadata_dict.get("operator_x"),
             )
             self.metadata_dict["normalizer_x"] = resolved_x
-            self.norm_x = InputNormalizer(
-                resolved_x, self.metadata_dict["vars_x"], channel_dim=1
-            )
-            log.info(
-                "InputNormalizer (X) ready: %s",
-                resolved_x.get("normalizer_func_per_variable"),
-            )
         if self.normalizer_info_y is not None:
-            resolved_y = pydataset._resolve_normalizer_info(
-                self.normalizer_info_y, self.metadata_dict["vars_y"], predictand=True,
+            resolved_y, self.norm_y = self._build_input_normalizer(
+                pydataset, self.normalizer_info_y, self.metadata_dict["vars_y"], "Y",
+                predictand=True,
                 operator_info=self.metadata_dict.get("operator_y"),
             )
             self.metadata_dict["normalizer_y"] = resolved_y
-            self.norm_y = InputNormalizer(
-                resolved_y, self.metadata_dict["vars_y"], channel_dim=1
-            )
-            log.info(
-                "InputNormalizer (Y) ready: %s",
-                resolved_y.get("normalizer_func_per_variable"),
-            )
         if self.normalizer_info_f is not None and vars_f is not None:
-            resolved_f = pydataset._resolve_normalizer_info(
-                self.normalizer_info_f, vars_f, predictand=False, forcing=True,
-                operator_info=operator_f,
+            resolved_f, self.norm_f = self._build_input_normalizer(
+                pydataset, self.normalizer_info_f, vars_f, "F",
+                predictand=False, forcing=True, operator_info=operator_f,
             )
             self.metadata_dict["normalizer_f"] = resolved_f
-            self.norm_f = InputNormalizer(resolved_f, vars_f, channel_dim=1)
-            log.info(
-                "InputNormalizer (F) ready: %s",
-                resolved_f.get("normalizer_func_per_variable"),
-            )
-        ### Return
-        return self.metadata_dict
 
-    # -------------------------------------------------------------------------
-    def _build_multi_source(self, kwargs_pydataset, period_key):
+    @staticmethod
+    def _build_input_normalizer(
+        pydataset: Dataset,
+        normalizer_info: dict,
+        vars: list[str],
+        name: str,
+        **resolve_kwargs: Any,
+    ) -> tuple[dict, InputNormalizer]:
         """
-        Build one pydataset per entry in ``data.sources`` and pool them.
+        Resolve one normalizer block and build its ``InputNormalizer``.
+
+        Parameters
+        ----------
+        pydataset : Dataset
+            Pydataset that resolves the block (``_resolve_normalizer_info``).
+
+        normalizer_info : dict
+            Normalizer block of the recipe.
+
+        vars : list[str]
+            Variables, in channel order.
+
+        name : str
+            Name used in the log message (``"X"``, ``"Y"`` or ``"F"``).
+
+        **resolve_kwargs : Any
+            Keyword arguments of ``_resolve_normalizer_info`` (``predictand``,
+            ``forcing``, ``operator_info``).
+
+        Returns
+        -------
+        dict
+            Resolved normalizer block.
+
+        InputNormalizer
+            Normalizer module (channel dimension 1).
+        """
+        resolved = pydataset._resolve_normalizer_info(
+            normalizer_info, vars, **resolve_kwargs
+        )
+        normalizer = InputNormalizer(resolved, vars, channel_dim=1)
+        logger.info(
+            "InputNormalizer (%s) ready: %s",
+            name,
+            resolved.get("normalizer_func_per_variable"),
+        )
+        return resolved, normalizer
+
+    def _build_multi_source(
+        self, kwargs_pydataset: dict, period_key: str
+    ) -> MultiSourceDataset:
+        """
+        Build one pydataset per entry of ``data.sources`` and pool them.
 
         Each source merges its own ``paths`` and ``normalizer.path_reference``
         into the shared predictor/predictand/forcing blocks, and normalizes on
-        the CPU with its own statistics so that sources with different mean
+        the CPU with its own statistics, so that sources with different mean
         states reach the model in a common standardized space.
-
-        A source may override ``training_period`` / ``validation_period``; this
-        is only needed to make a shorter coverage explicit in the recipe, since
-        dates a store does not hold are dropped anyway.
 
         Parameters
         ----------
         kwargs_pydataset : dict
-            The shared kwargs assembled by ``get_pydatasets``.
+            Shared keyword arguments assembled by ``get_pydatasets``.
+
         period_key : str
-            ``"training_period"`` or ``"validation_period"``.
+            ``"training_period"`` or ``"validation_period"``. A source may
+            override it, to make a shorter coverage explicit in the recipe.
+
+        Returns
+        -------
+        MultiSourceDataset
+            The pooled pydatasets.
         """
-        # A custom `d4p_pydataset:` that predates this feature would quietly
-        # ignore normalize_on_cpu and return unnormalized samples, which the
-        # trainer no longer normalizes either — every source would then reach the
-        # model in its own raw units. Check up front rather than train on it.
+        # A custom pydataset without this argument would return unnormalized
+        # samples, and the trainer does not normalize multi-source batches.
         if "normalize_on_cpu" not in inspect.signature(self.pydataset).parameters:
             raise TypeError(
-                f"❌ pydataset class '{self.pydataset.__name__}' does not accept "
+                f"pydataset class '{self.pydataset.__name__}' does not accept "
                 "`normalize_on_cpu`, so it cannot apply the per-source statistics "
                 "that `data.sources` requires."
             )
@@ -559,185 +1249,229 @@ class trainer:
             kwargs["normalizer_info_x"] = kwargs["predictors"].get("normalizer")
             kwargs["normalizer_info_y"] = kwargs["predictands"].get("normalizer")
             kwargs["normalizer_info_f"] = kwargs["forcings"].get("normalizer")
-            log.info("Building source '%s' (%s)", name, period_key)
+            logger.info("Building source '%s' (%s)", name, period_key)
             datasets.append(self.pydataset(temporal_period=period, **kwargs))
             names.append(name)
         return MultiSourceDataset(datasets, names=names)
 
-    # -------------------------------------------------------------------------
-    def _source_pydataset_kwargs(self, name):
-        """Extra pydataset kwargs for one source; subclasses override (e.g. per-source caches)."""
+    def _source_pydataset_kwargs(self, name: str) -> dict:
+        """
+        Extra pydataset keyword arguments of one source.
+
+        Subclasses override it (e.g. for per-source caches).
+
+        Parameters
+        ----------
+        name : str
+            Name of the source.
+
+        Returns
+        -------
+        dict
+            Extra keyword arguments (empty in the base trainer).
+        """
         return {}
 
-    # -------------------------------------------------------------------------
-    def get_pydatasets(self):
+    def _dataloader_kwargs(self) -> dict:
         """
-        Creates training and validation pydataset objects, updates metadata, and prepares for MLflow diagnostics.
+        Build the data loader keyword arguments from the ``dataloader`` block.
 
-        Purpose:
-            Instantiates pydataset objects for training and validation, updates metadata, and prepares MLflow targets.
+        Returns
+        -------
+        dict
+            Keyword arguments shared by the training and validation loaders.
 
-        Parameters:
-            None (uses self attributes)
-        Returns:
-            tuple: (train_dataset, valid_dataset)
+        Notes
+        -----
+        Missing ``num_workers``, ``shuffle`` and ``batch_size`` default to 0,
+        False and 1 with a warning. Host memory is pinned on CUDA, and workers
+        are kept alive between epochs when there is at least one worker.
         """
-        ## Create pydatasets
-        kwargs_pydataset = {
-            "predictors": self.data["predictors"],
-            "predictands": self.data["predictands"],
-            "forcings": self.data.get("forcings", {}),
-            "load_in_memory": self.data.get("load_in_memory", True),
-            "cache_mb": self.data.get("zarr_cache_mb", None),
-        }
-        kwargs_pydataset.update(**self.d4dpy)
-        if self.sources:
-            train_dataset = self._build_multi_source(
-                kwargs_pydataset, "training_period"
-            )
-        else:
-            train_dataset = self.pydataset(
-                temporal_period=self.data["training_period"], **kwargs_pydataset
-            )
-        valid_dataset = None
-        if self.data.get("validation_period", None) is not None:
-            if self.sources:
-                valid_dataset = self._build_multi_source(
-                    kwargs_pydataset, "validation_period"
-                )
-            else:
-                valid_dataset = self.pydataset(
-                    temporal_period=self.data["validation_period"], **kwargs_pydataset
-                )
-            # Validation-period ground truth for monitoring diagnostics, needed
-            # only when the active monitoring backend logs diagnostics.
-            if self.monitor.needs_predictions:
-                self.tgt_monitor = valid_dataset.get_target_samples()
-        ### Update metadata and save it with the new information
-        self.metadata_dict = self.cont_metadata(train_dataset)
-        # self.save_metadata(self.metadata_path)
-        log.info("Pydatasets ready")
-        return train_dataset, valid_dataset
-
-    # -------------------------------------------------------------------------
-    def get_dataloaders(self, train_dataset, valid_dataset):
-        """
-        Creates PyTorch DataLoader objects for training and validation datasets.
-
-        Purpose:
-            Sets up DataLoader objects using parameters from YAML config for efficient batch processing.
-
-        Parameters:
-            train_dataset: Training dataset object.
-            valid_dataset: Validation dataset object (optional).
-        Returns:
-            tuple: (train_dataloader, valid_dataloader)
-        """
-        ## Some parameters
         num_workers = self.dataloader.get("num_workers", 0)
         if self.dataloader.get("num_workers", None) is None:
-            log.warning("Number of workers not specified in YAML; using num_workers=0")
+            logger.warning(
+                "Number of workers not specified in YAML; using num_workers=0"
+            )
         shuffle = self.dataloader.get("shuffle", False)
         if self.dataloader.get("shuffle", None) is None:
-            log.warning("Shuffle not specified in YAML; using shuffle=False")
+            logger.warning("Shuffle not specified in YAML; using shuffle=False")
         batch_size = self.dataloader.get("batch_size", 1)
         if self.dataloader.get("batch_size", None) is None:
-            log.warning("Batch size not specified in YAML; using batch_size=1")
+            logger.warning("Batch size not specified in YAML; using batch_size=1")
         kwargs_dataloader = {
             "batch_size": batch_size,
             "shuffle": shuffle,
             "num_workers": num_workers,
         }
-        # Pin host memory so tensors can be asynchronously copied to the GPU
-        # via .to(device, non_blocking=True); only meaningful on CUDA.
         if self.device_type == "cuda":
             kwargs_dataloader["pin_memory"] = self.dataloader.get("pin_memory", True)
-        # Keep workers alive between epochs to avoid re-forking them each time
-        # (also preserves any per-worker in-memory data caches).
         if num_workers > 0:
             kwargs_dataloader["persistent_workers"] = self.dataloader.get(
                 "persistent_workers", True
             )
-            # PyTorch's prefetch_factor is meaningless when num_workers=0; only
-            # attach it when at least one worker exists. Defaults to PyTorch's
-            # built-in (2) when not set in YAML.
+            # prefetch_factor is only valid with workers; PyTorch default if unset.
             if "prefetch_factor" in self.dataloader:
                 kwargs_dataloader["prefetch_factor"] = self.dataloader[
                     "prefetch_factor"
                 ]
-        ## Create DataLoaders
-        if self.graph is not None:
-            DL = PyGDataLoader
-        else:
-            DL = TorchDataLoader
+        return kwargs_dataloader
 
-        # --- DDP: shard the dataset across ranks via DistributedSampler -------
-        # DistributedSampler is incompatible with DataLoader's shuffle arg, so
-        # we hand shuffling to the sampler. set_epoch() is called from the
-        # training loop so the shuffle order varies across epochs.
-        if self._distributed:
-            train_sampler = DistributedSampler(
-                train_dataset,
-                num_replicas=self._world_size,
-                rank=self._rank,
-                shuffle=shuffle,
-                drop_last=False,
-            )
-            kwargs_dataloader["sampler"] = train_sampler
-            kwargs_dataloader["shuffle"] = False
-            train_dataloader = DL(train_dataset, **kwargs_dataloader)
-            valid_dataloader = None
-            if valid_dataset is not None:
-                valid_kwargs = {**kwargs_dataloader}
-                valid_kwargs["sampler"] = DistributedSampler(
-                    valid_dataset,
-                    num_replicas=self._world_size,
-                    rank=self._rank,
-                    shuffle=False,
-                    drop_last=False,
-                )
-                valid_dataloader = DL(valid_dataset, **valid_kwargs)
-            if self._is_main:
-                log.info("Dataloaders ready (DDP: world_size=%d)", self._world_size)
-            return train_dataloader, valid_dataloader
+    def _get_distributed_dataloaders(
+        self,
+        loader_class: type,
+        train_dataset: Dataset,
+        valid_dataset: Dataset | None,
+        kwargs_dataloader: dict,
+    ) -> tuple[TorchDataLoader, TorchDataLoader | None]:
+        """
+        Build the data loaders of a DDP run, sharded with ``DistributedSampler``.
 
-        train_dataloader = DL(train_dataset, **kwargs_dataloader)
+        Parameters
+        ----------
+        loader_class : type
+            Data loader class (PyTorch or PyTorch Geometric).
+
+        train_dataset : Dataset
+            Training pydataset.
+
+        valid_dataset : Dataset or None
+            Validation pydataset, or None without validation.
+
+        kwargs_dataloader : dict
+            Keyword arguments from ``_dataloader_kwargs`` (modified in place).
+
+        Returns
+        -------
+        TorchDataLoader
+            Training data loader.
+
+        TorchDataLoader or None
+            Validation data loader, or None without validation.
+
+        Notes
+        -----
+        The sampler is incompatible with the ``shuffle`` argument of the data
+        loader, so it takes over the shuffling. The training loop calls its
+        ``set_epoch`` so the order changes at every epoch.
+        """
+        train_sampler = DistributedSampler(
+            train_dataset,
+            num_replicas=self._world_size,
+            rank=self._rank,
+            shuffle=kwargs_dataloader["shuffle"],
+            drop_last=False,
+        )
+        kwargs_dataloader["sampler"] = train_sampler
+        kwargs_dataloader["shuffle"] = False
+        train_dataloader = loader_class(train_dataset, **kwargs_dataloader)
         valid_dataloader = None
         if valid_dataset is not None:
-            valid_dataloader = DL(valid_dataset, **kwargs_dataloader)
-        log.info("Dataloaders ready")
+            valid_kwargs = {**kwargs_dataloader}
+            valid_kwargs["sampler"] = DistributedSampler(
+                valid_dataset,
+                num_replicas=self._world_size,
+                rank=self._rank,
+                shuffle=False,
+                drop_last=False,
+            )
+            valid_dataloader = loader_class(valid_dataset, **valid_kwargs)
+        if self._is_main:
+            logger.info("Dataloaders ready (DDP: world_size=%d)", self._world_size)
         return train_dataloader, valid_dataloader
 
-    # -------------------------------------------------------------------------
-    def get_num_trainable_parameters(self):
+    # Batch helpers shared with the model-specific trainers
+
+    def _amp_ctx(self) -> contextlib.AbstractContextManager:
         """
-        Returns the total number of trainable parameters in the model.
+        Return the autocast context when AMP is enabled, a null context otherwise.
 
-        Purpose:
-            Useful for model size reporting and debugging.
-
-        Parameters:
-            None (uses self.model)
-        Returns:
-            int: Number of trainable parameters.
+        Returns
+        -------
+        contextlib.AbstractContextManager
+            ``torch.amp.autocast`` or ``contextlib.nullcontext``.
         """
-        return sum(p.numel() for p in self.model.parameters() if p.requires_grad)
+        if self._amp_enabled:
+            return torch.amp.autocast(device_type=self.device_type, dtype=self._amp_dtype)
+        return contextlib.nullcontext()
 
-    # -------------------------------------------------------------------------
+    def _to_device(self, tensor: torch.Tensor, device: str | torch.device) -> torch.Tensor:
+        """
+        Move a tensor to the device, asynchronously on CUDA.
+
+        Parameters
+        ----------
+        tensor : torch.Tensor
+            Tensor to move.
+
+        device : str or torch.device
+            Target device.
+
+        Returns
+        -------
+        torch.Tensor
+            The tensor on ``device``.
+        """
+        return tensor.to(device, non_blocking=self.device_type == "cuda")
+
+    def _backward(self, loss: torch.Tensor) -> None:
+        """
+        Backpropagate the loss, through the ``GradScaler`` when float16 AMP is on.
+
+        Parameters
+        ----------
+        loss : torch.Tensor
+            Scalar loss.
+
+        Returns
+        -------
+        None
+        """
+        if self._scaler is not None:
+            self._scaler.scale(loss).backward()
+        else:
+            loss.backward()
+
     def _normalize_inputs(
-        self, x=None, y=None, f=None, channel_dim_x=1, channel_dim_y=1, channel_dim_f=1
-    ):
+        self,
+        x: torch.Tensor | None = None,
+        y: torch.Tensor | None = None,
+        f: torch.Tensor | None = None,
+        channel_dim_x: int = 1,
+        channel_dim_y: int = 1,
+        channel_dim_f: int = 1,
+    ) -> tuple[torch.Tensor | None, torch.Tensor | None, torch.Tensor | None]:
         """
-        Apply the GPU-side InputNormalizer modules in place to whichever of
-        ``x``, ``y``, ``f`` are provided. Tensors must already be on
-        ``self.device``. Returns the (possibly normalized) tensors in the same
-        order. If a given normalizer is None, the corresponding tensor is
-        returned unchanged.
+        Apply the GPU input normalizers to the given tensors.
 
-        No-op for multi-source runs: each source normalized its own samples on
-        the CPU with its own statistics (see MultiSourceDataset), so applying the
-        GPU modules — which carry the reference source's affine — would
-        transform a second time.
+        Parameters
+        ----------
+        x : torch.Tensor, optional
+            Predictors, already on the device. By default None.
+
+        y : torch.Tensor, optional
+            Predictands, already on the device. By default None.
+
+        f : torch.Tensor, optional
+            Forcings, already on the device. By default None.
+
+        channel_dim_x : int, optional
+            Channel dimension of ``x``. By default 1.
+
+        channel_dim_y : int, optional
+            Channel dimension of ``y``. By default 1.
+
+        channel_dim_f : int, optional
+            Channel dimension of ``f``. By default 1.
+
+        Returns
+        -------
+        tuple[torch.Tensor | None, torch.Tensor | None, torch.Tensor | None]
+            ``(x, y, f)``; a tensor without normalizer is returned unchanged.
+
+        Notes
+        -----
+        Multi-source runs return the tensors unchanged: each source was already
+        normalized on the CPU with its own statistics.
         """
         if self._norm_on_cpu:
             return x, y, f
@@ -749,125 +1483,955 @@ class trainer:
             f = self.norm_f(f, channel_dim=channel_dim_f)
         return x, y, f
 
-    # -------------------------------------------------------------------------
-    def model_backprop(
-        self,
-        model,
-        data,
-        optimizer,
-        loss_function,
-        device,
-        is_this_training=True,
-        **kwargs,
-    ):
+    def _prepare_batch(
+        self, data: tuple, device: str | torch.device
+    ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
         """
-        Performs a single forward and backward pass for a batch, computes loss, and optionally backpropagates.
+        Move a batch to the device and normalize it; missing forcings become zeros.
 
-        Purpose:
-            Handles the core training step for one batch, including loss computation and gradient update.
+        Parameters
+        ----------
+        data : tuple
+            Batch ``(x, y, f)``. ``f`` is the ``"N/A"`` sentinel when no forcing
+            is configured.
 
-        Parameters:
-            model: PyTorch model.
-            data: Tuple of input, target, and optional forcing arrays.
-            optimizer: PyTorch optimizer.
-            loss_function: Loss function callable.
-            device: Device string ('cpu' or 'cuda').
-            is_this_training (bool): Whether to perform backpropagation.
-            **kwargs: Additional arguments.
-        Returns:
-            float: Loss value for the batch.
+        device : str or torch.device
+            Target device.
+
+        Returns
+        -------
+        tuple[torch.Tensor, torch.Tensor, torch.Tensor]
+            Normalized ``(x, y, f)``. Without forcings ``f`` is a zero tensor
+            with the shape of ``y`` and is not normalized.
         """
-        x, y, f = self._prepare_batch(data, device)
-
-        # --- Zero grads first (outside autocast) ---
-        optimizer.zero_grad(set_to_none=True)
-
-        # --- Forward + loss under autocast when AMP is enabled ---
-        with self._amp_ctx():
-            prediction = model(x, f)
-            loss = loss_function(target=y, output=prediction)
-
-        # --- Backpropagation ---
-        if is_this_training:
-            if self._scaler is not None:
-                self._scaler.scale(loss).backward()
-            else:
-                loss.backward()
-
-        # Return the detached loss tensor — the training loop accumulates
-        # without calling .item() on every batch (avoids per-step GPU sync).
-        return loss.detach()
-
-    # -------------------------------------------------------------------------
-    def _prepare_batch(self, data, device):
-        """Move (x, y, f) to ``device`` and normalize them; f is a zeros sentinel when no forcing is configured."""
         x, y, f = data
-        non_blocking = self.device_type == "cuda"
-        x = x.to(device, non_blocking=non_blocking)
-        y = y.to(device, non_blocking=non_blocking)
+        x = self._to_device(x, device)
+        y = self._to_device(y, device)
 
         if f[0] != "N/A":
-            f = f.to(device, non_blocking=non_blocking)
+            f = self._to_device(f, device)
             f_is_real = True
         else:
             B, Cy, *spatial = y.shape
             f = torch.zeros(B, Cy, *spatial, device=device)
             f_is_real = False
 
-        # --- GPU-side normalization (replaces per-sample CPU loop in pydataset) ---
-        # Only normalize the forcing tensor when it carries real data; the
-        # zeros sentinel for "no forcing" stays as zeros.
         x, y, _ = self._normalize_inputs(x=x, y=y)
         if f_is_real:
             _, _, f = self._normalize_inputs(f=f)
         return x, y, f
 
-    # -------------------------------------------------------------------------
-    def predict_batch(self, model, data, device):
+    def _prepare_batch_with_cond_high(
+        self, data: tuple, device: str | torch.device
+    ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor | None]:
         """
-        Forward pass without loss/backward for the training-time metrics.
-        Returns (prediction, target), both in normalized model space. Trainers
-        that override ``model_backprop`` must override this too.
-        """
-        x, y, f = self._prepare_batch(data, device)
-        with self._amp_ctx():
-            prediction = model(x, f)
-        return prediction, y
+        Move a batch to the device and normalize it; missing forcings become None.
 
-    # -------------------------------------------------------------------------
-    def _check_metrics_support(self):
-        """Fail early when a trainer with a custom forward has no ``predict_batch``."""
+        Used by the SongUNet-based trainers, where the forcing is the optional
+        high-resolution conditioning (``cond_high``).
+
+        Parameters
+        ----------
+        data : tuple
+            Batch ``(x, y, f)``. ``f`` is a tensor, or the ``"N/A"`` sentinel
+            (collated into a list of strings) when no forcing is configured.
+
+        device : str or torch.device
+            Target device.
+
+        Returns
+        -------
+        tuple[torch.Tensor, torch.Tensor, torch.Tensor | None]
+            Normalized ``(x, y, f)``, with ``f`` None without forcings.
+
+        Notes
+        -----
+        The forcing is tested with ``torch.is_tensor`` because the default
+        collate turns the per-sample ``"N/A"`` strings into a list.
+        """
+        x, y, f = data
+        x = self._to_device(x, device)
+        y = self._to_device(y, device)
+        if not torch.is_tensor(f):
+            x, y, _ = self._normalize_inputs(x=x, y=y)
+            return x, y, None
+        f = self._to_device(f, device)
+        x, y, f = self._normalize_inputs(x=x, y=y, f=f)
+        return x, y, f
+
+    # Training-loop helpers
+
+    def _prepare_model(
+        self, model: torch.nn.Module, training_params: dict, device: str | torch.device
+    ) -> torch.nn.Module:
+        """
+        Move the model and normalizers to the device and wrap the model for DDP and compile.
+
+        Parameters
+        ----------
+        model : torch.nn.Module
+            Model to train.
+
+        training_params : dict
+            The ``training_params`` block (``ddp_find_unused_parameters``,
+            ``compile``).
+
+        device : str or torch.device
+            Training device.
+
+        Returns
+        -------
+        torch.nn.Module
+            The model, wrapped in DDP and/or compiled when requested.
+        """
+        model = model.to(device)
+        if self.norm_x is not None:
+            self.norm_x = self.norm_x.to(device)
+        if self.norm_y is not None:
+            self.norm_y = self.norm_y.to(device)
+        if self.norm_f is not None:
+            self.norm_f = self.norm_f.to(device)
+        model_size = sum(p.numel() for p in model.parameters())
+        model_mb = model_size * 4 / (1024**2)  # float32
+        if self._is_main:
+            logger.info(
+                "Model parameters: %s (%.2f MB)", format(model_size, ","), model_mb
+            )
+
+        # DDP wraps after .to(device) so its buckets live on the right GPU.
+        if self._distributed:
+            find_unused = bool(training_params.get("ddp_find_unused_parameters", False))
+            model = DDP(
+                model,
+                device_ids=[self._local_rank],
+                output_device=self._local_rank,
+                find_unused_parameters=find_unused,
+            )
+
+        compile_cfg = training_params.get("compile", False)
+        if compile_cfg:
+            model = self._compile_model(model, compile_cfg)
+        return model
+
+    @staticmethod
+    def _compile_model(model: torch.nn.Module, compile_cfg: bool | str) -> torch.nn.Module:
+        """
+        Compile the model with ``torch.compile``.
+
+        Parameters
+        ----------
+        model : torch.nn.Module
+            Model to compile.
+
+        compile_cfg : bool or str
+            ``training_params.compile``: True for the default mode, or a mode
+            name such as ``"reduce-overhead"`` or ``"max-autotune"``.
+
+        Returns
+        -------
+        torch.nn.Module
+            The compiled model, or the model unchanged on PyTorch < 2.0.
+
+        Notes
+        -----
+        The first epoch is slow because of the kernel compilation. The compiled
+        model keeps the ``state_dict`` interface, so checkpoints are unaffected.
+        """
+        if not hasattr(torch, "compile"):
+            logger.warning(
+                "torch.compile requires PyTorch >= 2.0; skipping (upgrade to benefit)."
+            )
+            return model
+        compile_mode = compile_cfg if isinstance(compile_cfg, str) else "default"
+        model = torch.compile(model, mode=compile_mode)
+        logger.info(
+            "Model compiled (mode=%s); first epoch will be slow (kernel compilation).",
+            compile_mode,
+        )
+        return model
+
+    def _setup_training_metrics(
+        self,
+        training_params: dict,
+        train_data: TorchDataLoader,
+        valid_data: TorchDataLoader | None,
+    ) -> _MetricsSetup:
+        """
+        Build the training-time metrics of ``training_params.metrics``.
+
+        Parameters
+        ----------
+        training_params : dict
+            The ``training_params`` block.
+
+        train_data : TorchDataLoader
+            Training data loader.
+
+        valid_data : TorchDataLoader or None
+            Validation data loader.
+
+        Returns
+        -------
+        _MetricsSetup
+            Metrics, constraints and the data loaders they score.
+
+        Notes
+        -----
+        The metrics are scored every epoch in eval mode. Epochs that violate
+        the ``constraints`` never become the best epoch, and
+        ``constraint_patience`` consecutive violations stop the training.
+        """
+        metrics_cfg = training_params.get("metrics") or {}
+        metrics = build_metrics(metrics_cfg.get("monitor"), self.metadata_dict["vars_y"])
+        constraints = metrics_cfg.get("constraints") or {}
+        constraint_patience = metrics_cfg.get("constraint_patience", None)
+        loaders = {}
+        csv_path = f"{self.model_path[:-3]}_metrics.csv"
+        if constraints and not metrics:
+            raise ValueError(
+                "training_params.metrics.constraints needs training_params.metrics.monitor."
+            )
+        if metrics:
+            self._check_metrics_support()
+            if valid_data is None:
+                raise ValueError("training_params.metrics needs a validation_period.")
+            loaders["validation"] = valid_data
+            if any("train" in m.splits for m in metrics):
+                n_train = metrics_cfg.get("train_subset_size") or len(valid_data.dataset)
+                loaders["train"] = self._build_train_eval_loader(train_data, n_train)
+        return _MetricsSetup(metrics, constraints, constraint_patience, loaders, csv_path)
+
+    def _check_metrics_support(self) -> None:
+        """
+        Fail early when a trainer with a custom forward pass has no ``predict_batch``.
+
+        Returns
+        -------
+        None
+        """
         cls = type(self)
-        if cls.model_backprop is not trainer.model_backprop and cls.predict_batch is trainer.predict_batch:
+        if (
+            cls.model_backprop is not Trainer.model_backprop
+            and cls.predict_batch is Trainer.predict_batch
+        ):
             raise NotImplementedError(
                 f"training_params.metrics: {cls.__module__} overrides model_backprop but "
                 "not predict_batch, so its predictions cannot be scored."
             )
 
-    # -------------------------------------------------------------------------
-    def _build_train_eval_loader(self, train_data, n):
-        """Fixed, evenly spaced training subset that the training-time metrics score in eval mode."""
+    def _build_train_eval_loader(self, train_data: TorchDataLoader, n: int) -> TorchDataLoader:
+        """
+        Build a loader over a fixed, evenly spaced subset of the training samples.
+
+        Parameters
+        ----------
+        train_data : TorchDataLoader
+            Training data loader.
+
+        n : int
+            Number of samples (clipped to the dataset size, at least 1).
+
+        Returns
+        -------
+        TorchDataLoader
+            Unshuffled loader scored in eval mode by the training-time metrics.
+        """
         dataset = train_data.dataset
         n = max(1, min(int(n), len(dataset)))
         idx = sorted(set(np.linspace(0, len(dataset) - 1, n).round().astype(int).tolist()))
         subset = Subset(dataset, idx)
         num_workers = min(4, self.dataloader.get("num_workers", 0) or 0)
-        kwargs = {"batch_size": train_data.batch_size, "shuffle": False, "num_workers": num_workers}
+        kwargs = {
+            "batch_size": train_data.batch_size,
+            "shuffle": False,
+            "num_workers": num_workers,
+        }
         if self.device_type == "cuda":
             kwargs["pin_memory"] = True
         if num_workers > 0:
             kwargs["persistent_workers"] = True
         if self._distributed:
             kwargs["sampler"] = DistributedSampler(
-                subset, num_replicas=self._world_size, rank=self._rank, shuffle=False, drop_last=False
+                subset,
+                num_replicas=self._world_size,
+                rank=self._rank,
+                shuffle=False,
+                drop_last=False,
             )
-        DL = PyGDataLoader if self.graph is not None else TorchDataLoader
-        log.info("Training-time metrics: scoring %d fixed training samples per epoch", len(idx))
-        return DL(subset, **kwargs)
+        loader_class = PyGDataLoader if self.graph is not None else TorchDataLoader
+        logger.info(
+            "Training-time metrics: scoring %d fixed training samples per epoch", len(idx)
+        )
+        return loader_class(subset, **kwargs)
 
-    # -------------------------------------------------------------------------
-    def _compute_training_metrics(self, model, metrics, loaders, device):
-        """One eval pass per split needed by ``metrics``; returns the merged ``{name: value}``."""
+    def _build_scheduler(
+        self, training_params: dict, optimizer: torch.optim.Optimizer
+    ) -> torch.optim.lr_scheduler.LRScheduler | None:
+        """
+        Build the learning rate scheduler of ``training_params.scheduler_params``.
+
+        Parameters
+        ----------
+        training_params : dict
+            The ``training_params`` block. ``scheduler_params.type`` names a
+            class of ``torch.optim.lr_scheduler``; ``LambdaLR`` also needs
+            ``lr_lambda``, a function of ``deep4production.deep.schedulers``
+            whose parameters are frozen with ``scheduler_params.kwargs``.
+
+        optimizer : torch.optim.Optimizer
+            Optimizer to schedule.
+
+        Returns
+        -------
+        torch.optim.lr_scheduler.LRScheduler or None
+            The scheduler, or None when no ``scheduler_params`` is set.
+        """
+        scheduler_params = training_params.get("scheduler_params", None)
+        if scheduler_params is None:
+            return None
+        scheduler_type = scheduler_params["type"]
+        scheduler_func = get_func_from_string(
+            module_string="torch.optim.lr_scheduler", func_string=scheduler_type
+        )
+        scheduler_kwargs = scheduler_params.get("kwargs", None)
+        if scheduler_type == "LambdaLR":
+            lambda_name = scheduler_params.get("lr_lambda", None)
+            if lambda_name is None:
+                raise ValueError("LambdaLR requires 'lr_lambda' parameter in config YAML")
+            lr_lambda_func = get_func_from_string(
+                module_string="deep4production.deep.schedulers",
+                func_string=lambda_name,
+            )
+            lr_lambda = partial(lr_lambda_func, **scheduler_kwargs)
+            scheduler = scheduler_func(optimizer, lr_lambda=lr_lambda)
+        else:
+            scheduler = scheduler_func(optimizer, **scheduler_kwargs)
+        logger.info("Loaded scheduler: %s", scheduler_type)
+        return scheduler
+
+    def _resume_from_checkpoint(
+        self,
+        saving_params: dict,
+        model: torch.nn.Module,
+        optimizer: torch.optim.Optimizer,
+        scheduler: torch.optim.lr_scheduler.LRScheduler | None,
+        state: _TrainingState,
+        metric_setup: _MetricsSetup,
+    ) -> None:
+        """
+        Restore the model, optimizer, scheduler and training state from ``resume_checkpoint``.
+
+        Parameters
+        ----------
+        saving_params : dict
+            The ``saving_params`` block. ``resume_checkpoint`` is a file name in
+            the models folder; nothing is done when it is not set.
+
+        model : torch.nn.Module
+            Model (possibly wrapped); the weights are loaded into the unwrapped
+            module so the saved keys match.
+
+        optimizer : torch.optim.Optimizer
+            Optimizer to restore.
+
+        scheduler : torch.optim.lr_scheduler.LRScheduler or None
+            Scheduler to restore.
+
+        state : _TrainingState
+            Training state, updated in place.
+
+        metric_setup : _MetricsSetup
+            Training-time metrics of the run.
+
+        Returns
+        -------
+        None
+
+        Notes
+        -----
+        A missing checkpoint file only logs a warning, and training starts from
+        scratch. Checkpoints are written at the end of an epoch, so training
+        continues at the epoch after the stored ``epoch``; ``epoch_ref`` keeps the
+        stored epoch for the cadence of ``save_every_n_epochs``.
+
+        Checkpoints store the loss of every epoch and the best validation loss
+        (``best_val_loss``). Older checkpoints kept only the last 100 losses and
+        no ``best_val_loss``: their lists are padded at the front with NaN so
+        the list index is the epoch again (with a warning), and the best
+        validation loss falls back to the lowest stored one. See
+        ``_restore_best_val_loss`` for the early-stopping counter. With
+        training-time metrics, ``_restore_metrics_state`` then sets both from
+        the stored metrics history.
+        """
+        if saving_params.get("resume_checkpoint", None) is None:
+            return
+        path_checkpoint = f"{self.model_dir}/{saving_params['resume_checkpoint']}"
+        if not os.path.exists(path_checkpoint):
+            if self._is_main:
+                logger.warning(
+                    "Checkpoint specified for resuming training not found at %s; "
+                    "starting from scratch.",
+                    path_checkpoint,
+                )
+            return
+
+        if self._is_main:
+            logger.info("Resuming training from checkpoint: %s", path_checkpoint)
+        checkpoint = resume_model(
+            path=path_checkpoint,
+            model=unwrap_model(model),
+            optimizer=optimizer,
+            scheduler=scheduler,
+        )
+        state.epoch_ref = checkpoint["epoch"]
+        state.epoch_init = checkpoint["epoch"] + 1
+        state.step_ref = state.global_step = checkpoint["global_step"]
+        # Checkpoints without validation store None instead of an empty list.
+        num_done = checkpoint["epoch"] + 1
+        stored_train = checkpoint.get("train_losses") or []
+        stored_valid = checkpoint.get("valid_losses") or []
+        state.train_losses = self._pad_loss_history(stored_train, num_done)
+        state.valid_losses = (
+            self._pad_loss_history(stored_valid, num_done) if stored_valid else []
+        )
+        num_stored = min(len(stored_train), len(stored_valid or stored_train))
+        if num_stored < num_done and self._is_main:
+            logger.warning(
+                "The checkpoint holds the losses of the last %d of %d epochs: the "
+                "early loss history is not available in this checkpoint. The "
+                "missing epochs are set to NaN.",
+                num_stored,
+                num_done,
+            )
+        if state.valid_losses:
+            self._restore_best_val_loss(state, checkpoint.get("best_val_loss", None))
+        if metric_setup.metrics and checkpoint.get("metrics_history"):
+            self._restore_metrics_state(state, checkpoint["metrics_history"])
+        if self._is_main:
+            logger.info(
+                "Resume training: checkpoint=%s last completed epoch=%d "
+                "global_step=%d; continuing at epoch %d",
+                path_checkpoint,
+                state.epoch_ref,
+                state.global_step,
+                state.epoch_init,
+            )
+
+    @staticmethod
+    def _pad_loss_history(losses: list[float], num_epochs: int) -> list[float]:
+        """
+        Pad a resumed loss history at the front so its index is the epoch.
+
+        Parameters
+        ----------
+        losses : list[float]
+            Losses stored in the checkpoint: the last ``len(losses)`` epochs.
+
+        num_epochs : int
+            Number of epochs completed by the checkpoint (its ``epoch`` + 1).
+
+        Returns
+        -------
+        list[float]
+            A new list of length ``max(num_epochs, len(losses))``: the stored
+            losses preceded by NaN for the epochs they do not cover.
+        """
+        missing = num_epochs - len(losses)
+        if missing <= 0:
+            return list(losses)
+        return [float("nan")] * missing + list(losses)
+
+    @staticmethod
+    def _restore_best_val_loss(state: _TrainingState, stored_best: float | None) -> None:
+        """
+        Restore the best validation loss and the early-stopping counter.
+
+        Parameters
+        ----------
+        state : _TrainingState
+            Training state, updated in place. ``valid_losses`` must hold the
+            resumed validation history, indexed by epoch (NaN for the epochs
+            not available).
+
+        stored_best : float or None
+            ``best_val_loss`` stored in the checkpoint, or None for checkpoints
+            written before it was stored.
+
+        Returns
+        -------
+        None
+
+        Notes
+        -----
+        With ``stored_best`` the counter is the number of epochs after the
+        first epoch with that loss, or the length of the history when no epoch
+        has it (e.g. ``inf``, when no epoch met the metric constraints).
+        Without it, the best loss is the lowest entry of the history, ignoring
+        NaN, and the counter is the number of epochs after it; nothing is
+        restored when every entry is NaN.
+        """
+        valid = np.asarray(state.valid_losses, dtype=float)
+        if stored_best is not None:
+            state.best_val_loss = float(stored_best)
+            hits = (
+                np.flatnonzero(valid == state.best_val_loss)
+                if math.isfinite(state.best_val_loss)
+                else np.array([], dtype=int)
+            )
+            state.early_stopping_counter = (
+                len(valid) - 1 - int(hits[0]) if hits.size else len(valid)
+            )
+            return
+        if np.isnan(valid).all():
+            return
+        best_idx = int(np.nanargmin(valid))
+        state.best_val_loss = float(valid[best_idx])
+        state.early_stopping_counter = len(valid) - 1 - best_idx
+
+    @staticmethod
+    def _restore_metrics_state(state: _TrainingState, metrics_history: list[dict]) -> None:
+        """
+        Restore the best epoch and the counters from a resumed metrics history.
+
+        With training-time metrics the best epoch is the one with the lowest
+        validation loss among the epochs that met the constraints.
+
+        Parameters
+        ----------
+        state : _TrainingState
+            Training state, updated in place. ``epoch_init`` must be set: only
+            the rows of the epochs before it (the epochs already trained) are
+            kept.
+
+        metrics_history : list[dict]
+            Metrics history stored in the checkpoint.
+
+        Returns
+        -------
+        None
+        """
+        state.metrics_history = [
+            r for r in metrics_history if r["epoch"] < state.epoch_init
+        ]
+        ok_rows = [r for r in state.metrics_history if r["constraints_ok"]]
+        best_row = min(ok_rows, key=lambda r: r["val_loss"]) if ok_rows else None
+        state.best_val_loss = best_row["val_loss"] if best_row else math.inf
+        state.early_stopping_counter = sum(
+            1
+            for r in state.metrics_history
+            if best_row is None or r["epoch"] > best_row["epoch"]
+        )
+        state.violation_counter = 0
+        for r in reversed(state.metrics_history):
+            if r["constraints_ok"]:
+                break
+            state.violation_counter += 1
+
+    def _log_training_start(self, num_epochs: int, device: str | torch.device) -> None:
+        """
+        Log the start of the training.
+
+        Parameters
+        ----------
+        num_epochs : int
+            Total number of epochs.
+
+        device : str or torch.device
+            Training device.
+
+        Returns
+        -------
+        None
+
+        Notes
+        -----
+        With ``NLLBerGammaLoss``, a ``threshold`` and a predictand normalizer,
+        it also logs that the threshold is compared with the normalized target.
+        """
+        if not self._is_main:
+            return
+        world_tag = f" (DDP, world_size={self._world_size})" if self._distributed else ""
+        logger.info(
+            "Starting training for %d epochs on %s%s",
+            num_epochs,
+            str(device).upper(),
+            world_tag,
+        )
+        threshold = self._loss_threshold()
+        if (
+            self.loss_params.get("name") == "NLLBerGammaLoss"
+            and threshold is not None
+            and self.normalizer_info_y is not None
+        ):
+            logger.info(
+                "NLLBerGammaLoss threshold %s is compared with the normalized "
+                "target, so it is in normalized units, not in physical units.",
+                threshold,
+            )
+
+    def _set_sampler_epoch(self, train_data: TorchDataLoader, epoch: int) -> None:
+        """
+        Reseed the DDP sampler so the shuffled order changes at every epoch.
+
+        Parameters
+        ----------
+        train_data : TorchDataLoader
+            Training data loader.
+
+        epoch : int
+            Current epoch.
+
+        Returns
+        -------
+        None
+        """
+        if self._distributed and hasattr(train_data, "sampler"):
+            sampler = train_data.sampler
+            if isinstance(sampler, DistributedSampler):
+                sampler.set_epoch(epoch)
+
+    def _train_one_epoch(
+        self,
+        model: torch.nn.Module,
+        train_data: TorchDataLoader,
+        optimizer: torch.optim.Optimizer,
+        scheduler: torch.optim.lr_scheduler.LRScheduler | None,
+        ema: EMA | None,
+        loss_function: Callable,
+        device: str | torch.device,
+        grad_clip: float | None,
+        state: _TrainingState,
+        kwargs: dict,
+    ) -> float:
+        """
+        Train the model for one epoch.
+
+        For every batch: forward and backward pass (``model_backprop``),
+        gradient clipping and optimizer/scheduler step, EMA update.
+
+        Parameters
+        ----------
+        model : torch.nn.Module
+            Model to train.
+
+        train_data : TorchDataLoader
+            Training data loader.
+
+        optimizer : torch.optim.Optimizer
+            Optimizer.
+
+        scheduler : torch.optim.lr_scheduler.LRScheduler or None
+            Scheduler, stepped after every optimizer step.
+
+        ema : EMA or None
+            EMA of the weights, updated after every step (needed by diffusion
+            models with a high decay).
+
+        loss_function : Callable
+            Loss function.
+
+        device : str or torch.device
+            Training device.
+
+        grad_clip : float or None
+            Maximum L2 norm of the gradients, or None to not clip.
+
+        state : _TrainingState
+            Training state; ``global_step`` and ``current_lr`` are updated in place.
+
+        kwargs : dict
+            Extra keyword arguments of ``model_backprop``.
+
+        Returns
+        -------
+        float
+            Mean training loss of the epoch, averaged over the DDP ranks.
+        """
+        num_batches = len(train_data)
+        model.train()
+        # Accumulated on the device: one GPU sync (.item()) per epoch.
+        train_loss_sum = torch.zeros((), device=device)
+        for batch_data in train_data:
+            batch_loss = self.model_backprop(
+                model=model,
+                data=batch_data,
+                optimizer=optimizer,
+                loss_function=loss_function,
+                device=device,
+                is_this_training=True,
+                **kwargs,
+            )
+            train_loss_sum = self._accumulate_loss(train_loss_sum, batch_loss, device)
+            state.current_lr = self._optimizer_step(
+                model, optimizer, scheduler, grad_clip, state.current_lr
+            )
+            if ema is not None:
+                ema.update()
+            state.global_step += 1
+        return self._epoch_mean_loss(train_loss_sum, num_batches)
+
+    def _validate_one_epoch(
+        self,
+        model: torch.nn.Module,
+        valid_data: TorchDataLoader | None,
+        optimizer: torch.optim.Optimizer,
+        loss_function: Callable,
+        device: str | torch.device,
+        kwargs: dict,
+    ) -> float | None:
+        """
+        Compute the validation loss of the epoch.
+
+        Parameters
+        ----------
+        model : torch.nn.Module
+            Model to evaluate (set to eval mode).
+
+        valid_data : TorchDataLoader or None
+            Validation data loader.
+
+        optimizer : torch.optim.Optimizer
+            Optimizer (``model_backprop`` resets its gradients).
+
+        loss_function : Callable
+            Loss function.
+
+        device : str or torch.device
+            Training device.
+
+        kwargs : dict
+            Extra keyword arguments of ``model_backprop``.
+
+        Returns
+        -------
+        float or None
+            Mean validation loss, averaged over the DDP ranks, or None without
+            validation data.
+        """
+        if valid_data is None:
+            return None
+        model.eval()
+        with torch.no_grad():
+            num_batches = len(valid_data)
+            val_loss_sum = torch.zeros((), device=device)
+            for batch_data in valid_data:
+                batch_loss = self.model_backprop(
+                    model=model,
+                    data=batch_data,
+                    optimizer=optimizer,
+                    loss_function=loss_function,
+                    device=device,
+                    is_this_training=False,
+                    **kwargs,
+                )
+                val_loss_sum = self._accumulate_loss(val_loss_sum, batch_loss, device)
+            return self._epoch_mean_loss(val_loss_sum, num_batches)
+
+    @staticmethod
+    def _accumulate_loss(
+        loss_sum: torch.Tensor,
+        batch_loss: torch.Tensor | float,
+        device: str | torch.device,
+    ) -> torch.Tensor:
+        """
+        Add a batch loss to the running sum.
+
+        Parameters
+        ----------
+        loss_sum : torch.Tensor
+            Running sum (scalar tensor on the device).
+
+        batch_loss : torch.Tensor or float
+            Loss of the batch. Some trainers return a float (``.item()``).
+
+        device : str or torch.device
+            Device of the running sum.
+
+        Returns
+        -------
+        torch.Tensor
+            Updated running sum.
+        """
+        if not torch.is_tensor(batch_loss):
+            batch_loss = torch.as_tensor(batch_loss, device=device)
+        return loss_sum + batch_loss.detach()
+
+    @staticmethod
+    def _epoch_mean_loss(loss_sum: torch.Tensor, num_batches: int) -> float:
+        """
+        Average the summed loss over the batches and the DDP ranks.
+
+        Parameters
+        ----------
+        loss_sum : torch.Tensor
+            Sum of the batch losses.
+
+        num_batches : int
+            Number of batches.
+
+        Returns
+        -------
+        float
+            Mean loss, identical on every rank.
+        """
+        loss_local = loss_sum / num_batches
+        loss_local = all_reduce_mean(loss_local)
+        return loss_local.item()
+
+    def _optimizer_step(
+        self,
+        model: torch.nn.Module,
+        optimizer: torch.optim.Optimizer,
+        scheduler: torch.optim.lr_scheduler.LRScheduler | None,
+        grad_clip: float | None,
+        current_lr: float,
+    ) -> float:
+        """
+        Clip the gradients and step the optimizer and scheduler (AMP-aware).
+
+        Parameters
+        ----------
+        model : torch.nn.Module
+            Model being trained.
+
+        optimizer : torch.optim.Optimizer
+            Optimizer.
+
+        scheduler : torch.optim.lr_scheduler.LRScheduler or None
+            Scheduler.
+
+        grad_clip : float or None
+            Maximum L2 norm of the gradients, or None to not clip.
+
+        current_lr : float
+            Current learning rate.
+
+        Returns
+        -------
+        float
+            Learning rate after the scheduler step.
+
+        Notes
+        -----
+        With a ``GradScaler`` the gradients are unscaled before clipping, so the
+        clipping sees their real magnitude.
+        """
+        if self._scaler is None:
+            if grad_clip is not None:
+                torch.nn.utils.clip_grad_norm_(model.parameters(), grad_clip)
+            return self.update_params(
+                optimizer=optimizer, lr=current_lr, scheduler=scheduler
+            )
+
+        if grad_clip is not None:
+            self._scaler.unscale_(optimizer)
+            torch.nn.utils.clip_grad_norm_(model.parameters(), grad_clip)
+        self._scaler.step(optimizer)
+        self._scaler.update()
+        if scheduler is not None and not _steps_on_metric(scheduler):
+            scheduler.step()
+            current_lr = scheduler.get_last_lr()[0]
+        return current_lr
+
+    def _score_training_metrics(
+        self,
+        model: torch.nn.Module,
+        metric_setup: _MetricsSetup,
+        state: _TrainingState,
+        epoch: int,
+        train_loss: float,
+        val_loss: float | None,
+        device: str | torch.device,
+    ) -> tuple[bool, list[str], dict]:
+        """
+        Score the training-time metrics of the epoch and check the constraints.
+
+        The epoch row is appended to ``state.metrics_history`` and rank 0
+        rewrites ``<model>_metrics.csv``.
+
+        Parameters
+        ----------
+        model : torch.nn.Module
+            Model to score.
+
+        metric_setup : _MetricsSetup
+            Training-time metrics of the run.
+
+        state : _TrainingState
+            Training state; ``metrics_history`` is updated in place.
+
+        epoch : int
+            Current epoch.
+
+        train_loss : float
+            Training loss of the epoch.
+
+        val_loss : float or None
+            Validation loss of the epoch.
+
+        device : str or torch.device
+            Training device.
+
+        Returns
+        -------
+        bool
+            Whether the epoch met every constraint (True without metrics).
+
+        list[str]
+            Names of the violated constraints.
+
+        dict
+            Metric values by name (empty without metrics).
+        """
+        if not metric_setup.metrics:
+            return True, [], {}
+        metric_values = self._compute_training_metrics(
+            model, metric_setup.metrics, metric_setup.loaders, device
+        )
+        constraints_ok, violated = check_constraints(
+            metric_values, metric_setup.constraints
+        )
+        row = {
+            "epoch": epoch,
+            "train_loss": train_loss,
+            "val_loss": val_loss,
+            **metric_values,
+            "constraints_ok": constraints_ok,
+        }
+        state.metrics_history.append(row)
+        if self._is_main:
+            self._write_metrics_csv(metric_setup.csv_path, state.metrics_history)
+        return constraints_ok, violated, metric_values
+
+    def _compute_training_metrics(
+        self,
+        model: torch.nn.Module,
+        metrics: list,
+        loaders: dict,
+        device: str | torch.device,
+    ) -> dict:
+        """
+        Run one eval pass per split needed by the metrics.
+
+        Parameters
+        ----------
+        model : torch.nn.Module
+            Model to score (set to eval mode).
+
+        metrics : list
+            Metric objects.
+
+        loaders : dict
+            Data loaders by split.
+
+        device : str or torch.device
+            Training device.
+
+        Returns
+        -------
+        dict
+            Merged ``{name: value}`` of every metric.
+        """
         for m in metrics:
             m.reset()
         model.eval()
@@ -883,613 +2447,494 @@ class trainer:
             values.update(m.compute())
         return values
 
-    # -------------------------------------------------------------------------
     @staticmethod
-    def _write_metrics_csv(path, history):
-        """Rewrite ``<model>_metrics.csv`` (one row per epoch) from the full history."""
+    def _write_metrics_csv(path: str, history: list[dict]) -> None:
+        """
+        Rewrite ``<model>_metrics.csv`` (one row per epoch) from the full history.
+
+        Parameters
+        ----------
+        path : str
+            Path of the CSV file.
+
+        history : list[dict]
+            One row per epoch.
+
+        Returns
+        -------
+        None
+        """
         columns = list(dict.fromkeys(k for row in history for k in row))
         with open(os.path.expanduser(path), "w", newline="") as f:
             writer = csv.DictWriter(f, fieldnames=columns)
             writer.writeheader()
             writer.writerows(history)
 
-    # -------------------------------------------------------------------------
-    def update_params(self, optimizer, lr, scheduler=None):
+    @staticmethod
+    def _format_epoch_line(
+        timestamp: str,
+        epoch: int,
+        epoch_time: float,
+        state: _TrainingState,
+        train_loss: float,
+        val_loss: float | None,
+        metric_setup: _MetricsSetup,
+        metric_values: dict,
+        violated: list[str],
+    ) -> str:
         """
-        Updates optimizer and scheduler, returns new learning rate.
-        Purpose: Steps optimizer and scheduler, updates learning rate for training loop.
-        Parameters:
-            optimizer: PyTorch optimizer.
-            lr: Current learning rate.
-            scheduler: Learning rate scheduler (optional).
-        Returns:
-            float: Updated learning rate.
-        """
-        # --- Update optimizer ---
-        optimizer.step()
-        # --- Update scheduler ---
-        if scheduler is not None:
-            scheduler.step()
-            lr = scheduler.get_last_lr()[0]
-        # --- Return ---
-        return lr
+        Build the per-epoch summary line.
 
-    # -------------------------------------------------------------------------
-    def training_loop(
+        Parameters
+        ----------
+        timestamp : str
+            Wall-clock time of the end of the epoch (``[HH:MM:SS]``).
+
+        epoch : int
+            Current epoch.
+
+        epoch_time : float
+            Duration of the epoch, in seconds.
+
+        state : _TrainingState
+            Training state (step and learning rate).
+
+        train_loss : float
+            Training loss of the epoch.
+
+        val_loss : float or None
+            Validation loss of the epoch.
+
+        metric_setup : _MetricsSetup
+            Training-time metrics of the run.
+
+        metric_values : dict
+            Metric values of the epoch.
+
+        violated : list[str]
+            Names of the violated constraints.
+
+        Returns
+        -------
+        str
+            The summary line; the checkpoint notes are appended later.
+        """
+        log_msg = (
+            f"{timestamp} Epoch {epoch:04d} | Step {state.global_step:10d} "
+            f"| Time: {epoch_time:5.2f}s | LR: {state.current_lr:.2e} "
+            f"| Train Loss: {train_loss:.5f}"
+        )
+        if val_loss is not None:
+            log_msg += f" | Val Loss: {val_loss:.5f}"
+        if metric_setup.metrics:
+            log_msg += f" | {summarize(metric_setup.metrics, metric_values)}"
+            if violated:
+                log_msg += f" (over: {', '.join(violated)})"
+        return log_msg
+
+    def _check_early_stopping(
         self,
-        training_params: dict,
-        saving_params: dict,
+        state: _TrainingState,
+        epoch: int,
+        val_loss: float | None,
+        constraints_ok: bool,
+        patience: int | None,
+        metric_setup: _MetricsSetup,
+        metric_values: dict,
+        metadata: dict | None,
+        timestamp: str,
+    ) -> tuple[bool, bool]:
+        """
+        Update the best epoch and the early-stopping counter.
+
+        With validation data the best epoch is always tracked, so the best
+        checkpoint is written with or without early stopping; ``patience`` only
+        decides whether the training stops. Without validation data nothing is
+        done.
+
+        Parameters
+        ----------
+        state : _TrainingState
+            Training state; ``best_val_loss`` and ``early_stopping_counter`` are
+            updated in place.
+
+        epoch : int
+            Current epoch.
+
+        val_loss : float or None
+            Validation loss of the epoch, or None without validation data.
+
+        constraints_ok : bool
+            Whether the epoch met the metric constraints. A violating epoch
+            cannot become the best one.
+
+        patience : int or None
+            ``patience_early_stopping``, or None to never stop early. The best
+            epoch is tracked in both cases.
+
+        metric_setup : _MetricsSetup
+            Training-time metrics of the run.
+
+        metric_values : dict
+            Metric values of the epoch.
+
+        metadata : dict or None
+            Checkpoint metadata. With metrics, the selection of the best epoch
+            is stored under ``"selection"`` (modified in place).
+
+        timestamp : str
+            Wall-clock time used in the log message.
+
+        Returns
+        -------
+        bool
+            Whether this epoch is the new best one (its checkpoint is saved).
+
+        bool
+            Whether the training has to stop (always False without ``patience``).
+        """
+        if val_loss is None:
+            return False, False
+
+        if val_loss < state.best_val_loss and constraints_ok:
+            state.best_val_loss = val_loss
+            state.early_stopping_counter = 0
+            if metric_setup.metrics and metadata is not None:
+                metadata["selection"] = {
+                    "constraints": metric_setup.constraints,
+                    "epoch_best": epoch,
+                    "val_loss": val_loss,
+                    "values_at_best": metric_values,
+                }
+            return True, False
+
+        state.early_stopping_counter += 1
+        if patience is None or state.early_stopping_counter < patience:
+            return False, False
+        if self._is_main:
+            logger.info(
+                "[%s] Early stopping triggered at epoch %04d (%d epochs without "
+                "improvement).",
+                timestamp,
+                epoch,
+                state.early_stopping_counter,
+            )
+        return False, True
+
+    def _constraints_exhausted(
+        self,
+        state: _TrainingState,
+        metric_setup: _MetricsSetup,
+        constraints_ok: bool,
+        violated: list[str],
+        log_msg: str,
+        timestamp: str,
+    ) -> bool:
+        """
+        Check whether the metric constraints stayed violated for too long.
+
+        Parameters
+        ----------
+        state : _TrainingState
+            Training state; ``violation_counter`` is updated in place.
+
+        metric_setup : _MetricsSetup
+            Training-time metrics of the run.
+
+        constraints_ok : bool
+            Whether the epoch met the constraints.
+
+        violated : list[str]
+            Names of the violated constraints.
+
+        log_msg : str
+            Summary line of the epoch, logged before stopping.
+
+        timestamp : str
+            Wall-clock time used in the log message.
+
+        Returns
+        -------
+        bool
+            True when ``constraint_patience`` consecutive epochs violated the
+            constraints and the training has to stop.
+        """
+        if not metric_setup.metrics or metric_setup.constraint_patience is None:
+            return False
+        state.violation_counter = 0 if constraints_ok else state.violation_counter + 1
+        if state.violation_counter < metric_setup.constraint_patience:
+            return False
+        if self._is_main:
+            logger.info("%s", log_msg)
+            logger.info(
+                "[%s] Constraint(s) %s violated for %d consecutive epochs: stopping.",
+                timestamp,
+                ", ".join(violated),
+                state.violation_counter,
+            )
+        return True
+
+    def _checkpoint_kwargs(
+        self,
         model: torch.nn.Module,
-        loss_function,
-        device,
-        train_data: torch.utils.data.DataLoader,
-        valid_data: torch.utils.data.DataLoader = None,
-        ema_decay: float = None,
-        metadata: dict = None,
-        kwargs: dict = {},
+        optimizer: torch.optim.Optimizer,
+        scheduler: torch.optim.lr_scheduler.LRScheduler | None,
+        state: _TrainingState,
+        epoch: int,
+        valid_data: TorchDataLoader | None,
+        metadata: dict | None,
+        metric_setup: _MetricsSetup,
     ) -> dict:
         """
-        Runs the main training loop, handles optimizer, scheduler, early stopping, model saving, MLflow logging, and diagnostics.
+        Collect the keyword arguments of ``save_model`` for this epoch.
 
-        Purpose:
-            Orchestrates the full training process, including validation, early stopping, model saving, and MLflow integration.
+        Parameters
+        ----------
+        model : torch.nn.Module
+            Model (possibly wrapped). The unwrapped module is saved, so the keys
+            of the state dict carry no ``module.`` prefix.
 
-        Parameters:
-            training_params (dict): Training configuration (epochs, optimizer, scheduler, etc).
-            saving_params (dict): Model saving configuration.
-            model (torch.nn.Module): Model to train.
-            loss_function: Loss function callable.
-            device: Device string ('cpu' or 'cuda').
-            train_data: Training DataLoader.
-            valid_data: Validation DataLoader (optional).
-            ema_decay (float, optional): EMA decay rate.
-            metadata (dict, optional): Metadata dictionary.
-            kwargs (dict, optional): Additional arguments.
-        Returns:
-            tuple: (train_losses, valid_losses)
+        optimizer : torch.optim.Optimizer
+            Optimizer.
+
+        scheduler : torch.optim.lr_scheduler.LRScheduler or None
+            Scheduler.
+
+        state : _TrainingState
+            Training state.
+
+        epoch : int
+            Current epoch.
+
+        valid_data : TorchDataLoader or None
+            Validation data loader.
+
+        metadata : dict or None
+            Checkpoint metadata.
+
+        metric_setup : _MetricsSetup
+            Training-time metrics of the run.
+
+        Returns
+        -------
+        dict
+            Keyword arguments of ``save_model`` (everything but ``path``). The
+            ``extra`` entries are ``best_val_loss`` (with validation data: the
+            best validation loss so far, this epoch included) and
+            ``metrics_history`` (with training-time metrics).
         """
-        # --- Get some training parameters ------------------------------------------------
-        num_epochs = training_params["num_epochs"]
-        patience_early_stopping = training_params.get("patience_early_stopping", None)
-        grad_clip = training_params.get(
-            "grad_clip", None
-        )  # L2-norm clip applied after backward()
+        extra = {}
+        if valid_data is not None:
+            extra["best_val_loss"] = state.best_val_loss
+        if metric_setup.metrics:
+            extra["metrics_history"] = state.metrics_history
+        return {
+            "epoch": epoch,
+            "global_step": state.global_step,
+            "train_losses": state.train_losses,
+            "valid_losses": state.valid_losses if valid_data else None,
+            "model": unwrap_model(model),
+            "optimizer": optimizer,
+            "scheduler": scheduler if scheduler else None,
+            "metadata": metadata,
+            "extra": extra or None,
+        }
 
-        # --- Model to device ------------------------------------------------
-        model = model.to(device)
-        # GPU-side normalizers travel with the model.
-        if self.norm_x is not None:
-            self.norm_x = self.norm_x.to(device)
-        if self.norm_y is not None:
-            self.norm_y = self.norm_y.to(device)
-        if self.norm_f is not None:
-            self.norm_f = self.norm_f.to(device)
-        model_size = sum(p.numel() for p in model.parameters())
-        model_mb = model_size * 4 / (1024**2)  # float32 = 4 bytes
+    def _save_checkpoints(
+        self,
+        kwargs_save: dict,
+        ema: EMA | None,
+        saving_params: dict,
+        valid_data: TorchDataLoader | None,
+        state: _TrainingState,
+        epoch: int,
+        is_best: bool,
+    ) -> str:
+        """
+        Write the best and periodic (epoch and step) checkpoints of the epoch.
+
+        Parameters
+        ----------
+        kwargs_save : dict
+            Keyword arguments of ``save_model``.
+
+        ema : EMA or None
+            EMA of the weights. Its weights are applied before saving and the
+            training weights are restored afterwards.
+
+        saving_params : dict
+            The ``saving_params`` block (``save_every_n_epochs``,
+            ``save_every_n_steps``).
+
+        valid_data : TorchDataLoader or None
+            Validation data loader.
+
+        state : _TrainingState
+            Training state; ``epoch_ref`` and ``step_ref`` are updated in place.
+
+        epoch : int
+            Current epoch.
+
+        is_best : bool
+            Whether this epoch is the new best one.
+
+        Returns
+        -------
+        str
+            Notes appended to the epoch summary line.
+
+        Notes
+        -----
+        Only rank 0 writes files and applies the EMA weights. Without validation
+        data at least one of ``save_every_n_epochs`` and ``save_every_n_steps``
+        is required.
+        """
+        if ema is not None and self._is_main:
+            ema.apply_shadow()
+
+        save_every_n_epochs = saving_params.get("save_every_n_epochs", None)
+        save_every_n_steps = saving_params.get("save_every_n_steps", None)
+        if (
+            valid_data is None
+            and save_every_n_epochs is None
+            and save_every_n_steps is None
+        ):
+            raise ValueError(
+                "If no validation data is provided, please specify "
+                "'save_every_n_epochs' and/or 'save_every_n_steps' in 'saving_params' "
+                "to determine when to save the model."
+            )
+
+        log_suffix = ""
+        if is_best:
+            self._write_checkpoint(f"{self.model_path[:-3]}_best.pt", kwargs_save)
+            log_suffix += " | model saved (best)"
+
+        if (
+            save_every_n_epochs is not None
+            and epoch - state.epoch_ref >= save_every_n_epochs
+        ):
+            self._write_checkpoint(
+                f"{self.model_path[:-3]}_epoch{epoch}.pt", kwargs_save
+            )
+            log_suffix += " | model saved (epoch)"
+            state.epoch_ref = epoch
+
+        if (
+            save_every_n_steps is not None
+            and state.global_step - state.step_ref >= save_every_n_steps
+        ):
+            self._write_checkpoint(
+                f"{self.model_path[:-3]}_step{state.global_step}.pt", kwargs_save
+            )
+            log_suffix += " | model saved (step)"
+            state.step_ref = state.global_step
+
+        if ema is not None and self._is_main:
+            ema.restore()
+        return log_suffix
+
+    def _write_checkpoint(self, path: str, kwargs_save: dict) -> None:
+        """
+        Save a checkpoint on rank 0.
+
+        Parameters
+        ----------
+        path : str
+            Path of the checkpoint (``~`` is expanded).
+
+        kwargs_save : dict
+            Keyword arguments of ``save_model``.
+
+        Returns
+        -------
+        None
+        """
         if self._is_main:
-            log.info("Model parameters: %s (%.2f MB)", f"{model_size:,}", model_mb)
+            save_model(path=os.path.expanduser(path), **kwargs_save)
 
-        # --- DDP wrap (after .to(device) so the buckets live on the right GPU) ---
-        # find_unused_parameters defaults to False — flip it via
-        # training_params.ddp_find_unused_parameters: true for graphs where
-        # not every forward touches every parameter.
-        if self._distributed:
-            find_unused = bool(training_params.get("ddp_find_unused_parameters", False))
-            model = DDP(
-                model,
-                device_ids=[self._local_rank],
-                output_device=self._local_rank,
-                find_unused_parameters=find_unused,
+    # Monitoring helpers
+
+    def _monitor_predict(self, model: torch.nn.Module, kwargs_save: dict) -> xr.Dataset:
+        """
+        Predict the validation period for the tracker diagnostics.
+
+        Parameters
+        ----------
+        model : torch.nn.Module
+            Model to predict with (set to eval mode).
+
+        kwargs_save : dict
+            Keyword arguments of ``save_model``, used to write the placeholder
+            checkpoint that carries the metadata.
+
+        Returns
+        -------
+        xr.Dataset
+            Prediction over the validation period. The ground truth is
+            ``self.tgt_monitor``.
+
+        Notes
+        -----
+        The downscaler is built on the first call, from a placeholder checkpoint
+        (``modelPlaceholder_monitor.pt``), and reused on later epochs.
+        """
+        if self._monitor_runner is None:
+            path_placeholder = f"{self.model_dir}/modelPlaceholder_monitor.pt"
+            save_model(path=os.path.expanduser(path_placeholder), **kwargs_save)
+            self._monitor_runner = self.d4p_func(
+                id_dir=self.id_dir,
+                input_data=self.input_data,
+                forcing_data=self.forcing_data,
+                model_file="modelPlaceholder_monitor.pt",
+                graph=self.graph_loc,
             )
-
-        # --- torch.compile (optional) ----------------------------------------
-        # Triggered by `training_params.compile: true` (default mode) or a
-        # mode string e.g. "reduce-overhead" (CUDA graphs, best for fixed-shape
-        # small batches) or "max-autotune" (aggressive, very long first epoch).
-        # The compiled model exposes the same .state_dict() interface, so
-        # checkpointing is unaffected. First epoch will be slow (kernel
-        # compilation); subsequent epochs get the full speedup.
-        compile_cfg = training_params.get("compile", False)
-        if compile_cfg:
-            if not hasattr(torch, "compile"):
-                log.warning(
-                    "torch.compile requires PyTorch >= 2.0; skipping (upgrade to benefit)."
-                )
-            else:
-                compile_mode = (
-                    compile_cfg if isinstance(compile_cfg, str) else "default"
-                )
-                model = torch.compile(model, mode=compile_mode)
-                log.info(
-                    "Model compiled (mode=%s); first epoch will be slow (kernel compilation).",
-                    compile_mode,
-                )
-
-        # --- Early stopping setup ------------------------------------------------
-        best_val_loss = math.inf
-        early_stopping_counter = 0
-        use_early_stopping = patience_early_stopping is not None
-
-        # --- Training-time metrics (training_params.metrics, utils/metrics.py) ----
-        # Scored every epoch in eval mode; epochs violating `constraints` never
-        # become the best checkpoint, and `constraint_patience` consecutive
-        # violations stop training.
-        metrics_cfg = training_params.get("metrics") or {}
-        metrics = build_metrics(metrics_cfg.get("monitor"), self.metadata_dict["vars_y"])
-        constraints = metrics_cfg.get("constraints") or {}
-        constraint_patience = metrics_cfg.get("constraint_patience", None)
-        metric_loaders, metrics_history = {}, []
-        violation_counter = 0
-        metrics_csv = f"{self.model_path[:-3]}_metrics.csv"
-        if constraints and not metrics:
-            raise ValueError("training_params.metrics.constraints needs training_params.metrics.monitor.")
-        if metrics:
-            self._check_metrics_support()
-            if valid_data is None:
-                raise ValueError("training_params.metrics needs a validation_period.")
-            metric_loaders["validation"] = valid_data
-            if any("train" in m.splits for m in metrics):
-                n_train = metrics_cfg.get("train_subset_size") or len(valid_data.dataset)
-                metric_loaders["train"] = self._build_train_eval_loader(train_data, n_train)
-
-        # --- Loss tracking --------------------------------------------------------
-        train_losses = []
-        valid_losses = []
-
-        # --- Optimizer ------------------------------------------
-        optimizer_params = training_params.get("optimizer_params", {})
-        optimizer = torch.optim.Adam(model.parameters(), **optimizer_params)
-        current_lr = optimizer_params["lr"]
-        global_step = 0  # Number of samples processed so far during training
-        epoch_ref = 0  # Relevant for saving model every n epochs
-        step_ref = 0  # Relevant for saving model every n steps
-
-        # --- Learning rate scheduler ------------------------------------------
-        scheduler = None
-        scheduler_params = training_params.get("scheduler_params", None)
-        if scheduler_params is not None:
-            # Get scheduler function selected in YAML from "torch.optim.lr_scheduler"
-            scheduler_type = scheduler_params["type"]
-            scheduler_func = get_func_from_string(
-                module_string="torch.optim.lr_scheduler", func_string=scheduler_type
-            )
-            scheduler_kwargs = scheduler_params.get("kwargs", None)
-            # Handle LambdaLR separately (needs a callable)
-            if scheduler_type == "LambdaLR":
-                lambda_name = scheduler_params.get("lr_lambda", None)
-                if lambda_name is None:
-                    raise ValueError(
-                        "LambdaLR requires 'lr_lambda' parameter in config YAML"
-                    )
-                lr_lambda_func = get_func_from_string(
-                    module_string="deep4production.deep.schedulers",
-                    func_string=lambda_name,
-                )
-                lr_lambda = partial(
-                    lr_lambda_func, **scheduler_kwargs
-                )  # Use functools.partial to freeze parameters
-                # Instantiate scheduler properly
-                scheduler = scheduler_func(optimizer, lr_lambda=lr_lambda)
-            else:  # All other schedulers
-                scheduler = scheduler_func(optimizer, **scheduler_kwargs)
-            log.info("Loaded scheduler: %s", scheduler_type)
-
-        # --- Resume training from a pretrained checkpoint? ------------------------------------------
-        epoch_init = 0
-        if saving_params.get("resume_checkpoint", None) is not None:
-            path_checkpoint = f"{self.model_dir}/{saving_params["resume_checkpoint"]}"
-            if os.path.exists(path_checkpoint):
-                if self._is_main:
-                    log.info("Resuming training from checkpoint: %s", path_checkpoint)
-                # Load into the unwrapped module so the saved (DDP-stripped)
-                # state_dict keys match.
-                checkpoint = resume_model(
-                    path=path_checkpoint,
-                    model=unwrap_model(model),
-                    optimizer=optimizer,
-                    scheduler=scheduler,
-                )
-                epoch_init = epoch_ref = epoch = checkpoint["epoch"]
-                step_ref = global_step = checkpoint["global_step"]
-                # ``save_model`` stores only the last 100 entries, and writes
-                # ``None`` (not []) for the validation losses when there is no
-                # validation set, so normalize both to lists here.
-                train_losses = checkpoint.get("train_losses") or []
-                valid_losses = checkpoint.get("valid_losses") or []
-                if valid_losses:
-                    valid_losses_arr = np.array(valid_losses)
-                    best_val_loss = float(np.min(valid_losses_arr))
-                    # The index of the minimum is a position INSIDE the stored
-                    # window, not an absolute epoch number. The early-stopping
-                    # counter is how many epochs separate the best entry from the
-                    # end of the window; computing it as ``epoch - argmin`` makes
-                    # the counter blow up once training passes 100 epochs (e.g.
-                    # 228 - 99 = 129) and early stopping fires on the very first
-                    # resumed epoch.
-                    early_stopping_counter = (
-                        len(valid_losses_arr) - 1 - int(np.argmin(valid_losses_arr))
-                    )
-                # With training-time metrics, the best epoch is the lowest validation
-                # loss among the epochs that met the constraints.
-                if metrics and checkpoint.get("metrics_history"):
-                    metrics_history = [r for r in checkpoint["metrics_history"] if r["epoch"] < epoch_init]
-                    ok_rows = [r for r in metrics_history if r["constraints_ok"]]
-                    best_row = min(ok_rows, key=lambda r: r["val_loss"]) if ok_rows else None
-                    best_val_loss = best_row["val_loss"] if best_row else math.inf
-                    early_stopping_counter = sum(
-                        1 for r in metrics_history if best_row is None or r["epoch"] > best_row["epoch"]
-                    )
-                    violation_counter = 0
-                    for r in reversed(metrics_history):
-                        if r["constraints_ok"]:
-                            break
-                        violation_counter += 1
-                if self._is_main:
-                    log.info(
-                        "Resume training: checkpoint=%s epoch=%d global_step=%d",
-                        path_checkpoint,
-                        epoch,
-                        global_step,
-                    )
-            else:
-                if self._is_main:
-                    log.warning(
-                        "Checkpoint specified for resuming training not found at %s; starting from scratch.",
-                        path_checkpoint,
-                    )
-
-        # --- Ensemble Model Averaging (EMA) parameters ------------------------------------------
-        # Build EMA against the underlying module so shadow keys do not carry
-        # the DDP ``module.`` prefix; this also keeps EMA cheap (only one rank
-        # would actually need it, but identical inputs → identical outputs).
-        ema = None
-        if ema_decay is not None:
-            ema = EMA(unwrap_model(model), decay=ema_decay, device=device)
-
-        # Best-checkpoint bookkeeping (referenced by the end-of-training monitor
-        # hook even if no best checkpoint is ever written).
-        epoch_best = 0
-        path_save_final = None
-
-        # --- Loop over epochs ------------------------------------------
-        if self._is_main:
-            world_tag = (
-                f" (DDP, world_size={self._world_size})" if self._distributed else ""
-            )
-            log.info(
-                "Starting training for %d epochs on %s%s",
-                num_epochs,
-                str(device).upper(),
-                world_tag,
-            )
-        for epoch in range(epoch_init, num_epochs):
-            epoch_start = time.time()
-
-            # --- DDP: re-seed the sampler so each rank gets a different shard
-            # of the shuffled order at every epoch.
-            if self._distributed and hasattr(train_data, "sampler"):
-                sampler = train_data.sampler
-                if isinstance(sampler, DistributedSampler):
-                    sampler.set_epoch(epoch)
-
-            # -----------------------------------------------------------------------------------------
-            # --- Training phase: Loop over batches ---------------------------------------------------
-            num_batches = len(train_data)
-            model.train()
-            # Accumulate loss as a tensor on-device so we don't sync to the CPU
-            # every batch (.item() forces a GPU→CPU wait). One .item() call per
-            # epoch below is enough.
-            train_loss_sum = torch.zeros((), device=device)
-            for batch_data in train_data:
-                batch_loss = self.model_backprop(
-                    model=model,
-                    data=batch_data,
-                    optimizer=optimizer,
-                    loss_function=loss_function,
-                    device=device,
-                    is_this_training=True,
-                    **kwargs,
-                )
-                # Accept either a tensor (new base/SongUNet path) or a scalar
-                # (subclasses still returning .item()) — keep accumulation generic.
-                if not torch.is_tensor(batch_loss):
-                    batch_loss = torch.as_tensor(batch_loss, device=device)
-                train_loss_sum = train_loss_sum + batch_loss.detach()
-
-                # --- Gradient clipping + optimizer step (AMP-aware) ---
-                if self._scaler is not None:
-                    # Unscale gradients in place before clipping so clip_grad_norm_
-                    # sees real gradient magnitudes.
-                    if grad_clip is not None:
-                        self._scaler.unscale_(optimizer)
-                        torch.nn.utils.clip_grad_norm_(model.parameters(), grad_clip)
-                    self._scaler.step(optimizer)
-                    self._scaler.update()
-                    if scheduler is not None:
-                        scheduler.step()
-                        current_lr = scheduler.get_last_lr()[0]
-                else:
-                    if grad_clip is not None:
-                        torch.nn.utils.clip_grad_norm_(model.parameters(), grad_clip)
-                    # --- Scheduler: Update learning rate, and optimizer and loss ---
-                    current_lr = self.update_params(
-                        optimizer=optimizer, lr=current_lr, scheduler=scheduler
-                    )
-
-                # --- Update EMA per step (required for diffusion models with high decay) ---
-                if ema is not None:
-                    ema.update()
-
-                global_step += 1
-
-            # --- Store training loss ---
-            train_loss_local = train_loss_sum / num_batches
-            # All-reduce average across ranks so every process has the same
-            # epoch loss (drives early stopping and logging consistently).
-            train_loss_local = all_reduce_mean(train_loss_local)
-            train_loss = train_loss_local.item()  # one sync per epoch
-            train_losses.append(train_loss)
-
-            # --- Adaptive per-channel loss-weight update (e.g. DWA) ---------------
-            # Loss functions that adapt their per-channel weights from the epoch's
-            # training losses (e.g. DWAWeightedMseLoss) refresh them here, once per
-            # epoch. No-op for every other loss (guarded by hasattr).
-            if hasattr(loss_function, "on_epoch_end"):
-                loss_function.on_epoch_end(epoch=epoch)
-
-            # -----------------------------------------------------------------------------------------
-            # --- Validation phase: Loop over batches -------------------------------------------------
-            val_loss = None
-            if valid_data is not None:
-                model.eval()
-                with torch.no_grad():
-                    num_batches = len(valid_data)
-                    val_loss_sum = torch.zeros((), device=device)
-                    for batch_data in valid_data:
-                        batch_loss = self.model_backprop(
-                            model=model,
-                            data=batch_data,
-                            optimizer=optimizer,
-                            loss_function=loss_function,
-                            device=device,
-                            is_this_training=False,
-                            **kwargs,
-                        )
-                        if not torch.is_tensor(batch_loss):
-                            batch_loss = torch.as_tensor(batch_loss, device=device)
-                        val_loss_sum = val_loss_sum + batch_loss.detach()
-                    val_loss_local = val_loss_sum / num_batches
-                    val_loss_local = all_reduce_mean(val_loss_local)
-                    val_loss = val_loss_local.item()
-                valid_losses.append(val_loss)
-
-            # --- Training-time metrics + constraints --------------------------
-            constraints_ok, violated, metric_values = True, [], {}
-            if metrics:
-                metric_values = self._compute_training_metrics(model, metrics, metric_loaders, device)
-                constraints_ok, violated = check_constraints(metric_values, constraints)
-                row = {"epoch": epoch, "train_loss": train_loss, "val_loss": val_loss,
-                       **metric_values, "constraints_ok": constraints_ok}
-                metrics_history.append(row)
-                self.monitor.log_metrics(epoch, metric_values)
-                if self._is_main:
-                    self._write_metrics_csv(metrics_csv, metrics_history)
-
-            # --- Monitoring: record epoch losses (backend-agnostic) -----------
-            # No-op on non-main ranks; MLflow logs the scalars, d4p-tracker
-            # refreshes its losses.csv (the figure renders with the snapshot).
-            self.monitor.log_losses(
-                epoch,
-                train_losses,
-                valid_losses if valid_data is not None else None,
-            )
-
-            # --- Compute epoch time -----------------------------------------------
-            epoch_time = np.round(time.time() - epoch_start, 2)
-
-            # --- Build log message -------------------------------------------------
-            timestamp = time.strftime("[%H:%M:%S]")
-            log_msg = (
-                f"{timestamp} Epoch {epoch:04d} | Step {global_step:10d} | Time: {epoch_time:5.2f}s "
-                f"| LR: {current_lr:.2e} | Train Loss: {train_loss:.5f}"
-            )
-            if val_loss is not None:
-                log_msg += f" | Val Loss: {val_loss:.5f}"
-            if metrics:
-                log_msg += f" | {summarize(metrics, metric_values)}"
-                if violated:
-                    log_msg += f" (over: {', '.join(violated)})"
-
-            # --- Early stopping ----------------------------------
-            # An epoch violating a metric constraint cannot become the best one.
-            save_model_or_not = False
-            if use_early_stopping and val_loss is not None:
-                if val_loss < best_val_loss and constraints_ok:
-                    best_val_loss = val_loss
-                    early_stopping_counter = 0
-                    save_model_or_not = True
-                    if metrics and metadata is not None:
-                        metadata["selection"] = {
-                            "constraints": constraints,
-                            "epoch_best": epoch,
-                            "val_loss": val_loss,
-                            "values_at_best": metric_values,
-                        }
-                else:
-                    early_stopping_counter += 1
-                    if early_stopping_counter >= patience_early_stopping:
-                        if self._is_main:
-                            log.info(
-                                "[%s] Early stopping triggered after %d epochs.",
-                                timestamp,
-                                epoch,
-                            )
-                        break
-
-            # --- Stop when the metric constraints stay violated ----------------
-            if metrics and constraint_patience is not None:
-                violation_counter = 0 if constraints_ok else violation_counter + 1
-                if violation_counter >= constraint_patience:
-                    if self._is_main:
-                        log.info("%s", log_msg)
-                        log.info(
-                            "[%s] Constraint(s) %s violated for %d consecutive epochs: stopping.",
-                            timestamp,
-                            ", ".join(violated),
-                            violation_counter,
-                        )
-                    break
-
-            # --- Save model (general info & checks) ----------------------------------
-            # If EMA is active, apply shadow weights before ALL save calls so every
-            # checkpoint contains the temporally-smoothed weights (crucial for
-            # diffusion samplers). Restore training weights afterwards so the
-            # optimizer can continue using them.
-            # In DDP only rank 0 writes to disk; all ranks share filesystem and
-            # parameters are synchronized, so a single writer is sufficient.
-            if ema is not None and self._is_main:
-                ema.apply_shadow()
-            # Always save the *unwrapped* module so the resulting state_dict
-            # has no ``module.`` prefix and can be loaded by inference code
-            # (or single-GPU training) without modification.
-            kwargs_save = {
-                "epoch": epoch,
-                "global_step": global_step,
-                "train_losses": train_losses,
-                "valid_losses": valid_losses if valid_data else None,
-                "model": unwrap_model(model),
-                "optimizer": optimizer,
-                "scheduler": scheduler if scheduler else None,
-                "metadata": metadata,
-                "extra": {"metrics_history": metrics_history} if metrics else None,
-            }
-            if (
-                valid_data is None
-                and saving_params.get("save_every_n_epochs", None) is None
-                and saving_params.get("save_every_n_steps", None) is None
-            ):
-                raise ValueError(
-                    "If no validation data is provided, please specify 'save_every_n_epochs' and/or 'save_every_n_steps' in 'saving_params' to determine when to save the model."
-                )
-            # --- Save model (best) ----------------------------------
-            if save_model_or_not:
-                path_save_final = f"{self.model_path[:-3]}_best.pt"
-                if self._is_main:
-                    save_model(path=os.path.expanduser(path_save_final), **kwargs_save)
-                log_msg += " | 💾 model saved (best)"
-                epoch_best = epoch
-
-            # --- Save model also every n epochs? ----------------------------------
-            if saving_params.get("save_every_n_epochs", None) is not None:
-                save_epoch_interval = epoch - epoch_ref
-                if save_epoch_interval >= saving_params["save_every_n_epochs"]:
-                    path_save_per_epoch = f"{self.model_path[:-3]}_epoch{epoch}.pt"
-                    if self._is_main:
-                        save_model(
-                            path=os.path.expanduser(path_save_per_epoch), **kwargs_save
-                        )
-                    log_msg += " | 💾 model saved (epoch)"
-                    epoch_ref = epoch
-
-            # --- Save model also every n steps? ----------------------------------
-            # (Historically gated on an active MLflow run; preserved via the
-            # monitor's ``logs_checkpoints`` flag.)
-            if self.monitor.logs_checkpoints:
-                if saving_params.get("save_every_n_steps", None) is not None:
-                    save_step_interval = global_step - step_ref
-                    if save_step_interval >= saving_params["save_every_n_steps"]:
-                        path_save_per_step = (
-                            f"{self.model_path[:-3]}_step{global_step}.pt"
-                        )
-                        if self._is_main:
-                            save_model(
-                                path=os.path.expanduser(path_save_per_step),
-                                **kwargs_save,
-                            )
-                        log_msg += " | 💾 model saved (step)"
-                        step_ref = global_step
-
-            # --- Save + log a checkpoint artifact at the backend's cadence -------
-            if self.monitor.should_save_checkpoint(epoch):
-                path_save_ckpt = f"{self.model_path[:-3]}_epoch{epoch}_mlflow.pt"
-                if self._is_main:
-                    save_model(path=os.path.expanduser(path_save_ckpt), **kwargs_save)
-                    self.monitor.log_checkpoint(path_save_ckpt)
-                log_msg += " | 💾 model saved (mlflow)"
-            # Restore training weights after all saves so the optimizer keeps working.
-            if ema is not None and self._is_main:
-                ema.restore()
-            # Make sure other ranks don't race ahead before rank-0 finishes
-            # writing checkpoints / Mlflow artifacts.
-            barrier()
-
-            # --- Monitoring: validation diagnostics at the backend's cadence ----
-            # The monitor decides whether this epoch is due; the prediction
-            # (potentially expensive) only runs when it will be logged. The
-            # downscaler runner is built lazily inside ``_monitor_predict``.
-            self.monitor.maybe_log_diagnostics(
-                epoch=epoch,
-                vars=self.metadata_dict["vars_y"],
-                tgt=getattr(self, "tgt_monitor", None),
-                predict=lambda: self._monitor_predict(model, kwargs_save),
-                to_model_space=self._to_model_space,
-            )
-
-            # --- Per-epoch summary line --------------------------------------------
-            if self._is_main:
-                log.info("%s", log_msg)
-
-        if metrics and use_early_stopping and math.isinf(best_val_loss) and self._is_main:
-            log.warning(
-                "No epoch met the metric constraints %s: no %s_best.pt was written.",
-                constraints,
-                self.model_save_name,
-            )
-
-        # --- Monitoring: end-of-training hook (best checkpoint / on-best figures)
-        self.monitor.on_training_end(
-            epoch_best=epoch_best,
-            vars=self.metadata_dict["vars_y"],
-            tgt=getattr(self, "tgt_monitor", None),
-            best_checkpoint_path=path_save_final,
-            predict_from_best=self._predict_from_best,
+        model.eval()
+        return self._monitor_runner.downscale(
+            model=unwrap_model(model), return_pred=True, verbose=False
         )
 
-        # --- Return losses ---
-        if self._is_main:
-            log.info("Training completed successfully.")
-        return train_losses, valid_losses if valid_losses else None
-
-    # -------------------------------------------------------------------------
-    def train(self, train_dataloader, valid_dataloader):
+    def _to_model_space(self, ds: xr.Dataset) -> xr.Dataset:
         """
-        High-level method to start training using the training loop.
+        Transform a predictand dataset in physical units to the normalized space of the model.
 
-        Purpose:
-            Calls the training loop, tears down the monitoring backend, and prints completion message.
+        Reproduces the training transform: the per-variable operator
+        (``operator_y``, e.g. ``sqrt`` for pr/hurs) followed by the affine
+        normalizer ``self.norm_y``. Used by tracker metrics with
+        ``space: model``, so errors are dimensionless and comparable across
+        variables.
 
-        Parameters:
-            train_dataloader: Training DataLoader.
-            valid_dataloader: Validation DataLoader.
-        Returns:
-            tuple: (train_loss, val_loss)
+        Parameters
+        ----------
+        ds : xr.Dataset
+            Predictand fields in physical units.
+
+        Returns
+        -------
+        xr.Dataset
+            The fields in model space, with the coordinates of ``ds``. ``ds``
+            itself when no predictand normalizer is configured.
         """
-        log.info("Configuration ready for: %s", self.model_save_name)
-        train_loss, val_loss = self.training_loop(
-            model=self.model,
-            train_data=train_dataloader,
-            valid_data=valid_dataloader,
-            loss_function=self.loss_function,
-            training_params=self.training_params,
-            saving_params=self.saving_params,
-            device=self.device,
-            ema_decay=self.training_params.get("ema_decay", None),
-            metadata=self.metadata_dict,
-            kwargs=self.kwargs_training,
+        if self.norm_y is None:
+            return ds
+        vars_y = self.metadata_dict["vars_y"]
+        # Stack the variables into (T, C, G) in channel order
+        arr = np.stack(
+            [np.asarray(ds[v].values, dtype=np.float32) for v in vars_y], axis=1
         )
-
-        # --- Tear down the monitoring backend (e.g. end the MLflow run) ---
-        self.monitor.close()
-
-        log.info("%s: training finished successfully.", self.model_save_name)
-        return train_loss, val_loss
+        # The operator precedes the affine, as in pydataset.preprocess.
+        op_info = self.metadata_dict.get("operator_y", None)
+        if op_info is not None:
+            for c, v in enumerate(vars_y):
+                op_name = op_info["operator_func_per_variable"].get(v)
+                if op_name is not None:
+                    op_fn = get_func_from_string(op_info["module"], op_name)
+                    arr[:, c] = op_fn(arr[:, c])
+        device = next(self.norm_y.buffers()).device
+        t = torch.from_numpy(arr).to(device)
+        t = self.norm_y.transform(t, in_place=False, channel_dim=1)
+        arr = t.detach().cpu().numpy()
+        out = ds.copy()
+        for c, v in enumerate(vars_y):
+            out[v] = (ds[v].dims, arr[:, c])
+        return out

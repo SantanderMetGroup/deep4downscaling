@@ -1,13 +1,13 @@
-##### GENERAL INFO #####
+# --- General ---
 # Same run directory as training: id_dir = output_dir/run_ID. The checkpoint is
 # read from id_dir/outputs/models/ and predictions are written to
 # id_dir/outputs/predictions/. run_ID and output_dir must match the train.yaml
-# used for this run. Both keys are REQUIRED (there is no standalone id_dir key).
+# of this run. Both keys are required.
 run_ID: CPMGEM
-output_dir: path/to/your/project        # e.g. /gpfs/.../projects/TROPICAL-BENCH
+output_dir: path/to/your/project        # parent folder of the run directory
 
 
-##### INPUT DATA #####
+# --- Input data ---
 input_data:
   paths:
   - path_to_your_x_file_1.zarr
@@ -17,8 +17,8 @@ input_data:
   load_in_memory: true
 
 
-##### ENSEMBLE SIZE #####
-# CPMGEM is stochastic — each reverse-diffusion trajectory draws fresh Gaussian
+# --- Ensemble size ---
+# CPMGEM is stochastic: each reverse-diffusion trajectory draws new Gaussian
 # noise, so ensemble_size > 1 produces independent realisations, useful for
 # uncertainty estimation. The paper evaluates with 6 members per day.
 ensemble_size: 6
@@ -26,47 +26,47 @@ ensemble_size: 6
 graph:
 
 
-##### MODEL CHECKPOINT #####
+# --- Model checkpoint ---
 model_file: CPMGEM_best.pt      # relative to id_dir/outputs/models/
 
 
-##### DOWNSCALER CLASS #####
+# --- Downscaler class ---
 # CPMGEM-specific subclass: replaces the deterministic forward pass with a
-# reverse sub-VP SDE sampling chain (Euler-Maruyama, matching the paper).
+# reverse sub-VP SDE sampling chain (Euler-Maruyama, as in the paper).
 d4p_downscaler:
-  name: downscaler_custom
+  name: CPMGEMDownscaler
   module: deep4production.core.downscalers.downscaler_cpmgem
   kwargs:
     sampling_params:
       # Number of reverse SDE steps.
-      # Paper value: 1000. Reduce to 200-500 for a ~2-5x speed-up at some
-      # quality cost.
+      # Paper value: 1000. Reduce to 200-500 for a 2-5x speed-up at some
+      # cost in quality.
       num_steps: 1000
-      # Deterministic (noise-free) final step — reduces residual variance and
-      # produces slightly sharper outputs.
+      # Deterministic (noise-free) final step: reduces residual variance and
+      # gives slightly sharper outputs.
       denoise: true
-      # beta_min / beta_max are read automatically from the checkpoint metadata
-      # saved by trainer_cpmgem; override only if you know what you are doing.
-      # t_min is decoupled from training: the trainer integrates t down to 1e-5
-      # for coverage, but reverse sampling stops earlier (default 1e-3, the mlde
-      # / score_sde_pytorch convention) to avoid the σ → 0 blow-up of the score
-      # correction g²·ε̂/σ.
+      # beta_min / beta_max are read from the checkpoint metadata saved by
+      # the CPMGEM trainer; override them only if you know what you are doing.
+      # t_min is independent of training: the trainer samples t down to 1e-5
+      # for coverage, but reverse sampling stops earlier (default 1e-3, the
+      # mlde / score_sde_pytorch convention) to avoid the blow-up of the score
+      # correction as sigma goes to 0.
       # beta_min: 0.1
       # beta_max: 20.0
       # t_min: 1.0e-3
 
 
-##### PHYSICAL BOUNDS (optional) #####
-# Per-variable clamp in physical space after the deoperator; null = one-sided.
-# pr needs none: the sqrt inverse already clips negatives to 0.
+# --- Physical bounds (optional) ---
+# Per-variable clamp in physical units after the inverse operator; null = one-sided.
+# pr needs none: the inverse of sqrt already clips negative values to 0.
 # physical_bounds:
 #   hurs: [0, 100]
 
 
-##### OUTPUT #####
+# --- Output ---
 saving_info:
   file: CPMGEM_1981-1983.nc     # saved at id_dir/outputs/predictions/
-  template:                     # optional NetCDF template for coordinates
+  template:                     # optional NetCDF template for the coordinates
   # formatting:
   #   name: null                # e.g., cordex_ml
   #   kwargs:
@@ -74,17 +74,17 @@ saving_info:
   #       project_id: ...
 
 
-##### INFERENCE RUNTIME #####
-# Forwarded as **kwargs to downscaler.downscale().
+# --- Inference runtime ---
+# Passed as keyword arguments to the downscale() method of the downscaler.
 #   batch_size : number of dates whose reverse-SDE chains run in parallel on
-#                the GPU (each chain shares the same num_steps iterations).
-#                Increase for higher throughput; bound by GPU memory.
-#   amp_dtype  : 'bfloat16' (Ampere+ recommended) / 'float16' / null.
+#                the GPU (all chains share the same num_steps iterations).
+#                Increase for higher throughput; limited by GPU memory.
+#   amp_dtype  : 'bfloat16' (recommended on Ampere or newer) / 'float16' / null.
 #                Mixed-precision autocast for the score-network forward inside
 #                each SDE step. Leave null to disable.
 #   compile    : true wraps the score network with torch.compile(dynamic=True,
-#                mode="reduce-overhead"). The 1000 inner SDE steps amortise the
-#                one-shot compile cost very quickly.
+#                mode="reduce-overhead"). The 1000 SDE steps quickly pay back
+#                the one-off compile cost.
 inference_params:
   batch_size: 4
   amp_dtype:

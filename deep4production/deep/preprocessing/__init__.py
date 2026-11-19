@@ -1,12 +1,13 @@
-"""
-Model-side preprocessors for deep4production.
+# SPDX-License-Identifier: MIT
 
-Modules
--------
-normalizer : InputNormalizer
-    Vectorized affine normalizer registered as a model preprocessor;
-    replaces per-sample CPU normalization in pydataset with a single
-    fused in-place op on the GPU tensor.
+"""
+Model-side preprocessors of deep4production.
+
+``InputNormalizer`` (module ``normalizer``) applies the per-variable affine
+normalization as a single vectorized in-place operation on the tensor, usually on
+the GPU, instead of normalizing each sample on the CPU.
+
+Author: Jorge Baño-Medina
 """
 
 from deep4production.deep.preprocessing.normalizer import InputNormalizer

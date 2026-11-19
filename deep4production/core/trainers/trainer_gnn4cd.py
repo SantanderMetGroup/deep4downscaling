@@ -1,50 +1,92 @@
-## Load libraries
+# SPDX-License-Identifier: MIT
+
+"""
+Trainer for GNN4CD graph neural networks (PyTorch Geometric).
+
+Author: Jorge Baño-Medina
+"""
+
+import logging
+from collections.abc import Callable
+
 import torch
 from torch_geometric.data import HeteroData
 
-## Deep4production
-from deep4production.core.trainers.trainer import trainer
-from deep4production.utils.log import get_logger
+from deep4production.core.trainers.trainer import Trainer
 
-log = get_logger("trainer.gnn4cd")
+logger = logging.getLogger(__name__)
 
 
-##################################################################################################################################
-class trainer_custom(trainer):
+class GNN4CDTrainer(Trainer):
     """
-    Custom trainer class for GNN4CD models using PyTorch Geometric.
-    Purpose: Handles graph-based batch training, builds HeteroData structures, and computes loss for GNN models.
-    Parameters:
-        data (dict): Dataset configuration.
-        dataloader (dict): Dataloader parameters.
-        id_dir (str): Experiment directory.
-        model_info (dict): Model, loss, saving, and training parameters.
-        graph (dict): Graph configuration for GNN models.
-        d4dpy (dict): Custom pydataset configuration.
-        Mlflow (dict): MLflow tracking configuration.
-        edge_index_path (str): Path to the pre-computed edge index file for the static graph.
+    Trainer for GNN4CD models.
+
+    The batch features are attached to one static heterogeneous graph (low
+    and high resolution nodes), loaded once from a precomputed edge index.
+
+    Parameters
+    ----------
+    data : dict
+        The ``data`` block of the recipe.
+
+    dataloader : dict
+        The ``dataloader`` block of the recipe.
+
+    id_dir : str
+        Run directory (``output_dir/run_ID``).
+
+    model_info : dict
+        The ``model_info`` block of the recipe.
+
+    graph : dict or None
+        Graph builder of the recipe.
+
+    d4dpy : dict or None
+        Custom pydataset class, or None (or empty) for the default one.
+
+    edge_index_path : str
+        Path of the precomputed edge indices: element 0 holds the low-to-high
+        edges and element 1 the high-to-high edges.
+
+    tracker : dict, optional
+        The ``tracker`` block of the recipe. By default None.
+
+    normalizer_info_x : dict, optional
+        Normalizer block of the predictors. By default None.
+
+    normalizer_info_y : dict, optional
+        Normalizer block of the predictands. By default None.
+
+    normalizer_info_f : dict, optional
+        Normalizer block of the forcings. By default None.
+
+    hardware : dict, optional
+        The ``hardware`` block of the recipe. By default None.
+
+    Notes
+    -----
+    Batches must have size 1. This trainer does not use the AMP autocast or
+    the ``GradScaler``.
     """
 
     def __init__(
         self,
-        data,
-        dataloader,
-        id_dir,
-        model_info,
-        graph,
-        d4dpy,
-        Mlflow,
-        edge_index_path,
-        tracker=None,
-        normalizer_info_x=None,
-        normalizer_info_y=None,
-        normalizer_info_f=None,
-        hardware=None,
-    ):
+        data: dict,
+        dataloader: dict,
+        id_dir: str,
+        model_info: dict,
+        graph: dict | None,
+        d4dpy: dict | None,
+        edge_index_path: str,
+        tracker: dict | None = None,
+        normalizer_info_x: dict | None = None,
+        normalizer_info_y: dict | None = None,
+        normalizer_info_f: dict | None = None,
+        hardware: dict | None = None,
+    ) -> None:
         """
-        Initializes the Residual Generator trainer.
+        Build the trainer and the static graph. See the class docstring for the parameters.
         """
-        ######### Call parent constructor to initialize common attributes #########
         super().__init__(
             data=data,
             dataloader=dataloader,
@@ -52,7 +94,6 @@ class trainer_custom(trainer):
             model_info=model_info,
             graph=graph,
             d4dpy=d4dpy,
-            Mlflow=Mlflow,
             tracker=tracker,
             normalizer_info_x=normalizer_info_x,
             normalizer_info_y=normalizer_info_y,
@@ -60,8 +101,7 @@ class trainer_custom(trainer):
             hardware=hardware,
         )
 
-        # ---- Build ONE static graph ----
-        log.info("Building static graph for GNN4CD")
+        logger.info("Building static graph for GNN4CD")
         edge_index = torch.load(edge_index_path)
 
         self.graph = HeteroData()
@@ -70,24 +110,45 @@ class trainer_custom(trainer):
 
         self.graph_on_device = False
 
-    # -------------------------------------------------------------------------
     def model_backprop(
-        self, model, data, optimizer, loss_function, device, is_this_training=True
-    ):
+        self,
+        model: torch.nn.Module,
+        data: tuple,
+        optimizer: torch.optim.Optimizer,
+        loss_function: Callable,
+        device: str | torch.device,
+        is_this_training: bool = True,
+    ) -> float:
         """
-        Performs a single forward and backward pass for a batch of size 1 using graph-based input.
-        Purpose: Places features in HeteroData structure, feeds to GNN model, computes loss, and performs backpropagation.
-        Parameters:
-            model: PyTorch model.
-            data: Tuple of input, target, and forcing arrays.
-            optimizer: PyTorch optimizer.
-            loss_function: Loss function callable.
-            device: Device string ('cpu' or 'cuda').
-            is_this_training (bool): Whether to perform backpropagation.
-        Returns:
-            float: Loss value for the batch.
-        """
+        Run the graph forward pass of one sample, compute the loss and backpropagate.
 
+        Parameters
+        ----------
+        model : torch.nn.Module
+            GNN4CD model, called on the static graph.
+
+        data : tuple
+            Batch ``(x, y, f)`` of size 1: predictors (1, C, G_low) or, when
+            lagged, (1, seq, C, G_low); target (1, C, G_high); forcing
+            (1, C, G_high) or the ``"N/A"`` sentinel (replaced by zeros).
+
+        optimizer : torch.optim.Optimizer
+            Optimizer whose gradients are reset.
+
+        loss_function : Callable
+            Loss called as ``loss_function(target, output)``.
+
+        device : str or torch.device
+            Device of the model.
+
+        is_this_training : bool, optional
+            Whether to backpropagate the loss. By default True.
+
+        Returns
+        -------
+        float
+            Loss of the batch.
+        """
         x, y, f = data
         f_is_real = f[0] != "N/A"
         if not f_is_real:
@@ -97,48 +158,36 @@ class trainer_custom(trainer):
             self.graph = self.graph.to(device)
             self.graph_on_device = True
 
-        # --- Move to device first so we can normalize on GPU ---
         x = x.to(device)
         y = y.to(device)
         f = f.to(device)
 
-        # --- GPU-side normalization (BEFORE the gnn-specific permute) ---
-        # x has shape (B=1, seq, C, G_low) when lagged or (B=1, C, G_low) otherwise.
-        # y/f have shape (B=1, C, G_high). Channel dim is 1 by default; for
-        # lagged x (4-D) it is dim 2.
+        # Normalize before the GNN permutes; lagged (4-D) x has its channels at dim 2.
         cd_x = 2 if x.ndim == 4 else 1
         x, y, _ = self._normalize_inputs(x=x, y=y, channel_dim_x=cd_x)
         if f_is_real:
             _, _, f = self._normalize_inputs(f=f)
 
-        # ---- Reshape inputs (now on device, normalized) ----
-        x = x[0].permute(2, 0, 1)  # from (sample, seq, C, G_low) → (G_low, seq, C)
-        y = y[0].permute(1, 0)  # from (sample, C, G_low) → (G_high, C)
-        f = f[0].permute(1, 0)  # from (sample, C, G_low) → (G_high, C)
+        # (1, seq, C, G_low) -> (G_low, seq, C)
+        x = x[0].permute(2, 0, 1)
+        # (1, C, G_high) -> (G_high, C)
+        y = y[0].permute(1, 0)
+        f = f[0].permute(1, 0)
 
-        # ---- Attach features to static graph ----
         self.graph["low"].x = x
         self.graph["high"].x = f
         self.graph["high"].y = y
 
-        # ---- Forward ----
-        prediction = model(self.graph)  # (N_high, C)
+        prediction = model(self.graph)  # (G_high, C)
 
-        # --- Compute loss ---
-        y = y.permute(
-            1, 0
-        ).unsqueeze(
-            0
-        )  # permute to (num_vars, num_high_nodes) and add time dimension for loss computation
-        prediction = prediction.unsqueeze(
-            0
-        )  # permute to (num_vars, num_high_nodes) and add time dimension for loss computation
+        # (G_high, C) -> (1, C, G_high)
+        y = y.permute(1, 0).unsqueeze(0)
+        # (G_high, C) -> (1, G_high, C)
+        prediction = prediction.unsqueeze(0)
         optimizer.zero_grad()
         loss = loss_function(target=y, output=prediction)
 
-        # --- Backpropagation ---
         if is_this_training:
             loss.backward()
 
-        # --- Return ---
         return loss.item()

@@ -1,95 +1,90 @@
+# SPDX-License-Identifier: MIT
+
 """
-GPU-resident batch normalizer (anemoi-style).
+GPU-resident batch normalizer for model inputs and outputs.
 
-Replaces the per-sample CPU normalization loop in ``pydataset.preprocess``
-with a single fused vectorized in-place op on the GPU tensor. Per-variable
-strategies are baked into two flat ``(C,)`` buffers (``_norm_mul`` and
-``_norm_add``) at init, so ``forward()`` is one ``mul_().add_()`` call
-regardless of how many strategies are mixed across channels.
+Every per-variable normalization strategy of deep4production (``mean_std``, ``std``,
+``max``, ``minmax_neg1_1``, ``none``) is an affine map, so all of them are folded
+into two flat ``(C,)`` buffers (``_norm_mul`` and ``_norm_add``) at construction.
+The forward pass is then a single vectorized in-place ``mul_().add_()`` on the
+tensor, whatever mix of strategies the channels use.
 
-All five d4p normalization strategies (``mean_std``, ``std``, ``max``,
-``minmax_neg1_1``, ``none``) are affine maps and collapse onto this
-representation exactly.
+Operators (e.g. ``sqrt`` for precipitation) are non-linear and stay on the CPU
+side. Their effect on the ``minmax_neg1_1`` coefficients is propagated through
+the ``stats_transform`` entry of the statistics.
 
-Operators (e.g. ``sqrt`` for precipitation) remain on the CPU side because
-they are non-linear. Their effect on the affine coefficients is propagated
-via the ``stats_transform`` mechanism that already exists in
-``d4pnormalizers.minmax_neg1_1``.
-
-Authors:
-    Jorge Baño-Medina
+Author: Jorge Baño-Medina
 """
 
 import importlib
-from typing import Iterable, Optional
+import logging
+from collections.abc import Iterable
 
 import numpy as np
 import torch
 import torch.nn as nn
 
-from deep4production.utils.log import get_logger
-
-log = get_logger("deep.preprocessing.normalizer")
+logger = logging.getLogger(__name__)
 
 _SUPPORTED_METHODS = ("none", "mean_std", "std", "max", "minmax_neg1_1")
 
 
 class InputNormalizer(nn.Module):
     """
-    Vectorized affine normalizer applied as the model's first preprocessor.
+    Vectorized affine normalizer applied to model inputs (and inverted on outputs).
 
-    Maps every per-variable d4p normalization strategy onto the affine form
-    ``y = mul * x + add`` and stores the per-channel coefficients as two
-    registered buffers. The forward pass is a single fused in-place op on
-    the GPU tensor.
+    Maps every per-variable normalization strategy onto the affine form
+    ``y = mul * x + add`` and stores the per-channel coefficients as two persistent
+    buffers (``_norm_mul`` and ``_norm_add``) of the normalizer's own
+    ``state_dict``. The trainer stores ``normalizer_info`` in the checkpoint
+    metadata, and the downscaler rebuilds the normalizer from it.
 
     Parameters
     ----------
     normalizer_info : dict
-        The dict produced by ``pydataset._resolve_normalizer_info()`` for
-        predictors, predictands or forcings (also persisted under
-        ``metadata["normalizer_x"|"_y"|"_f"]`` in the checkpoint). Must contain:
+        The dict produced by ``PyDataset._resolve_normalizer_info()`` for
+        predictors, predictands or forcings (also stored under
+        ``metadata["normalizer_x"|"_y"|"_f"]`` in the checkpoint). It must contain:
 
         - ``"kwargs"``: ``{var_name: {"mean", "std", "min", "max",
-          "stats_transform" (optional)}}``
-        - ``"normalizer_func_per_variable"``: ``{var_name: method_name}``
-          where ``method_name`` is one of the d4p strategy names listed in
-          ``_SUPPORTED_METHODS``.
+          "stats_transform" (optional)}}``. The four statistics must be present
+          for every variable, whatever its method.
+        - ``"normalizer_func_per_variable"``: ``{var_name: method_name}`` where
+          ``method_name`` is one of ``_SUPPORTED_METHODS``. Variables missing
+          from this dict are not normalized.
+
     vars : Iterable[str]
-        Variable names in channel order (matches the tensor's channel axis).
-    channel_dim : int, default 1
-        Which axis is the channel axis. d4p's convention is ``(B, C, ...)``
-        so the default is 1. Use ``2`` for lagged tensors of shape
-        ``(B, L, C, ...)``.
+        Variable names in channel order (matching the channel axis of the tensors).
+
+    channel_dim : int, optional
+        Channel axis of the tensors. By default 1, for the ``(B, C, ...)``
+        convention. Use 2 for lagged tensors of shape ``(B, L, C, ...)``.
 
     Notes
     -----
-    Behaviour-preserving relative to the legacy ``d4pnormalizers``: only
-    ``minmax_neg1_1`` consumes the ``stats_transform`` hint. The other
-    methods read raw zarr stats unchanged. If you combine an operator
-    with ``mean_std`` / ``std``, a warning is logged because the raw
-    mean/std are no longer correct after the operator (this matches the
-    silent legacy behaviour but makes it visible).
+    Only ``minmax_neg1_1`` uses the ``stats_transform`` hint. The other methods use
+    the raw Zarr statistics. When an operator is combined with ``mean_std`` or
+    ``std`` a warning is logged, because the raw mean/std do not describe the
+    operator-applied data.
 
     Examples
     --------
-    The trainer (deep4production.core.trainers.trainer) builds and applies
-    these automatically — see ``trainer._normalize_inputs`` for the wiring.
-    Below is the equivalent manual usage if you write a custom trainer::
+    The trainer (``deep4production.core.trainers.trainer``) builds and applies these
+    normalizers automatically (see ``trainer._normalize_inputs``). Manual usage::
 
-        from deep4production.core.pydatasets.pydataset import pydataset
+        from deep4production.core.pydatasets.pydataset import PyDataset
         from deep4production.deep.preprocessing.normalizer import InputNormalizer
 
-        resolved = pydataset._resolve_normalizer_info(
+        resolved = PyDataset._resolve_normalizer_info(
             normalizer_info_recipe, vars_x, predictand=False
         )
         norm_x = InputNormalizer(resolved, vars_x).to(device)
 
         for x, y, f in dataloader:
             x = x.to(device, non_blocking=True)
-            x = norm_x(x)                                # fused mul_/add_
+            x = norm_x(x)
             y_hat = model(x, ...)
-            y_hat = norm_y.inverse_transform(y_hat)      # for denormed preds
+            y_hat = norm_y.inverse_transform(y_hat)
     """
 
     def __init__(
@@ -116,81 +111,14 @@ class InputNormalizer(nn.Module):
         add = np.zeros(C, dtype=np.float32)
 
         for i, var in enumerate(vars):
-            method = method_per_var.get(var)
-            stats = kwargs_per_var[var]
-
-            mean_i = float(stats["mean"])
-            std_i = float(stats["std"])
-            min_i = float(stats["min"])
-            max_i = float(stats["max"])
-            stats_transform = stats.get("stats_transform")
-
-            if method is None or method == "none":
+            coefficients = _affine_coefficients(
+                var, method_per_var.get(var), kwargs_per_var[var]
+            )
+            if coefficients is None:
                 continue
+            mul[i], add[i] = coefficients
 
-            if method == "mean_std":
-                if stats_transform is not None:
-                    log.warning(
-                        "Variable '%s' uses 'mean_std' with operator '%s'. "
-                        "The raw zarr mean/std are not corrected for the operator; "
-                        "use 'minmax_neg1_1' or recompute stats on operator-applied data.",
-                        var,
-                        stats_transform,
-                    )
-                if std_i == 0.0:
-                    raise ValueError(
-                        f"std=0 for variable '{var}'; cannot mean_std-normalize."
-                    )
-                mul[i] = 1.0 / std_i
-                add[i] = -mean_i / std_i
-
-            elif method == "std":
-                if stats_transform is not None:
-                    log.warning(
-                        "Variable '%s' uses 'std' with operator '%s'. "
-                        "The raw zarr std is not corrected for the operator.",
-                        var,
-                        stats_transform,
-                    )
-                if std_i == 0.0:
-                    raise ValueError(
-                        f"std=0 for variable '{var}'; cannot std-normalize."
-                    )
-                mul[i] = 1.0 / std_i
-                add[i] = 0.0
-
-            elif method == "max":
-                if max_i == 0.0:
-                    raise ValueError(
-                        f"max=0 for variable '{var}'; cannot max-normalize."
-                    )
-                mul[i] = 1.0 / max_i
-                add[i] = 0.0
-
-            elif method == "minmax_neg1_1":
-                if stats_transform is not None:
-                    ops = importlib.import_module("deep4production.utils.operators")
-                    fn = getattr(ops, stats_transform)
-                    min_i = float(fn(min_i))
-                    max_i = float(fn(max_i))
-                rng = max_i - min_i
-                if rng == 0.0:
-                    raise ValueError(
-                        f"max == min for variable '{var}'; cannot minmax_neg1_1-normalize."
-                    )
-                # y = 2*(x - min)/rng - 1 = (2/rng)*x - (2*min/rng + 1)
-                mul[i] = 2.0 / rng
-                add[i] = -2.0 * min_i / rng - 1.0
-
-            else:
-                raise ValueError(
-                    f"Unknown normalization method '{method}' for variable '{var}'. "
-                    f"Supported: {_SUPPORTED_METHODS}"
-                )
-
-        # Persistent so the affine coefficients are saved in the checkpoint
-        # alongside the model weights — guarantees inference normalization
-        # matches training normalization regardless of recipe drift.
+        # Persistent so the coefficients are part of this module's state_dict
         self.register_buffer("_norm_mul", torch.from_numpy(mul), persistent=True)
         self.register_buffer("_norm_add", torch.from_numpy(add), persistent=True)
 
@@ -199,16 +127,163 @@ class InputNormalizer(nn.Module):
 
     @property
     def vars(self) -> list:
+        """
+        Variable names in channel order.
+
+        Returns
+        -------
+        list
+            A copy of the list of variable names.
+        """
         return list(self._vars)
 
     @property
     def channel_dim(self) -> int:
+        """
+        Default channel axis.
+
+        Returns
+        -------
+        int
+            The ``channel_dim`` given at construction.
+        """
         return self._channel_dim
 
-    def _resolve_channel_dim(self, channel_dim) -> int:
+    def transform(
+        self,
+        x: torch.Tensor,
+        in_place: bool = True,
+        channel_dim: int | None = None,
+    ) -> torch.Tensor:
+        """
+        Apply the affine normalization ``x * mul + add``.
+
+        Parameters
+        ----------
+        x : torch.Tensor
+            Input tensor with the channel axis at ``channel_dim`` (or
+            ``self.channel_dim`` if not given).
+
+        in_place : bool, optional
+            Modify ``x`` in place to save memory. Set False when the caller still
+            needs the unnormalized tensor afterwards. By default True.
+
+        channel_dim : int or None, optional
+            Per-call override of the channel axis, for callers that see the same
+            variables in two layouts (e.g. GNN4CD uses ``(B, C, G)`` for
+            non-lagged and ``(B, L, C, G)`` for lagged inputs). By default None,
+            which uses ``self.channel_dim``.
+
+        Returns
+        -------
+        torch.Tensor
+            Normalized tensor. It is the same object as ``x`` when
+            ``in_place=True`` and ``x`` is not an inference tensor.
+        """
+        cd = self._resolve_channel_dim(channel_dim)
+        self._check_channels(x, cd)
+        if not in_place or x.is_inference():
+            # In-place ops on inference tensors are forbidden outside an
+            # inference_mode context; clone() returns a normal tensor
+            x = x.clone()
+        shape = self._broadcast_shape(x.ndim, cd)
+        x.mul_(self._norm_mul.view(shape)).add_(self._norm_add.view(shape))
+        return x
+
+    def inverse_transform(
+        self,
+        x: torch.Tensor,
+        in_place: bool = True,
+        channel_dim: int | None = None,
+    ) -> torch.Tensor:
+        """
+        Invert the affine normalization: ``(x - add) / mul``.
+
+        Use this on model predictions before computing metrics or writing them
+        to disk.
+
+        Parameters
+        ----------
+        x : torch.Tensor
+            Normalized tensor with the channel axis at ``channel_dim`` (or
+            ``self.channel_dim`` if not given).
+
+        in_place : bool, optional
+            Modify ``x`` in place to save memory. By default True.
+
+        channel_dim : int or None, optional
+            Per-call override of the channel axis. By default None, which uses
+            ``self.channel_dim``.
+
+        Returns
+        -------
+        torch.Tensor
+            Denormalized tensor. It is the same object as ``x`` when
+            ``in_place=True`` and ``x`` is not an inference tensor.
+        """
+        cd = self._resolve_channel_dim(channel_dim)
+        self._check_channels(x, cd)
+        if not in_place or x.is_inference():
+            # In-place ops on inference tensors are forbidden outside an
+            # inference_mode context; clone() returns a normal tensor
+            x = x.clone()
+        shape = self._broadcast_shape(x.ndim, cd)
+        x.sub_(self._norm_add.view(shape)).div_(self._norm_mul.view(shape))
+        return x
+
+    def forward(self, x: torch.Tensor, channel_dim: int | None = None) -> torch.Tensor:
+        """
+        Normalize ``x`` in place (see :meth:`transform`).
+
+        Parameters
+        ----------
+        x : torch.Tensor
+            Input tensor with the channel axis at ``channel_dim``.
+
+        channel_dim : int or None, optional
+            Per-call override of the channel axis. By default None, which uses
+            ``self.channel_dim``.
+
+        Returns
+        -------
+        torch.Tensor
+            Normalized tensor.
+        """
+        return self.transform(x, in_place=True, channel_dim=channel_dim)
+
+    def _resolve_channel_dim(self, channel_dim: int | None) -> int:
+        """
+        Return the channel axis to use for one call.
+
+        Parameters
+        ----------
+        channel_dim : int or None
+            Per-call override, or None to use ``self.channel_dim``.
+
+        Returns
+        -------
+        int
+            The channel axis.
+        """
         return self._channel_dim if channel_dim is None else int(channel_dim)
 
     def _broadcast_shape(self, ndim: int, channel_dim: int) -> tuple:
+        """
+        Shape that broadcasts the ``(C,)`` buffers along ``channel_dim``.
+
+        Parameters
+        ----------
+        ndim : int
+            Number of dimensions of the tensor to normalize.
+
+        channel_dim : int
+            Channel axis of that tensor.
+
+        Returns
+        -------
+        tuple
+            Tuple of ones of length ``ndim`` with ``-1`` at ``channel_dim``.
+        """
         if channel_dim >= ndim:
             raise ValueError(
                 f"channel_dim={channel_dim} is out of range for tensor of "
@@ -219,6 +294,17 @@ class InputNormalizer(nn.Module):
         return tuple(shape)
 
     def _check_channels(self, x: torch.Tensor, channel_dim: int) -> None:
+        """
+        Check that ``x`` has as many channels as the normalizer.
+
+        Parameters
+        ----------
+        x : torch.Tensor
+            Tensor to normalize.
+
+        channel_dim : int
+            Channel axis of ``x``.
+        """
         C_expected = self._norm_mul.numel()
         C_got = x.shape[channel_dim]
         if C_got != C_expected:
@@ -227,67 +313,116 @@ class InputNormalizer(nn.Module):
                 f"{channel_dim} but got x.shape={tuple(x.shape)}."
             )
 
-    def transform(
-        self,
-        x: torch.Tensor,
-        in_place: bool = True,
-        channel_dim: Optional[int] = None,
-    ) -> torch.Tensor:
-        """
-        Apply the affine normalization.
 
-        Parameters
-        ----------
-        x : torch.Tensor
-            Input tensor with channel axis at ``channel_dim`` (or
-            ``self.channel_dim`` if not given).
-        in_place : bool, default True
-            Modify ``x`` in place to save memory. Set False when the caller
-            still needs the un-normalized tensor afterwards.
-        channel_dim : int, optional
-            Per-call override of the channel axis. Useful for trainers that
-            see the same variables in two different layouts (e.g. GNN4CD
-            uses ``(B, C, G)`` for non-lagged and ``(B, L, C, G)`` for lagged
-            inputs, with channel at dim 1 vs 2).
+def _affine_coefficients(
+    var: str, method: str | None, stats: dict
+) -> tuple[float, float] | None:
+    """
+    Compute the affine coefficients ``(mul, add)`` of one variable.
 
-        Returns
-        -------
-        torch.Tensor
-            Normalized tensor (same object as ``x`` if ``in_place=True``).
-        """
-        cd = self._resolve_channel_dim(channel_dim)
-        self._check_channels(x, cd)
-        if not in_place or x.is_inference():
-            # ``clone()`` of an inference tensor yields a normal tensor, which
-            # is required because in-place ops on inference tensors outside an
-            # ``inference_mode`` context are forbidden.
-            x = x.clone()
-        shape = self._broadcast_shape(x.ndim, cd)
-        x.mul_(self._norm_mul.view(shape)).add_(self._norm_add.view(shape))
-        return x
+    Parameters
+    ----------
+    var : str
+        Variable name, used in messages.
 
-    def inverse_transform(
-        self,
-        x: torch.Tensor,
-        in_place: bool = True,
-        channel_dim: Optional[int] = None,
-    ) -> torch.Tensor:
-        """
-        Invert the affine normalization. Use this on model predictions
-        before metrics or before writing to disk.
-        """
-        cd = self._resolve_channel_dim(channel_dim)
-        self._check_channels(x, cd)
-        if not in_place or x.is_inference():
-            # ``clone()`` of an inference tensor yields a normal tensor, which
-            # is required because in-place ops on inference tensors outside an
-            # ``inference_mode`` context are forbidden.
-            x = x.clone()
-        shape = self._broadcast_shape(x.ndim, cd)
-        x.sub_(self._norm_add.view(shape)).div_(self._norm_mul.view(shape))
-        return x
+    method : str or None
+        Normalization method, one of ``_SUPPORTED_METHODS``, or None.
 
-    def forward(
-        self, x: torch.Tensor, channel_dim: Optional[int] = None
-    ) -> torch.Tensor:
-        return self.transform(x, in_place=True, channel_dim=channel_dim)
+    stats : dict
+        Statistics of the variable: ``"mean"``, ``"std"``, ``"min"``, ``"max"``
+        and, optionally, ``"stats_transform"`` (name of a function in
+        ``deep4production.utils.operators``).
+
+    Returns
+    -------
+    tuple[float, float] or None
+        ``(mul, add)`` such that ``y = mul * x + add``, or None when the variable
+        is not normalized (``method`` is None or ``"none"``).
+    """
+    mean_i = float(stats["mean"])
+    std_i = float(stats["std"])
+    min_i = float(stats["min"])
+    max_i = float(stats["max"])
+    stats_transform = stats.get("stats_transform")
+
+    if method is None or method == "none":
+        return None
+
+    if method == "mean_std":
+        if stats_transform is not None:
+            logger.warning(
+                "Variable '%s' uses 'mean_std' with operator '%s'. "
+                "The raw zarr mean/std are not corrected for the operator; "
+                "use 'minmax_neg1_1' or recompute stats on operator-applied data.",
+                var,
+                stats_transform,
+            )
+        if std_i == 0.0:
+            raise ValueError(f"std=0 for variable '{var}'; cannot mean_std-normalize.")
+        return 1.0 / std_i, -mean_i / std_i
+
+    if method == "std":
+        if stats_transform is not None:
+            logger.warning(
+                "Variable '%s' uses 'std' with operator '%s'. "
+                "The raw zarr std is not corrected for the operator.",
+                var,
+                stats_transform,
+            )
+        if std_i == 0.0:
+            raise ValueError(f"std=0 for variable '{var}'; cannot std-normalize.")
+        return 1.0 / std_i, 0.0
+
+    if method == "max":
+        if max_i == 0.0:
+            raise ValueError(f"max=0 for variable '{var}'; cannot max-normalize.")
+        return 1.0 / max_i, 0.0
+
+    if method == "minmax_neg1_1":
+        return _minmax_neg1_1_coefficients(var, min_i, max_i, stats_transform)
+
+    raise ValueError(
+        f"Unknown normalization method '{method}' for variable '{var}'. "
+        f"Supported: {_SUPPORTED_METHODS}"
+    )
+
+
+def _minmax_neg1_1_coefficients(
+    var: str, min_i: float, max_i: float, stats_transform: str | None
+) -> tuple[float, float]:
+    """
+    Compute the affine coefficients that map ``[min, max]`` to ``[-1, 1]``.
+
+    Parameters
+    ----------
+    var : str
+        Variable name, used in messages.
+
+    min_i : float
+        Minimum of the raw variable.
+
+    max_i : float
+        Maximum of the raw variable.
+
+    stats_transform : str or None
+        Name of a function in ``deep4production.utils.operators`` applied to the
+        minimum and maximum first, so that they describe the operator-applied
+        data. None to use them as they are.
+
+    Returns
+    -------
+    tuple[float, float]
+        ``(mul, add)`` such that ``y = mul * x + add``.
+    """
+    if stats_transform is not None:
+        ops = importlib.import_module("deep4production.utils.operators")
+        fn = getattr(ops, stats_transform)
+        min_i = float(fn(min_i))
+        max_i = float(fn(max_i))
+    rng = max_i - min_i
+    if rng == 0.0:
+        raise ValueError(
+            f"max == min for variable '{var}'; cannot minmax_neg1_1-normalize."
+        )
+    # y = 2*(x - min)/rng - 1 = (2/rng)*x - (2*min/rng + 1)
+    return 2.0 / rng, -2.0 * min_i / rng - 1.0

@@ -1,61 +1,697 @@
+# SPDX-License-Identifier: MIT
+
+"""
+Evaluation diagnostics computed on xarray DataArrays in physical units.
+
+It provides climate indices (``Mean``, percentiles such as ``P98``, precipitation
+indices such as ``R01`` or ``SDII``), accuracy scores comparing a target and a
+prediction (``rmse``, ``bias``, ``relbias``, ...) and power spectral densities.
+The functions are referenced by name from the recipes and resolved with
+``deep4production.utils.general.get_func_from_string``. When the data has a
+``member`` dimension, most diagnostics use the ensemble mean.
+
+Author: Jorge Baño-Medina
+"""
+
 import numpy as np
 import xarray as xr
 from numpy.fft import fft2, fftshift
+
 from deep4production.utils.general import get_func_from_string
 
 
-######### ------------------------------------------------------------------------ #########
-# --- HELPER: _mean_over_members ------------------------------------------------------------
-def _mean_over_members(da):
-    """If DataArray has a 'member' dimension, average over it."""
+def rmse(
+    target: xr.DataArray, prediction: xr.DataArray, spatial: bool = False
+) -> float | xr.DataArray:
+    """
+    Compute the Root Mean Square Error (RMSE) between a target and a prediction.
+
+    The RMSE is computed over the time dimension. If ``prediction`` has a
+    ``member`` dimension, the ensemble mean is used.
+
+    Parameters
+    ----------
+    target : xr.DataArray
+        Reference observations.
+
+    prediction : xr.DataArray
+        Model predictions, possibly with a ``member`` dimension.
+
+    spatial : bool, optional
+        If True, return the RMSE of each spatial point. If False, return a
+        global scalar RMSE. By default False.
+
+    Returns
+    -------
+    float or xr.DataArray
+        The global RMSE, or the RMSE field if ``spatial`` is True.
+    """
+    t = target
+    p = _mean_over_members(prediction)
+    se = (t - p) ** 2
+    if spatial:
+        return np.sqrt(se.mean(dim="time"))
+    return float(np.sqrt(se.mean().values))
+
+
+def radially_averaged_power_spectral_density(
+    da: xr.DataArray, reshape_spatial_dims: tuple[int, int]
+) -> xr.DataArray:
+    """
+    Compute the radially averaged power spectral density of a 2D spatial field.
+
+    The 2D FFT of each time step is computed (NaNs set to 0), its power is
+    radially averaged and the result is averaged over time. If ``da`` has a
+    ``member`` dimension, the ensemble mean is used.
+
+    Parameters
+    ----------
+    da : xr.DataArray
+        Input data with dimensions (time, point) or (time, y, x).
+
+    reshape_spatial_dims : tuple[int, int]
+        Grid size ``(nx, ny)`` used to reshape the ``point`` dimension into
+        (ny, nx) when ``da`` has at most two dimensions.
+
+    Returns
+    -------
+    xr.DataArray
+        Power spectral density (named ``psd``) along the ``wavenumber``
+        dimension.
+
+    Raises
+    ------
+    ValueError
+        If ``nx * ny`` does not match the size of the ``point`` dimension.
+    """
+    da = _mean_over_members(da)
+
+    da_vals = da.values
+    nt = da_vals.shape[0]
+    if len(da.dims) <= 2:
+        nt, ng = da_vals.shape
+        nx, ny = reshape_spatial_dims
+        if nx * ny != ng:
+            raise ValueError(
+                f"Cannot reshape: point dimension = {ng}, but nx*ny = {nx*ny}"
+            )
+        # (time, point) -> (time, ny, nx)
+        da_vals = da_vals.reshape(nt, ny, nx)
+
+    da_vals = np.nan_to_num(da_vals, nan=0.0)
+
+    fft_da = fftshift(fft2(da_vals, axes=(-2, -1)), axes=(-2, -1))
+    power = np.abs(fft_da) ** 2
+
+    psd_list = [_radial_average(power[i]) for i in range(nt)]
+    psd_mean = np.mean(psd_list, axis=0)
+
+    num_bins = len(psd_list[0])
+    wavenumbers = np.arange(num_bins)
+
+    psd_da = xr.DataArray(
+        psd_mean, dims=("wavenumber",), coords={"wavenumber": wavenumbers}, name="psd"
+    )
+    return psd_da
+
+
+def power_spectral_density(da: xr.DataArray, dim: str = "time") -> xr.DataArray:
+    """
+    Compute the 1D Power Spectral Density (PSD) along a dimension.
+
+    The PSD is computed with the real FFT (``|rfft|**2 / n``). If ``da`` has a
+    ``member`` dimension, the ensemble mean is computed first. All the other
+    dimensions are preserved.
+
+    Parameters
+    ----------
+    da : xr.DataArray
+        Input data. Must contain the dimension ``dim``.
+
+    dim : str, optional
+        Dimension along which to compute the PSD (usually ``"time"`` or a
+        spatial dimension such as ``"point"``). By default "time".
+
+    Returns
+    -------
+    xr.DataArray
+        PSD with dimensions (freq, ...), where the remaining dimensions match
+        those of ``da`` except ``dim``.
+
+    Raises
+    ------
+    ValueError
+        If ``dim`` is not a dimension of ``da``.
+    """
+    da = _mean_over_members(da)
+
+    if dim not in da.dims:
+        raise ValueError(f"Dimension '{dim}' not found in DataArray dims {da.dims}")
+
+    # Move the FFT dimension to axis 0
+    da_fft = da.transpose(dim, *[d for d in da.dims if d != dim])
+
+    X = np.fft.rfft(da_fft.values, axis=0)
+    psd_vals = (np.abs(X) ** 2) / da.sizes[dim]
+
+    freqs = np.fft.rfftfreq(da.sizes[dim])
+
+    out_dims = ("freq",) + tuple(d for d in da.dims if d != dim)
+    out_coords = {"freq": freqs}
+    for d in da.dims:
+        if d != dim:
+            out_coords[d] = da.coords[d]
+
+    return xr.DataArray(psd_vals, dims=out_dims, coords=out_coords)
+
+
+def lag1autocorr(da: xr.DataArray, spatial: bool = False) -> float | xr.DataArray:
+    """
+    Compute the lag-1 autocorrelation along the time dimension.
+
+    If ``da`` has a ``member`` dimension, the ensemble mean is used.
+
+    Parameters
+    ----------
+    da : xr.DataArray
+        Time series with dimensions (time, ...).
+
+    spatial : bool, optional
+        If True, return the lag-1 autocorrelation of each spatial point. If
+        False, return its spatial mean. By default False.
+
+    Returns
+    -------
+    float or xr.DataArray
+        The mean lag-1 autocorrelation, or its field if ``spatial`` is True.
+    """
+    da = _mean_over_members(da)
+    ac = _lag1_autocorr(da)
+    if spatial:
+        return ac
+    return float(ac.mean().values)
+
+
+def Pxx(
+    da: xr.DataArray, percentile: float, spatial: bool = False
+) -> float | xr.DataArray:
+    """
+    Compute a percentile over the time dimension.
+
+    If ``da`` has a ``member`` dimension, the ensemble mean is used.
+
+    Parameters
+    ----------
+    da : xr.DataArray
+        Data with dimensions (time, ...) or (member, time, ...).
+
+    percentile : float
+        Quantile to compute, in [0, 1] (e.g. 0.02, 0.5, 0.98).
+
+    spatial : bool, optional
+        If True, return the percentile of each spatial point. If False, return
+        its spatial mean. By default False.
+
+    Returns
+    -------
+    float or xr.DataArray
+        The mean percentile, or its field if ``spatial`` is True.
+    """
+    da = _mean_over_members(da)
+    q = da.quantile(percentile, dim="time", skipna=True)
+    if spatial:
+        return q
+    return float(q.mean().values)
+
+
+def P01(da: xr.DataArray, spatial: bool = False) -> float | xr.DataArray:
+    """
+    Compute the 1st percentile over time (see ``Pxx``).
+
+    Parameters
+    ----------
+    da : xr.DataArray
+        Data with dimensions (time, ...) or (member, time, ...).
+
+    spatial : bool, optional
+        If True, return the field; if False, its spatial mean. By default False.
+
+    Returns
+    -------
+    float or xr.DataArray
+        The mean percentile, or its field if ``spatial`` is True.
+    """
+    return Pxx(da, 0.01, spatial=spatial)
+
+
+def P02(da: xr.DataArray, spatial: bool = False) -> float | xr.DataArray:
+    """
+    Compute the 2nd percentile over time (see ``Pxx``).
+
+    Parameters
+    ----------
+    da : xr.DataArray
+        Data with dimensions (time, ...) or (member, time, ...).
+
+    spatial : bool, optional
+        If True, return the field; if False, its spatial mean. By default False.
+
+    Returns
+    -------
+    float or xr.DataArray
+        The mean percentile, or its field if ``spatial`` is True.
+    """
+    return Pxx(da, 0.02, spatial=spatial)
+
+
+def P98(da: xr.DataArray, spatial: bool = False) -> float | xr.DataArray:
+    """
+    Compute the 98th percentile over time (see ``Pxx``).
+
+    Parameters
+    ----------
+    da : xr.DataArray
+        Data with dimensions (time, ...) or (member, time, ...).
+
+    spatial : bool, optional
+        If True, return the field; if False, its spatial mean. By default False.
+
+    Returns
+    -------
+    float or xr.DataArray
+        The mean percentile, or its field if ``spatial`` is True.
+    """
+    return Pxx(da, 0.98, spatial=spatial)
+
+
+def P99(da: xr.DataArray, spatial: bool = False) -> float | xr.DataArray:
+    """
+    Compute the 99th percentile over time (see ``Pxx``).
+
+    Parameters
+    ----------
+    da : xr.DataArray
+        Data with dimensions (time, ...) or (member, time, ...).
+
+    spatial : bool, optional
+        If True, return the field; if False, its spatial mean. By default False.
+
+    Returns
+    -------
+    float or xr.DataArray
+        The mean percentile, or its field if ``spatial`` is True.
+    """
+    return Pxx(da, 0.99, spatial=spatial)
+
+
+def median(da: xr.DataArray, spatial: bool = False) -> float | xr.DataArray:
+    """
+    Compute the median over time (see ``Pxx``).
+
+    Parameters
+    ----------
+    da : xr.DataArray
+        Data with dimensions (time, ...) or (member, time, ...).
+
+    spatial : bool, optional
+        If True, return the field; if False, its spatial mean. By default False.
+
+    Returns
+    -------
+    float or xr.DataArray
+        The mean median, or its field if ``spatial`` is True.
+    """
+    return Pxx(da, 0.5, spatial=spatial)
+
+
+def Mean(da: xr.DataArray, spatial: bool = False) -> np.ndarray | xr.DataArray:
+    """
+    Compute the mean.
+
+    Parameters
+    ----------
+    da : xr.DataArray
+        Data with dimensions (time, ...).
+
+    spatial : bool, optional
+        If True, return the mean over time of each spatial point. If False,
+        return the mean over all dimensions. By default False.
+
+    Returns
+    -------
+    np.ndarray or xr.DataArray
+        The global mean as a 0-d array, or the field if ``spatial`` is True.
+
+    Notes
+    -----
+    Unlike the other indices, the ``member`` dimension is not averaged first:
+    with ``spatial=True`` it is kept in the output, and with ``spatial=False``
+    it is included in the global mean.
+    """
+    return da.mean(dim="time") if spatial else da.mean().values
+
+
+def R01(
+    da: xr.DataArray,
+    threshold: float = 1.0,
+    percentage: bool = False,
+    spatial: bool = False,
+) -> float | xr.DataArray:
+    """
+    Count the wet days (precipitation >= threshold) over the period.
+
+    If ``da`` has a ``member`` dimension, the ensemble mean is used.
+
+    Parameters
+    ----------
+    da : xr.DataArray
+        Daily precipitation with dimensions (time, ...) or (member, time, ...).
+
+    threshold : float, optional
+        Minimum precipitation of a wet day (mm). By default 1.0.
+
+    percentage : bool, optional
+        If True, return the percentage of wet days instead of their number.
+        By default False.
+
+    spatial : bool, optional
+        If True, return the field; if False, its spatial mean. By default False.
+
+    Returns
+    -------
+    float or xr.DataArray
+        The mean count (or percentage), or its field if ``spatial`` is True.
+    """
+    da = _mean_over_members(da)
+    wet = da >= threshold
+    if percentage:
+        r01 = wet.mean(dim="time", skipna=True) * 100
+    else:
+        r01 = wet.sum(dim="time", skipna=True)
+    if spatial:
+        return r01
+    return float(r01.mean().values)
+
+
+def R20(
+    da: xr.DataArray, percentage: bool = False, spatial: bool = False
+) -> float | xr.DataArray:
+    """
+    Count the very heavy precipitation days (precipitation >= 20 mm) over the
+    period.
+
+    If ``da`` has a ``member`` dimension, the ensemble mean is used.
+
+    Parameters
+    ----------
+    da : xr.DataArray
+        Daily precipitation with dimensions (time, ...) or (member, time, ...).
+
+    percentage : bool, optional
+        If True, return the percentage of days instead of their number.
+        By default False.
+
+    spatial : bool, optional
+        If True, return the field; if False, its spatial mean. By default False.
+
+    Returns
+    -------
+    float or xr.DataArray
+        The mean count (or percentage), or its field if ``spatial`` is True.
+    """
+    threshold = 20.0
+    da = _mean_over_members(da)
+    wet = da >= threshold
+    if percentage:
+        r20 = wet.mean(dim="time", skipna=True) * 100
+    else:
+        r20 = wet.sum(dim="time", skipna=True)
+    if spatial:
+        return r20
+    return float(r20.mean().values)
+
+
+def Rx1day(
+    da: xr.DataArray, threshold: float = 1.0, spatial: bool = False
+) -> float | xr.DataArray:
+    """
+    Compute the maximum 1-day precipitation (Rx1day) over the period.
+
+    Only wet days (precipitation >= threshold) are considered. If ``da`` has a
+    ``member`` dimension, the ensemble mean is used.
+
+    Parameters
+    ----------
+    da : xr.DataArray
+        Daily precipitation with dimensions (time, ...) or (member, time, ...).
+
+    threshold : float, optional
+        Minimum precipitation of a wet day (mm). By default 1.0.
+
+    spatial : bool, optional
+        If True, return the field; if False, its spatial mean. By default False.
+
+    Returns
+    -------
+    float or xr.DataArray
+        The mean Rx1day, or its field if ``spatial`` is True.
+    """
+    da = _mean_over_members(da)
+    wet = da.where(da >= threshold)
+    rx1day = wet.max(dim="time", skipna=True)
+    if spatial:
+        return rx1day
+    return float(rx1day.mean().values)
+
+
+def SDII(
+    da: xr.DataArray, threshold: float = 1.0, spatial: bool = False
+) -> float | xr.DataArray:
+    """
+    Compute the Simple Daily Intensity Index: mean precipitation on wet days.
+
+    If ``da`` has a ``member`` dimension, the ensemble mean is used.
+
+    Parameters
+    ----------
+    da : xr.DataArray
+        Daily precipitation with dimensions (time, ...) or (member, time, ...).
+
+    threshold : float, optional
+        Minimum precipitation of a wet day (mm). By default 1.0.
+
+    spatial : bool, optional
+        If True, return the field; if False, its spatial mean. By default False.
+
+    Returns
+    -------
+    float or xr.DataArray
+        The mean SDII, or its field if ``spatial`` is True.
+    """
+    da = _mean_over_members(da)
+    wet = da.where(da >= threshold)
+    sdii = wet.mean(dim="time", skipna=True)
+    if spatial:
+        return sdii
+    return float(sdii.mean().values)
+
+
+def P98Wet(
+    da: xr.DataArray, threshold: float = 1.0, spatial: bool = False
+) -> float | xr.DataArray:
+    """
+    Compute the 98th percentile of wet-day precipitation.
+
+    If ``da`` has a ``member`` dimension, the ensemble mean is used.
+
+    Parameters
+    ----------
+    da : xr.DataArray
+        Daily precipitation with dimensions (time, ...) or (member, time, ...).
+
+    threshold : float, optional
+        Minimum precipitation of a wet day (mm). By default 1.0.
+
+    spatial : bool, optional
+        If True, return the field; if False, its spatial mean. By default False.
+
+    Returns
+    -------
+    float or xr.DataArray
+        The mean percentile, or its field if ``spatial`` is True.
+    """
+    da = _mean_over_members(da)
+    wet = da.where(da >= threshold)
+    p98 = wet.quantile(0.98, dim="time", skipna=True)
+    if spatial:
+        return p98
+    return float(p98.mean().values)
+
+
+def bias(
+    target: xr.DataArray, prediction: xr.DataArray, index: str, spatial: bool = False
+) -> np.ndarray | xr.DataArray:
+    """
+    Compute the bias of an index: ``index(prediction) - index(target)``.
+
+    Parameters
+    ----------
+    target : xr.DataArray
+        Reference observations.
+
+    prediction : xr.DataArray
+        Model predictions.
+
+    index : str
+        Name of an index function of this module (e.g. ``"Mean"``, ``"P98"``).
+
+    spatial : bool, optional
+        If True, return the bias field; if False, its spatial mean. By default
+        False.
+
+    Returns
+    -------
+    np.ndarray or xr.DataArray
+        The mean bias as a 0-d array, or the field if ``spatial`` is True.
+    """
+    t, p = _index_fields(target, prediction, index)
+    field = p - t
+    if spatial:
+        return field
+    return field.mean().values
+
+
+def biasAbs(
+    target: xr.DataArray, prediction: xr.DataArray, index: str, spatial: bool = False
+) -> np.ndarray | xr.DataArray:
+    """
+    Compute the absolute bias of an index: ``|index(prediction) - index(target)|``.
+
+    Parameters
+    ----------
+    target : xr.DataArray
+        Reference observations.
+
+    prediction : xr.DataArray
+        Model predictions.
+
+    index : str
+        Name of an index function of this module (e.g. ``"Mean"``, ``"P98"``).
+
+    spatial : bool, optional
+        If True, return the absolute bias field; if False, its spatial mean.
+        By default False.
+
+    Returns
+    -------
+    np.ndarray or xr.DataArray
+        The mean absolute bias as a 0-d array, or the field if ``spatial`` is
+        True.
+    """
+    t, p = _index_fields(target, prediction, index)
+    field = abs(p - t)
+    if spatial:
+        return field
+    return field.mean().values
+
+
+def relbiasAbs(
+    target: xr.DataArray, prediction: xr.DataArray, index: str, spatial: bool = False
+) -> np.ndarray | xr.DataArray:
+    """
+    Compute the absolute relative bias (%) of an index:
+    ``|index(prediction) - index(target)| / index(target) * 100``.
+
+    Parameters
+    ----------
+    target : xr.DataArray
+        Reference observations.
+
+    prediction : xr.DataArray
+        Model predictions.
+
+    index : str
+        Name of an index function of this module (e.g. ``"Mean"``, ``"P98"``).
+
+    spatial : bool, optional
+        If True, return the field; if False, its spatial mean. By default False.
+
+    Returns
+    -------
+    np.ndarray or xr.DataArray
+        The mean absolute relative bias as a 0-d array, or the field if
+        ``spatial`` is True.
+
+    Notes
+    -----
+    The result is infinite or NaN where the target index is 0, and its sign
+    follows the sign of the target index.
+    """
+    t, p = _index_fields(target, prediction, index)
+    field = abs(p - t) / t * 100
+    if spatial:
+        return field
+    return field.mean().values
+
+
+def relbias(
+    target: xr.DataArray, prediction: xr.DataArray, index: str, spatial: bool = False
+) -> np.ndarray | xr.DataArray:
+    """
+    Compute the relative bias (%) of an index:
+    ``(index(prediction) - index(target)) / index(target) * 100``.
+
+    Parameters
+    ----------
+    target : xr.DataArray
+        Reference observations.
+
+    prediction : xr.DataArray
+        Model predictions.
+
+    index : str
+        Name of an index function of this module (e.g. ``"Mean"``, ``"P98"``).
+
+    spatial : bool, optional
+        If True, return the field; if False, its spatial mean. By default False.
+
+    Returns
+    -------
+    np.ndarray or xr.DataArray
+        The mean relative bias as a 0-d array, or the field if ``spatial`` is
+        True.
+
+    Notes
+    -----
+    The result is infinite or NaN where the target index is 0.
+    """
+    t, p = _index_fields(target, prediction, index)
+    field = (p - t) / t * 100
+    if spatial:
+        return field
+    return field.mean().values
+
+
+def _mean_over_members(da: xr.DataArray) -> xr.DataArray:
+    """
+    Average over the ``member`` dimension, if present.
+
+    Parameters
+    ----------
+    da : xr.DataArray
+        Input data.
+
+    Returns
+    -------
+    xr.DataArray
+        The ensemble mean, or ``da`` unchanged if it has no ``member``
+        dimension.
+    """
     if "member" in da.dims:
         return da.mean(dim="member")
     return da
 
 
-######### ------------------------------------------------------------------------ #########
-
-
-# --- RMSE ------------------------------------------------------------
-def rmse(target, prediction, spatial=False):
-    """
-    Compute Root Mean Square Error (RMSE) between a target and prediction
-    DataArray, optionally returning a spatial field (map).
-
-    - If prediction includes a 'member' dimension, the ensemble mean is used.
-    - RMSE is computed over the time dimension.
-
-    Parameters
-    ----------
-    target : xarray.DataArray
-        The reference observations or target variable.
-    prediction : xarray.DataArray
-        Model predictions, possibly with a 'member' dimension.
-    spatial : bool
-        If True, return RMSE for each spatial point.
-        If False, return a global scalar RMSE.
-
-    Returns
-    -------
-    float or xarray.DataArray
-        RMSE value(s).
-    """
-
-    t = target
-    p = prediction
-    # Handle ensemble dimension
-    if "member" in p.dims:
-        p = p.mean(dim="member")
-    # Compute squared error
-    se = (t - p) ** 2
-    # Return spatial field?
-    if spatial:
-        return np.sqrt(se.mean(dim="time"))
-    # Return scalar?
-    return float(np.sqrt(se.mean().values))
-
-
-# --- PSD ------------------------------------------------------------
 def _radial_average(array_2d: np.ndarray) -> np.ndarray:
     """
     Compute the radial average of a two-dimensional field.
@@ -68,7 +704,8 @@ def _radial_average(array_2d: np.ndarray) -> np.ndarray:
     Returns
     -------
     np.ndarray
-        Radially averaged profile.
+        Radially averaged profile, one value per integer radius from the
+        center of the array.
     """
     y, x = np.indices(array_2d.shape)
     center = np.array([(x.max() - x.min()) / 2.0, (y.max() - y.min()) / 2.0])
@@ -78,590 +715,53 @@ def _radial_average(array_2d: np.ndarray) -> np.ndarray:
     return tbin / np.maximum(nr, 1)
 
 
-def radially_averaged_power_spectral_density(da, reshape_spatial_dims):
+def _lag1_autocorr(da: xr.DataArray) -> xr.DataArray:
     """
-    Compute the power spectral density a 2D spatial field.
+    Compute the lag-1 autocorrelation along time of each spatial point.
 
     Parameters
     ----------
-    da : xarray.DataArray
-        Input data. Must contain the dimension `dim`.
-
-    Returns
-    -------
-    tuple[xr.Dataset, xr.Dataset]
-        Power spectral densities for x0 and x1.
-    """
-
-    if "member" in da.dims:
-        da = da.mean(dim="member")
-
-    # --- Transform to 2D ---
-    da_vals = da.values
-    if len(da.dims) <= 2:
-        nt, ng = da_vals.shape
-        nx, ny = reshape_spatial_dims
-        if nx * ny != ng:
-            raise ValueError(
-                f"Cannot reshape: point dimension = {ng}, but nx*ny = {nx*ny}"
-            )
-        da_vals = da_vals.reshape(nt, ny, nx)
-
-    # --- Transform NaN to 0 values ---
-    da_vals = np.nan_to_num(da_vals, nan=0.0)
-
-    # --- FFT ---
-    fft_da = fftshift(fft2(da_vals, axes=(-2, -1)), axes=(-2, -1))
-    power = np.abs(fft_da) ** 2
-
-    # --- Radial average for each time ---
-    psd_list = [_radial_average(power[i]) for i in range(nt)]
-    psd_mean = np.mean(psd_list, axis=0)
-
-    # --- Wavenumbers ---
-    num_bins = len(psd_list[0])
-    wavenumbers = np.arange(num_bins)
-
-    # --- Build coordinates and return DataArray ---
-    psd_da = xr.DataArray(
-        psd_mean, dims=("wavenumber",), coords={"wavenumber": wavenumbers}, name="psd"
-    )
-
-    # --- Return ---
-    return psd_da
-
-
-def power_spectral_density(da, dim="time"):
-    """
-    Compute the 1D Power Spectral Density (PSD) of an xarray DataArray
-    along a specified dimension (usually 'time' or a spatial dim like 'point').
-
-    - If a 'member' dimension exists, the ensemble mean is computed first.
-    - PSD is computed using the real FFT (rFFT).
-    - All non-FFT dimensions are preserved.
-
-    Parameters
-    ----------
-    da : xarray.DataArray
-        Input data. Must contain the dimension `dim`.
-    dim : str, optional
-        Dimension along which to compute the PSD (default: "time").
+    da : xr.DataArray
+        Time series with dimensions (time, ...).
 
     Returns
     -------
     xr.DataArray
-        PSD with dimensions ('freq', ...) where the remaining dims match
-        the original DataArray except for `dim`.
+        Lag-1 autocorrelation with the time dimension removed.
     """
-
-    ## Ensemble mean
-    if "member" in da.dims:
-        da = da.mean(dim="member")
-
-    if dim not in da.dims:
-        raise ValueError(f"Dimension '{dim}' not found in DataArray dims {da.dims}")
-
-    ## Move FFT dimension to axis=0 for NumPy
-    da_fft = da.transpose(dim, *[d for d in da.dims if d != dim])
-
-    ## Compute real FFT
-    X = np.fft.rfft(da_fft.values, axis=0)
-    psd_vals = (np.abs(X) ** 2) / da.sizes[dim]
-
-    ## Frequency coordinates
-    freqs = np.fft.rfftfreq(da.sizes[dim])
-
-    ## Build output dims
-    out_dims = ("freq",) + tuple(d for d in da.dims if d != dim)
-    out_coords = {"freq": freqs}
-    for d in da.dims:
-        if d != dim:
-            out_coords[d] = da.coords[d]
-
-    ## Return PSD
-    return xr.DataArray(psd_vals, dims=out_dims, coords=out_coords)
+    x1 = da.isel(time=slice(0, -1))
+    x2 = da.isel(time=slice(1, None))
+    num = ((x1 - x1.mean("time")) * (x2 - x2.mean("time"))).mean("time")
+    den = x1.std("time") * x2.std("time")
+    return num / den
 
 
-# --- Lag-1 autocorrelation ------------------------------------------------------------
-def lag1autocorr(da, spatial=False):
+def _index_fields(
+    target: xr.DataArray, prediction: xr.DataArray, index: str
+) -> tuple[xr.DataArray, xr.DataArray]:
     """
-    Compute lag-1 autocorrelation along the time axis.
-
-    - If 'member' dimension exists, ensemble mean is used.
-    - If spatial=True: returns spatial map.
-    - If spatial=False: returns global mean scalar.
+    Compute the spatial field of an index for the target and the prediction.
 
     Parameters
     ----------
-    da : xarray.DataArray
-        Time series array (time, ...)
-    spatial : bool
-        If True, return per-gridpoint lag-1 autocorrelation.
-        If False, return a scalar mean autocorrelation.
+    target : xr.DataArray
+        Reference observations.
+
+    prediction : xr.DataArray
+        Model predictions.
+
+    index : str
+        Name of an index function of this module.
 
     Returns
     -------
-    float or xarray.DataArray
-        Lag-1 autocorrelation field or scalar.
+    xr.DataArray
+        Index field of the target.
+
+    xr.DataArray
+        Index field of the prediction.
     """
-
-    # Handle ensemble dimension
-    if "member" in da.dims:
-        da = da.mean(dim="member")
-
-    # Helper: lag1
-    def _lag1(da):
-        x1 = da.isel(time=slice(0, -1))
-        x2 = da.isel(time=slice(1, None))
-        num = ((x1 - x1.mean("time")) * (x2 - x2.mean("time"))).mean("time")
-        den = x1.std("time") * x2.std("time")
-        return num / den
-
-    # Compute lag1 autocorrelation
-    ac = _lag1(da)
-    # Return spatial field?
-    if spatial:
-        return ac
-    # Return scalar?
-    return float(ac.mean().values)
-
-
-# --- Quantile ------------------------------------------------------------
-def Pxx(da, percentile, spatial=False):
-    """
-    Compute a percentile of an xarray DataArray.
-    If a 'member' dimension exists, compute ensemble mean first.
-
-    Parameters
-    ----------
-    da : xarray.DataArray
-        Dimensions: (time, ...) or (member, time, ...)
-    percentile : float
-        e.g., 0.02, 0.5, 0.98
-    spatial : bool
-        - True: return spatial map (lat/lon or point)
-        - False: return global scalar
-
-    Returns
-    -------
-    xarray.DataArray or float
-    """
-
-    # Handle ensemble dimension
-    if "member" in da.dims:
-        da = da.mean(dim="member")
-    # Compute quantile over time
-    q = da.quantile(percentile, dim="time", skipna=True)
-    # Return spatial field?
-    if spatial:
-        return q
-    # Return scalar
-    return float(q.mean().values)
-
-
-# --- P01 ------------------------------------------------------------
-def P01(da, spatial=False):
-    """Compute 1st percentile"""
-
-    return Pxx(da, 0.01, spatial=spatial)
-
-
-# --- P02 ------------------------------------------------------------
-def P02(da, spatial=False):
-    """Compute 2nd percentile"""
-
-    return Pxx(da, 0.02, spatial=spatial)
-
-
-# --- P98 ------------------------------------------------------------
-def P98(da, spatial=False):
-    """Compute 98th percentile"""
-
-    return Pxx(da, 0.98, spatial=spatial)
-
-
-# --- P99 ------------------------------------------------------------
-def P99(da, spatial=False):
-    """Compute 99th percentile"""
-
-    return Pxx(da, 0.99, spatial=spatial)
-
-
-# --- Median ------------------------------------------------------------
-def median(da, spatial=False):
-    """Compute median"""
-
-    return Pxx(da, 0.5, spatial=spatial)
-
-
-# --- Mean ------------------------------------------------------------
-def Mean(da, spatial=False):
-    """Compute Mean"""
-
-    return da.mean(dim="time") if spatial else da.mean().values
-
-
-# --- R01 ------------------------------------------------------------
-def R01(da, threshold=1.0, percentage=False, spatial=False):
-    """
-    Count of wet days (precip >= threshold) over the period.
-
-    Parameters
-    ----------
-    da : xarray.DataArray
-        Daily precipitation, dims: (time, ...) or (member, time, ...)
-    threshold : float
-        Minimum precipitation to consider a wet day (mm)
-    spatial : bool
-        True: return spatial field
-        False: return global scalar
-
-    Returns
-    -------
-    xarray.DataArray or float
-    """
-    # Handle ensemble
-    if "member" in da.dims:
-        da = da.mean(dim="member")
-
-    # Boolean array: True for wet days
-    wet = da >= threshold
-
-    # Count wet days along time
-    if percentage:
-        r01 = wet.mean(dim="time", skipna=True) * 100
-    else:
-        r01 = wet.sum(dim="time", skipna=True)
-
-    if spatial:
-        return r01
-    return float(r01.mean().values)
-
-
-# --- R20 ------------------------------------------------------------
-def R20(da, percentage=False, spatial=False):
-    """
-    Count of wet days (precip >= threshold) over the period.
-
-    Parameters
-    ----------
-    da : xarray.DataArray
-        Daily precipitation, dims: (time, ...) or (member, time, ...)
-    spatial : bool
-        True: return spatial field
-        False: return global scalar
-
-    Returns
-    -------
-    xarray.DataArray or float
-    """
-
-    # Threshold 20mm
-    threshold = 20.0
-
-    # Handle ensemble
-    if "member" in da.dims:
-        da = da.mean(dim="member")
-
-    # Boolean array: True for wet days
-    wet = da >= threshold
-
-    # Count wet days along time
-    if percentage:
-        r01 = wet.mean(dim="time", skipna=True) * 100
-    else:
-        r01 = wet.sum(dim="time", skipna=True)
-
-    if spatial:
-        return r01
-    return float(r01.mean().values)
-
-
-# --- Rx1day ------------------------------------------------------------
-def Rx1day(da, threshold=1.0, spatial=False):
-    """
-    Maximum 1-day precipitation (Rx1day) over the time period.
-
-    Parameters
-    ----------
-    da : xarray.DataArray
-        Daily precipitation, dims: (time, ...) or (member, time, ...)
-    threshold : float
-        Minimum precipitation to consider a wet day (mm)
-    spatial : bool
-        True: return spatial field
-        False: return global scalar
-
-    Returns
-    -------
-    xarray.DataArray or float
-    """
-    if "member" in da.dims:
-        da = da.mean(dim="member")
-
-    # Consider only wet days
-    wet = da.where(da >= threshold)
-
-    # Maximum over time
-    rx1day = wet.max(dim="time", skipna=True)
-
-    if spatial:
-        return rx1day
-    return float(rx1day.mean().values)
-
-
-# --- SDII ------------------------------------------------------------
-def SDII(da, threshold=1.0, spatial=False):
-    """
-    Simple Daily Intensity Index: mean precipitation on wet days.
-
-    Parameters
-    ----------
-    da : xarray.DataArray
-        Daily precipitation, dims: (time, ...) or (member, time, ...)
-    threshold : float
-        Minimum precipitation to consider a wet day (mm)
-    spatial : bool
-        True: return spatial field
-        False: return global scalar
-
-    Returns
-    -------
-    xarray.DataArray or float
-    """
-    if "member" in da.dims:
-        da = da.mean(dim="member")
-
-    # Select wet days
-    wet = da.where(da >= threshold)
-
-    # Mean over time
-    sdii = wet.mean(dim="time", skipna=True)
-
-    if spatial:
-        return sdii
-    return float(sdii.mean().values)
-
-
-# --- P98Wet ------------------------------------------------------------
-def P98Wet(da, threshold=1.0, spatial=False):
-    """
-    98th percentile of wet-day precipitation.
-
-    Parameters
-    ----------
-    da : xarray.DataArray
-        Daily precipitation, dims: (time, ...) or (member, time, ...)
-    threshold : float
-        Minimum precipitation to consider a wet day (mm)
-    spatial : bool
-        True: return spatial field
-        False: return global scalar
-
-    Returns
-    -------
-    xarray.DataArray or float
-    """
-    if "member" in da.dims:
-        da = da.mean(dim="member")
-
-    # Select wet days
-    wet = da.where(da >= threshold)
-
-    # Compute 98th percentile over time
-    p98 = wet.quantile(0.98, dim="time", skipna=True)
-
-    if spatial:
-        return p98
-    return float(p98.mean().values)
-
-
-# --- Bias ------------------------------------------------------------
-def bias(target, prediction, index, spatial=False):
     index_fn = get_func_from_string("deep4production.utils.diagnostics", index)
     t = index_fn(target, spatial=True)
     p = index_fn(prediction, spatial=True)
-    bias = p - t
-    if spatial:
-        return bias
-    return bias.mean().values
-
-
-# --- Bias Absolute ------------------------------------------------------------
-def biasAbs(target, prediction, index, spatial=False):
-    index_fn = get_func_from_string("deep4production.utils.diagnostics", index)
-    t = index_fn(target, spatial=True)
-    p = index_fn(prediction, spatial=True)
-    biasAbs = abs(p - t)
-    if spatial:
-        return biasAbs
-    return biasAbs.mean().values
-
-
-# --- Relative Bias Absolute ------------------------------------------------------------
-def relbiasAbs(target, prediction, index, spatial=False):
-    index_fn = get_func_from_string("deep4production.utils.diagnostics", index)
-    t = index_fn(target, spatial=True)
-    p = index_fn(prediction, spatial=True)
-    relbiasAbs = abs(p - t) / t * 100
-    if spatial:
-        return relbiasAbs
-    return relbiasAbs.mean().values
-
-
-# --- Relative Bias ------------------------------------------------------------
-def relbias(target, prediction, index, spatial=False):
-    index_fn = get_func_from_string("deep4production.utils.diagnostics", index)
-    t = index_fn(target, spatial=True)
-    p = index_fn(prediction, spatial=True)
-    relbias = (p - t) / t * 100
-    if spatial:
-        return relbias
-    return relbias.mean().values
-
-
-# # --- Wasserstein distance ------------------------------------------------------------
-# def wasserstein_dist(
-#     ref,
-#     sim,
-#     by="point",
-#     spatial=False,
-#     member_mean=True,
-#     skipna=True,
-#     verbose=False
-# ):
-#     """
-#     Compute Wasserstein (Earth Mover's) distance between two xarray.DataArray objects.
-
-#     Parameters
-#     ----------
-#     ref : xarray.DataArray
-#         Reference data. Dimensions: (time, ...) or (member, time, ...)
-#     sim : xarray.DataArray
-#         Simulated/predicted data, same dims and coords as ref.
-#     by : {'point', 'time', 'global'}
-#         - 'point'  : compute distance at each spatial point comparing the time series distributions (recommended for spatial diagnostics)
-#         - 'time'   : compute distance at each time comparing spatial distributions across points
-#         - 'global' : flatten both arrays (time & space) and compute a single distance
-#     spatial : bool
-#         Only applies when by == 'point' or by == 'time'.
-#         - If by=='point' and spatial==True: return an xarray.DataArray with spatial dims (e.g. point or lat/lon)
-#         - If by=='point' and spatial==False: return scalar average of per-point distances
-#         - If by=='time' and spatial==True: return xarray.DataArray indexed by time
-#         - If by=='time' and spatial==False: return scalar average of per-time distances
-#     member_mean : bool
-#         If True and the arrays have a 'member' dimension, average over it before computing distances.
-#     skipna : bool
-#         Whether to ignore NaNs when computing distances at each location/time.
-#     verbose : bool
-#         Print progress for debugging (useful for many points).
-
-#     Returns
-#     -------
-#     xarray.DataArray or float
-#         Depending on `by` and `spatial`.
-#     """
-
-#     # ---- Basic checks ----
-#     if not isinstance(ref, xr.DataArray) or not isinstance(sim, xr.DataArray):
-#         raise TypeError("ref and sim must be xarray.DataArray objects")
-#     # ---- identify dims ----
-#     if "time" not in ref.dims:
-#         raise ValueError("Input DataArrays must have a 'time' dimension")
-
-#     # ---- Handle ensemble member averaging ----
-#     if "member" in sim.dims:
-#         da = sim.mean(dim="member")
-
-#     # ---- Get spatial dims ----
-#     spatial_dims = [d for d in ref.dims if d != "time"]
-
-#     # ---- Helper to compute WD safely ----
-#     def compute_wd(arr1, arr2):
-#         a1 = np.asarray(arr1).ravel()
-#         a2 = np.asarray(arr2).ravel()
-#         if skipna:
-#             a1 = a1[~np.isnan(a1)]
-#             a2 = a2[~np.isnan(a2)]
-#         if a1.size == 0 or a2.size == 0:
-#             return np.nan
-#         try:
-#             return float(wd(a1, a2))
-#         except Exception:
-#             # fallback simple numpy approach (should rarely happen)
-#             a1 = np.sort(a1)
-#             a2 = np.sort(a2)
-#             # compute 1D empirical CDF difference integral approximate
-#             allx = np.unique(np.concatenate([a1, a2]))
-#             cu = np.searchsorted(a1, allx, side='right') / float(a1.size)
-#             cv = np.searchsorted(a2, allx, side='right') / float(a2.size)
-#             widths = np.diff(allx, prepend=allx[0])
-#             return float(np.sum(np.abs(cu - cv) * widths))
-
-#     # ----------------- BY = 'global' -----------------
-#     if by == "global":
-#         arr1 = ref.values.ravel()
-#         arr2 = sim.values.ravel()
-#         if skipna:
-#             arr1 = arr1[~np.isnan(arr1)]
-#             arr2 = arr2[~np.isnan(arr2)]
-#         if arr1.size == 0 or arr2.size == 0:
-#             return np.nan
-#         return float(wd(arr1, arr2))
-
-#     # ----------------- BY = 'point' -----------------
-#     if by == "point":
-#         # stack spatial dims to iterate over points
-#         stacked_ref = ref.stack(aux=spatial_dims)
-#         stacked_sim = sim.stack(aux=spatial_dims)
-
-#         pts = stacked_ref["aux"].values
-#         npts = stacked_ref.sizes["aux"]
-
-#         wd_vals = np.full((npts,), np.nan, dtype=float)
-
-#         for j in range(npts):
-#             if verbose and (j % 500 == 0):
-#                 print(f"computing WD for point {j+1}/{npts}")
-#             series_ref = stacked_ref.isel(aux=j).values  # shape (time,)
-#             series_sim = stacked_sim.isel(aux=j).values
-#             wd_vals[j] = compute_wd(series_ref, series_sim)
-
-#         # unstack back to original spatial dims
-#         wd_da = xr.DataArray(wd_vals, coords={"point": pts}, dims=["point"])
-#         # if original spatial dims were e.g. ('lat','lon'), expand back:
-#         if len(spatial_dims) > 1:
-#             wd_da = wd_da.unstack("point")
-
-#         if spatial:
-#             return wd_da
-#         else:
-#             return float(wd_da.mean().values)
-
-#     # ----------------- BY = 'time' -----------------
-#     if by == "time":
-#         times = ref["time"].values
-#         nt = ref.sizes["time"]
-#         wd_vals = np.full((nt,), np.nan, dtype=float)
-#         for t in range(nt):
-#             if verbose and (t % 50 == 0):
-#                 print(f"computing WD for time index {t+1}/{nt}")
-#             field_ref = ref.isel(time=t).values.ravel()
-#             field_sim = sim.isel(time=t).values.ravel()
-#             wd_vals[t] = compute_wd(field_ref, field_sim)
-#         wd_da = xr.DataArray(wd_vals, coords={"time": times}, dims=["time"])
-#         if spatial:
-#             return wd_da
-#         else:
-#             return float(wd_da.mean().values)
-
-#     raise ValueError("by must be one of {'point','time','global'}")
-
-
-# # --- wasserstein distance spatial ------------------------------------------------------------
-# def wasserstein_dist_spatial(target, prediction, spatial=False):
-#     return wasserstein_dist(ref=target, sim=prediction, by="point", spatial=spatial)
-
-# # --- wasserstein distance temporal ------------------------------------------------------------
-# def wasserstein_dist_temporal(target, prediction, spatial=False):
-#     return wasserstein_dist(ref=target, sim=prediction, by="time", spatial=spatial)
+    return t, p

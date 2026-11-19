@@ -1,34 +1,36 @@
+# SPDX-License-Identifier: MIT
+
 """
 Pooling of several independent simulations into one training set.
 
-d4p's ``predictors.paths`` / ``predictands.paths`` lists concatenate along TIME:
-``utils.temporal.get_sample_map`` keys every sample by calendar date and takes
-the first store that has it. That is the right behaviour for a run split over
-several files (historical + scenario, one file per decade), but it makes pooling
-impossible: two simulations of the SAME period resolve every date to the first
-store, so the second contributes nothing at all — silently, with no error.
+The ``predictors.paths`` / ``predictands.paths`` lists of a recipe are
+concatenated along time: ``utils.temporal.get_sample_map`` keys every sample by
+calendar date and takes the first store that has it. That suits a run split
+over several files (historical plus scenario, one file per decade), but it
+cannot pool simulations: two simulations of the same period resolve every date
+to the first store, so the second one silently contributes nothing.
 
-This module pools instead. One ``pydataset`` is built per source and the samples
-are concatenated, so N simulations covering the same years give N times the
-samples. Because each source is a self-contained dataset, its predictors and
-predictands are paired within that source by construction rather than by index
-alignment across two parallel path lists.
+This module pools instead. One ``PyDataset`` is built per source and the samples
+are concatenated, so N simulations of the same years give N times the samples.
+Each source is a self-contained dataset, so its predictors and predictands are
+paired within that source by construction.
 
-Each source also normalizes with its OWN statistics, on the CPU
-(``pydataset(normalize_on_cpu=True)``), which is what lets simulations with
-different mean states be pooled at all: they arrive at the model in a common
-standardized space. A single GPU-side normalizer, which is what the trainer uses
-for a single-source run, cannot express that.
+Each source also normalizes with its own statistics on the CPU
+(``PyDataset(normalize_on_cpu=True)``), so that simulations with different mean
+states reach the model in a common standardized space. A single GPU-side
+normalizer, as used for single-source runs, cannot express that.
 
-Authors:
-    Jorge Baño-Medina
+Author: Jorge Baño-Medina
 """
 
+import logging
+
+import xarray as xr
 from torch.utils.data import ConcatDataset
 
-from deep4production.utils.log import get_logger
+from deep4production.core.pydatasets.pydataset import PyDataset
 
-log = get_logger("pydataset.multi")
+logger = logging.getLogger(__name__)
 
 
 # Attributes that must agree across sources for the pooled samples to be
@@ -51,23 +53,33 @@ _MUST_MATCH = (
 )
 
 
-# -------------------------------------------------------------------------
-def merge_source_block(shared_block, source_block):
+def merge_source_block(shared_block: dict | None, source_block: dict | None) -> dict:
     """
-    Combine a shared ``predictors:`` / ``predictands:`` / ``forcings:`` block
-    with one source's overrides into the dict ``pydataset`` expects.
+    Combine a shared ``predictors`` / ``predictands`` / ``forcings`` block with
+    the overrides of one source into the dict ``PyDataset`` expects.
 
-    The recipe splits these deliberately: everything that MUST be identical
-    across sources for the pool to be collatable (``variables``, ``operator``,
-    ``transform_to_2D``, ``num_lagged``, and the normalizer's ``default`` plus
-    its per-variable methods) is written once in the shared block, while what is
-    necessarily per-source (``paths`` and the normalizer's ``path_reference``)
-    lives in the source entry. Splitting it this way means a source cannot
-    accidentally be given a different channel order.
+    Parameters
+    ----------
+    shared_block : dict or None
+        Block shared by every source: what must be identical across sources
+        for the pool to be collatable (``variables``, ``operator``,
+        ``transform_to_2D``, ``num_lagged`` and the normalizer ``default`` and
+        per-variable methods).
 
-    Merging is shallow, except ``normalizer`` which is merged one level deeper
-    so a source contributes ``path_reference`` without dropping the shared
-    ``default`` and per-variable method overrides.
+    source_block : dict or None
+        Per-source overrides: ``paths`` and the normalizer ``path_reference``.
+
+    Returns
+    -------
+    dict
+        Merged block. The inputs are not modified.
+
+    Notes
+    -----
+    The merge is shallow, except for ``normalizer``, which is merged one level
+    deeper so that a source adds ``path_reference`` without dropping the shared
+    ``default`` and per-variable methods. Keeping the channel configuration in
+    the shared block means a source cannot be given a different channel order.
     """
     merged = dict(shared_block or {})
     source_block = dict(source_block or {})
@@ -78,54 +90,194 @@ def merge_source_block(shared_block, source_block):
     return merged
 
 
-########################################################################################################
-########################################################################################################
 class MultiSourceDataset(ConcatDataset):
     """
-    Concatenation of one pydataset per source, presenting the pydataset metadata
-    API the trainer expects.
+    Concatenation of one ``PyDataset`` per source, exposing the ``PyDataset``
+    metadata API the trainer expects.
+
+    The metadata methods are delegated to the first source, which
+    ``_check_consistency`` guarantees is representative of all of them.
 
     Parameters
     ----------
     datasets : list
-        One already-constructed pydataset per source, in recipe order.
+        One already-built ``PyDataset`` per source, in recipe order.
+
     names : list of str, optional
-        Source names, used for logging only. Defaults to ``source_0``, ...
+        Source names, used for logging and error messages. By default
+        ``source_0``, ``source_1``, ...
     """
 
-    def __init__(self, datasets, names=None):
+    def __init__(self, datasets: list, names: list[str] | None = None) -> None:
         if not datasets:
-            raise ValueError("❌ MultiSourceDataset requires at least one source.")
-        self.names = list(names) if names else [f"source_{i}" for i in range(len(datasets))]
+            raise ValueError("MultiSourceDataset requires at least one source.")
+        self.names = (
+            list(names) if names else [f"source_{i}" for i in range(len(datasets))]
+        )
         if len(self.names) != len(datasets):
             raise ValueError(
-                f"❌ Got {len(datasets)} sources but {len(self.names)} names."
+                f"Got {len(datasets)} sources but {len(self.names)} names."
             )
         self._check_consistency(datasets, self.names)
         super().__init__(datasets)
 
-        # The per-source split is the one thing that is invisible in the loss
-        # curve and expensive to get wrong, so it is logged up front.
-        log.info(
+        # The per-source split is invisible in the loss curve and expensive to
+        # get wrong, so it is logged up front.
+        logger.info(
             "Pooled %d sources, %d samples total: %s",
             len(datasets),
             len(self),
-            ", ".join(
-                f"{n}={len(d)}" for n, d in zip(self.names, datasets)
-            ),
+            ", ".join(f"{n}={len(d)}" for n, d in zip(self.names, datasets)),
         )
 
-    # -------------------------------------------------------------------------
+    @property
+    def reference(self) -> PyDataset:
+        """
+        The source whose metadata describes the pool.
+
+        Returns
+        -------
+        pydataset
+            The first source.
+        """
+        return self.datasets[0]
+
+    def get_vars(self) -> tuple[list[str], list[str]]:
+        """
+        Return the variable names of predictors and predictands.
+
+        Returns
+        -------
+        tuple
+            ``(vars_x, vars_y)`` of the reference source.
+        """
+        return self.reference.get_vars()
+
+    def get_lagged_info(self) -> tuple[int, int]:
+        """
+        Return the number of lagged time steps of predictors and predictands.
+
+        Returns
+        -------
+        tuple
+            ``(num_lagged_x, num_lagged_y)`` of the reference source.
+        """
+        return self.reference.get_lagged_info()
+
+    def get_coords(self) -> tuple:
+        """
+        Return the coordinates of the predictand gridpoints.
+
+        Returns
+        -------
+        tuple
+            ``(lats, lons)`` of the reference source.
+        """
+        return self.reference.get_coords()
+
+    def get_transform2D(self) -> tuple[bool, bool]:
+        """
+        Return whether predictors and predictands are reshaped to 2D.
+
+        Returns
+        -------
+        tuple
+            ``(transform_to_2D_x, transform_to_2D_y)`` of the reference source.
+        """
+        return self.reference.get_transform2D()
+
+    def get_spatial_dims(self) -> tuple:
+        """
+        Return the grid sizes of predictors and predictands.
+
+        Returns
+        -------
+        tuple
+            ``(H_x, W_x, H_y, W_y)`` of the reference source.
+        """
+        return self.reference.get_spatial_dims()
+
+    def get_num_gridpoints(self) -> tuple[int, int]:
+        """
+        Return the number of gridpoints of predictors and predictands.
+
+        Returns
+        -------
+        tuple
+            ``(G_x, G_y)`` of the reference source.
+        """
+        return self.reference.get_num_gridpoints()
+
+    def get_operator_info(self, predictands: bool = False) -> dict | None:
+        """
+        Return the operator configuration of predictors or predictands.
+
+        Parameters
+        ----------
+        predictands : bool, optional
+            Whether to return the predictand configuration. By default False.
+
+        Returns
+        -------
+        dict or None
+            Operator configuration of the reference source.
+        """
+        return self.reference.get_operator_info(predictands=predictands)
+
+    def get_forcings_info(self) -> tuple:
+        """
+        Return the forcing variables, their indices and their operators.
+
+        Returns
+        -------
+        tuple
+            ``(vars_f, idx_vars_f, None, operator_f)`` of the reference source.
+        """
+        return self.reference.get_forcings_info()
+
+    def get_target_samples(self) -> xr.Dataset:
+        """
+        Return the predictands of the reference source, used as ground truth
+        for the monitoring diagnostics.
+
+        Returns
+        -------
+        xr.Dataset
+            Predictands of all target dates of the reference source.
+
+        Notes
+        -----
+        Only the reference source is used: the monitoring predictions come
+        from a downscaler pointed at a single predictor store
+        (``trainer._setup_monitor_inputs``), so pooled targets would include
+        simulations the prediction never saw.
+        """
+        return self.reference.get_target_samples()
+
     @staticmethod
-    def _check_consistency(datasets, names):
+    def _check_consistency(datasets: list, names: list[str]) -> None:
         """
         Refuse to pool sources that disagree on grid, channels or lags.
 
-        This is a hard error, not a warning: metadata (and therefore the model's
-        input shape, the output coordinates and the checkpoint) is taken from
-        the first source, so a mismatch elsewhere would either crash deep in the
-        collate/forward with an opaque shape error, or — for a variable-order
-        mismatch, where the shapes still line up — train happily on scrambled
+        Parameters
+        ----------
+        datasets : list
+            One ``PyDataset`` per source.
+
+        names : list of str
+            Source names, aligned with ``datasets``.
+
+        Raises
+        ------
+        ValueError
+            If an attribute of ``_MUST_MATCH`` differs from the first source.
+
+        Notes
+        -----
+        The metadata (and therefore the input shape of the model, the output
+        coordinates and the checkpoint) is taken from the first source, so a
+        mismatch would either fail later with an opaque shape error or, for a
+        different variable order with matching shapes, train on scrambled
         channels.
         """
         ref = datasets[0]
@@ -134,59 +286,29 @@ class MultiSourceDataset(ConcatDataset):
                 got, expected = getattr(ds, attr, None), getattr(ref, attr, None)
                 if got != expected:
                     raise ValueError(
-                        f"❌ Source '{name}' disagrees with '{names[0]}' on "
+                        f"Source '{name}' disagrees with '{names[0]}' on "
                         f"{attr}: {got!r} vs {expected!r}. Every pooled source "
                         "must share the same grid, variables (in the same "
                         "order) and lag configuration."
                     )
 
-    # -------------------------------------------------------------------------
-    # Metadata API — delegated to the first source, which _check_consistency has
-    # guaranteed is representative of all of them.
-    # -------------------------------------------------------------------------
-    @property
-    def reference(self):
-        """The source whose metadata describes the pool."""
-        return self.datasets[0]
-
-    def get_vars(self):
-        return self.reference.get_vars()
-
-    def get_lagged_info(self):
-        return self.reference.get_lagged_info()
-
-    def get_coords(self):
-        return self.reference.get_coords()
-
-    def get_transform2D(self):
-        return self.reference.get_transform2D()
-
-    def get_spatial_dims(self):
-        return self.reference.get_spatial_dims()
-
-    def get_num_gridpoints(self):
-        return self.reference.get_num_gridpoints()
-
-    def get_operator_info(self, predictands=False):
-        return self.reference.get_operator_info(predictands=predictands)
-
-    def get_forcings_info(self):
-        return self.reference.get_forcings_info()
-
-    def get_target_samples(self):
-        """
-        Validation-period ground truth for monitoring diagnostics.
-
-        Only the reference source's targets: the monitoring predictions come
-        from a downscaler pointed at a single predictor store
-        (``trainer._setup_monitor_inputs``), so pooling the targets here would
-        compare against simulations the prediction never saw.
-        """
-        return self.reference.get_target_samples()
-
     @staticmethod
-    def _resolve_normalizer_info(*args, **kwargs):
-        """Static passthrough — the trainer calls this off the dataset object."""
-        from deep4production.core.pydatasets.pydataset import pydataset
+    def _resolve_normalizer_info(*args, **kwargs) -> dict | None:
+        """
+        Forward to ``PyDataset._resolve_normalizer_info``, which the trainer
+        calls on the dataset object.
 
-        return pydataset._resolve_normalizer_info(*args, **kwargs)
+        Parameters
+        ----------
+        *args
+            Positional arguments of ``PyDataset._resolve_normalizer_info``.
+
+        **kwargs
+            Keyword arguments of ``PyDataset._resolve_normalizer_info``.
+
+        Returns
+        -------
+        dict or None
+            Resolved normalizer information.
+        """
+        return PyDataset._resolve_normalizer_info(*args, **kwargs)

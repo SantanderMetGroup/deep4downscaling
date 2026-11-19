@@ -1,0 +1,488 @@
+# Training
+
+```bash
+d4p-train train.yaml
+```
+
+`d4p-train` reads the training recipe, builds the trainer class named in `d4p_trainer`
+(by default `deep4production.core.trainers.trainer.Trainer`) and runs:
+
+1. `get_pydatasets()`: the training and validation datasets (`PyDataset` by default);
+2. `get_dataloaders()`: the PyTorch (or PyTorch Geometric) data loaders;
+3. `train()`: the training loop, which writes checkpoints to `id_dir/outputs/models/`.
+
+Ready-to-copy recipes are in `recipes/<MODEL>/train.yaml`. This page describes every block
+the code reads.
+
+## Complete example
+
+DeepESD trained with MSE on daily maximum temperature (`recipes/DEEPESD_MSE/train.yaml`):
+
+```yaml
+run_ID: DEEPESD_MSE
+output_dir: path/to/your/project
+overwrite: true
+
+data:
+  load_in_memory: true
+  training_period: [1961, 1962, 1963, 1964, 1965, 1966, 1968, 1969, 1970]
+  validation_period: [1967, 1975]
+
+  predictors:
+    paths:
+    - path/to/x_1961-1980.zarr
+    variables:                       # null: every variable of the store
+    normalizer:
+      path_reference: path/to/x_1961-1980.zarr
+      default: mean_std
+    transform_to_2D: true
+
+  predictands:
+    paths:
+    - path/to/y_1961-1980.zarr
+    variables: [tasmax]
+    normalizer:
+      path_reference: path/to/y_1961-1980.zarr
+      default: mean_std
+    transform_to_2D: true
+
+dataloader:
+  batch_size: 64
+  shuffle: true
+  num_workers: 0
+
+hardware:
+  num_nodes: 1
+  gpus_per_node: 1
+
+model_info:
+  saving_params:
+    model_save_name: DeepESD_Mse
+  loss_params:
+    name: MseLoss
+    module: deep4production.deep.loss
+    kwargs:
+      ignore_nans: true
+  model_params:
+    name: DeepESD
+    module: deep4production.deep.models.cnn.deepesd
+    kwargs:
+      x_shape: [15, 16, 16]          # (C, H, W) of the predictors, from d4p-inspect
+      y_shape: [1, 128, 128]         # (C, H, W) of the predictands
+      filters: [50, 25, 10]
+      kernel_size: 3
+  training_params:
+    num_epochs: 1000
+    patience_early_stopping: 30
+    optimizer_params:
+      lr: 0.0001
+
+tracker:
+  compute_diagnostics_every_n_epochs: 10
+  metrics:
+    default:
+      - [Mean, bias]
+      - rmse
+  maps:
+    num_dates: 3
+```
+
+## General keys
+
+| Key | Required | Default | Meaning |
+| --- | --- | --- | --- |
+| `run_ID` | yes | | Name of the run directory |
+| `output_dir` | yes | | Parent folder of the run directory (`id_dir = output_dir/run_ID`) |
+| `overwrite` | no | `false` | Train even if `outputs/models/` already holds a checkpoint of `model_save_name` |
+| `graph` | no | none | Graph builder of graph models (`module`, `name`, `kwargs`), see [GNN4CD](models.md#gnn4cd) |
+| `d4p_trainer` | no | base `Trainer` | Trainer class, see [Model-specific classes](#model-specific-classes) |
+| `d4p_pydataset` | no | `PyDataset` | Training dataset class, see [Model-specific classes](#model-specific-classes) |
+| `hardware` | no | single process | Multi-GPU settings, see [Distributed training](distributed.md) |
+| `tracker` | no | no monitoring | File-based training tracker, see [Training tracker](tracker.md) |
+
+`d4p-train` skips training when `overwrite` is false, `saving_params.resume_checkpoint` is
+not set and `outputs/models/` holds a checkpoint of the model: `<model_save_name>_best.pt`,
+`<model_save_name>_epoch<n>.pt` or `<model_save_name>_step<n>.pt` (see
+[Files written](#files-written)). The files found are logged. With `resume_checkpoint` set,
+training resumes; `overwrite: true` is not needed for that.
+
+A recipe with an `Mlflow` block is rejected: MLflow is not supported any more. Use the
+[`tracker`](tracker.md) block.
+
+## `data`
+
+| Key | Required | Default | Meaning |
+| --- | --- | --- | --- |
+| `training_period` | yes | | Years used for training, e.g. `[1961, 1962]` |
+| `validation_period` | no | none | Years used for validation. Needed for early stopping, the best checkpoint, training-time metrics and tracker diagnostics |
+| `load_in_memory` | no | `true` | Load the dates used by the samples into memory; otherwise the Zarr arrays are read lazily |
+| `zarr_cache_mb` | no | none | Size in MB of an LRU cache around each store, useful with `load_in_memory: false` |
+| `predictors` | yes | | Predictor block (x) |
+| `predictands` | yes | | Predictand block (y) |
+| `forcings` | no | none | Forcing block (f) |
+| `sources` | no | none | Pool several simulations, see [Multi-source training](#multi-source-training) |
+
+Periods are lists of whole years. A sample is a date present in both the predictor and the
+predictand stores (and with its whole lag window present, see `num_lagged`). Dates that a
+store declares missing are dropped. Only daily data are supported.
+
+When the tracker computes diagnostics, `load_in_memory` must be written explicitly in the
+recipe (the tracker reads `data["load_in_memory"]`).
+
+### Predictor, predictand and forcing blocks
+
+| Key | Blocks | Default | Meaning |
+| --- | --- | --- | --- |
+| `paths` | predictors, predictands | | Zarr stores, concatenated along time: each date is taken from the first store that holds it |
+| `variables` | all | all variables of the first store | Channels to use, in this order |
+| `normalizer` | all | none | Normalization, see [Normalizers](#normalizers) |
+| `operator` | all | none | Element-wise transform before normalization, see [Operators](#operators) |
+| `transform_to_2D` | predictors, predictands | `false` | Reshape `(C, G)` to `(C, H, W)` (regular grids only). Required by the CNN and U-Net models |
+| `num_lagged` | predictors | `0` | Number of previous days stacked with each input; samples become `(L, C, ...)` with `L = num_lagged + 1` |
+| `format` | all | `auto` | Store reader: `d4p`, `anemoi` or `auto` |
+
+Listing several stores in `paths` that cover the *same* dates does not pool them: the second
+store contributes no samples. Use [`sources`](#multi-source-training) for that.
+
+Forcings have no `paths`: they are read from the predictand stores, on the predictand grid.
+The base trainer passes them to the model as `model(x, f)`; without forcings `f` is a tensor
+of zeros with the shape of `y`. How a model uses them depends on its class (an extra input
+for DeepESD with `f_shape`, `cond_high` for SongUNet, high-resolution node features for
+GNN4CD).
+
+`num_lagged` on the predictand block is read and stored in the checkpoint metadata, but no
+dataset uses it.
+
+### Normalizers
+
+Normalizers are applied on the device, after the operators, by
+`deep4production.deep.preprocessing.InputNormalizer`. The statistics are read from the
+store given in `path_reference`; the method is taken from the variable's own entry or from
+`default`. A variable without a method is not normalized.
+
+```yaml
+normalizer:
+  path_reference: path/to/y_1961-1980.zarr
+  default: mean_std
+  pr: std
+```
+
+| Method | Transform | Typical use |
+| --- | --- | --- |
+| `none` | unchanged | |
+| `mean_std` | `(x - mean) / std` | predictors, temperature-like targets |
+| `std` | `x / std` | precipitation (keeps zero at zero) |
+| `max` | `x / max` | positive variables |
+| `minmax_neg1_1` | `2 * (x - min) / (max - min) - 1` | diffusion targets (CPMGEM) |
+
+With an operator, `minmax_neg1_1` applies the operator to `min` and `max` first, so the
+transformed data fall in `[-1, 1]`. `mean_std` and `std` use the raw statistics and log a
+warning when combined with an operator.
+
+The resolved normalizers (statistics and methods) are stored in the checkpoint, so
+inference does not need the reference store.
+
+### Operators
+
+Operators are functions of `deep4production.utils.operators`, applied per sample on the CPU
+before normalization and inverted at inference after denormalization.
+
+```yaml
+operator:
+  pr: sqrt          # per variable; `default:` applies to the others
+```
+
+| Name | Forward | Inverse |
+| --- | --- | --- |
+| `log1p` | `log(1 + x)` | `exp(x) - 1` |
+| `cubic` | `x ** 3` | `x ** (1/3)` (NaN for negative values) |
+| `sqrt` | `sqrt(x)` | `clip(x, 0) ** 2` |
+
+### Multi-source training
+
+`sources` pools several independent simulations (for example several GCM-RCM pairs). One
+dataset is built per source and the samples are concatenated, so N simulations of the same
+years give N times the samples. Each source is normalized on the CPU with its own
+statistics, which brings simulations with different mean states to a common standardized
+space.
+
+```yaml
+data:
+  training_period: [1961, 1962, 1963]
+  validation_period: [1967]
+  predictors:                       # shared: variables, operator, methods, transform_to_2D, num_lagged
+    variables:
+    normalizer: {default: mean_std}
+    transform_to_2D: true
+  predictands:
+    variables: [pr]
+    normalizer: {default: std}
+    transform_to_2D: true
+  sources:
+    - name: GCM_A
+      predictors:
+        paths: [path/to/gcmA_x_hist.zarr, path/to/gcmA_x_ssp.zarr]
+        normalizer: {path_reference: path/to/gcmA_x_hist.zarr}
+      predictands:
+        paths: [path/to/gcmA_y_hist.zarr, path/to/gcmA_y_ssp.zarr]
+        normalizer: {path_reference: path/to/gcmA_y_hist.zarr}
+    - name: GCM_B
+      training_period: [1961, 1962]   # optional per-source period
+      predictors:
+        paths: [path/to/gcmB_x_hist.zarr]
+        normalizer: {path_reference: path/to/gcmB_x_hist.zarr}
+      predictands:
+        paths: [path/to/gcmB_y_hist.zarr]
+        normalizer: {path_reference: path/to/gcmB_y_hist.zarr}
+```
+
+- A source entry holds only what differs per source: `paths` and
+  `normalizer.path_reference` of each block, an optional `name` and optional
+  `training_period` / `validation_period`. The rest stays in the shared blocks; the
+  `normalizer` of a source is merged into the shared one.
+- All sources must agree on variables, grid, `transform_to_2D` and lags; a mismatch raises
+  `ValueError`.
+- The checkpoint stores the normalizers of the first source. At inference, set
+  `normalizer_x` / `normalizer_y` / `normalizer_f` to the statistics of the simulation being
+  downscaled (see [Inference](inference.md#normalizer-overrides)).
+- The dataset class must accept `normalize_on_cpu` (`PyDataset` and `ResDiffPyDataset` do).
+
+## `dataloader`
+
+| Key | Default | Meaning |
+| --- | --- | --- |
+| `batch_size` | `1` (with a warning) | Samples per batch. Per GPU under DDP |
+| `shuffle` | `false` (with a warning) | Shuffle the training samples. Under DDP the `DistributedSampler` shuffles |
+| `num_workers` | `0` (with a warning) | Data loader workers |
+| `pin_memory` | `true` on CUDA | Pinned host memory |
+| `persistent_workers` | `true` when `num_workers > 0` | Keep workers alive between epochs |
+| `prefetch_factor` | PyTorch default | Batches prefetched per worker (only with workers) |
+
+The validation loader uses the same settings.
+
+## `hardware`
+
+```yaml
+hardware:
+  num_nodes: 1
+  gpus_per_node: 4
+  master_port: 29500    # optional, used under SLURM when MASTER_PORT is unset
+```
+
+With `num_nodes * gpus_per_node > 1` the run uses DistributedDataParallel and must be
+launched with `srun` or `torchrun`. Without the block, or with one device, training runs in
+a single process on the GPU if available, otherwise on the CPU. See
+[Distributed training](distributed.md).
+
+## `model_info`
+
+### `saving_params`
+
+| Key | Required | Default | Meaning |
+| --- | --- | --- | --- |
+| `model_save_name` | yes | | Stem of the checkpoint files |
+| `save_every_n_epochs` | no* | none | Write `<name>_epoch<n>.pt` every n epochs |
+| `save_every_n_steps` | no* | none | Write `<name>_step<n>.pt` every n optimizer steps (checked at the end of each epoch) |
+| `resume_checkpoint` | no | none | Checkpoint file in `outputs/models/` to resume from, see [Resume training](../how-to/resume-training.md) |
+
+\* Without `validation_period`, at least one of `save_every_n_epochs` and
+`save_every_n_steps` is required, otherwise training stops with `ValueError`.
+
+### `loss_params` and `model_params`
+
+Both blocks name a class by `module` and `name` and pass `kwargs` to its constructor:
+
+```yaml
+loss_params:
+  name: MseLoss
+  module: deep4production.deep.loss
+  kwargs:
+    ignore_nans: true
+model_params:
+  name: DeepESD
+  module: deep4production.deep.models.cnn.deepesd
+  kwargs: {x_shape: [15, 16, 16], y_shape: [1, 128, 128]}
+```
+
+Always write `kwargs` (an empty mapping `{}` if there are none): without it the class is not
+instantiated, and inference rebuilds the model from `model_params.kwargs` stored in the
+checkpoint. See [Models](models.md) and [Losses](losses.md).
+
+### `training_params`
+
+| Key | Default | Meaning |
+| --- | --- | --- |
+| `num_epochs` | required | Number of epochs |
+| `optimizer_params` | required (`lr`) | Keyword arguments of `torch.optim.Adam` (the optimizer is always Adam); `lr` is required |
+| `scheduler_params` | none | Learning-rate scheduler, see below |
+| `patience_early_stopping` | none (disabled) | Stop after this many epochs without a lower validation loss |
+| `grad_clip` | none | Maximum L2 norm of the gradients |
+| `ema_decay` | none | Keep an exponential moving average of the weights with this decay; checkpoints hold the EMA weights |
+| `amp` | `false` | Mixed precision on CUDA: bfloat16 if the GPU supports it, otherwise float16 with a `GradScaler` |
+| `compile` | `false` | `torch.compile` the model: `true` (mode `default`) or a mode name (`reduce-overhead`, `max-autotune`) |
+| `ddp_find_unused_parameters` | `false` | Passed to `DistributedDataParallel` |
+| `metrics` | none | Training-time metrics, see below |
+| `kwargs` | `{}` | Extra keyword arguments of the trainer's `model_backprop` (for example `noise_params` of the diffusion trainers, `members` of `DeepESDTrainer`) |
+| `patching` | none | Patch-based training, `SongUNetDetTrainer` and `ResDiffTrainer` only |
+| `pad_to_multiple` | none | Reflection padding of the predictand grid, `SongUNetDetTrainer` and `ResDiffTrainer` only |
+
+The GNN4CD trainer does not use `amp`.
+
+#### Scheduler
+
+```yaml
+scheduler_params:
+  type: LambdaLR                 # class of torch.optim.lr_scheduler
+  lr_lambda: rampup_expdecay     # LambdaLR only: function of deep4production.deep.schedulers
+  kwargs:
+    base_lr: 0.0002              # same value as optimizer_params.lr
+    rampup_steps: 5000
+    decay_rate: 1.0
+    decay_interval: 1
+    terminal_value: 1.0e-6
+```
+
+For `LambdaLR`, `kwargs` are frozen into the `lr_lambda` function; for any other type they
+are passed to the scheduler constructor (so `kwargs` must be given). The scheduler is
+stepped after every optimizer step, without arguments. `ReduceLROnPlateau` is the exception:
+it is stepped once per epoch with the validation loss, or with the training loss when there
+is no `validation_period`. `rampup_expdecay` ramps the learning rate
+linearly from 0 to `base_lr` over `rampup_steps`, then decays it by `decay_rate` every
+`decay_interval` steps, with a lower bound of `terminal_value`.
+
+#### Early stopping and the best checkpoint
+
+With a `validation_period`, an epoch whose validation loss is lower than the best so far
+writes `<model_save_name>_best.pt`, with or without `patience_early_stopping`. With training-time
+metrics, only epochs that meet the constraints count. `patience_early_stopping` only decides
+when to stop: training stops after that many epochs without improvement. Without a
+`validation_period` no `_best.pt` is written: use the periodic checkpoints.
+
+#### Training-time metrics
+
+`training_params.metrics` scores the model every epoch in the normalized model space, in
+eval mode, on the validation set and, when a metric needs it, on a fixed subset of training
+samples. Values are logged in the epoch line and written to
+`outputs/models/<model_save_name>_metrics.csv`. Constraints exclude epochs from being the
+best one.
+
+```yaml
+metrics:
+  monitor:
+    residual_gap: {variables: [pr]}      # metric name -> kwargs
+  constraints:
+    residual_gap_pr: {max: 1.25}         # <output key> -> {min, max}
+  constraint_patience: 5                 # stop after 5 consecutive violating epochs
+  train_subset_size: null                # null: as many samples as the validation set
+```
+
+| Metric | Outputs | Meaning |
+| --- | --- | --- |
+| `residual_gap` | `res_std_train_<var>`, `res_std_val_<var>`, `residual_gap_<var>` | Standard deviation of `target - prediction` on the training subset and on validation, and their ratio (validation / train) |
+
+For models trained with `NLLGaussianLoss` or `NLLBerGammaLoss`, the prediction scored by the
+metrics is the expected value of the predicted distribution, in the normalized model space
+(`deep4production.deep.postprocessors.expected_value`): the Gaussian mean, and
+`p * (shape * scale + threshold)` for the Bernoulli-gamma.
+
+Metrics need a `validation_period`, and trainers that override `model_backprop` must also
+override `predict_batch` (`SongUNetDetTrainer` does; `DeepESDTrainer`, `GNN4CDTrainer`,
+`CPMGEMTrainer` and `ResDiffTrainer` do not, and raise `NotImplementedError`).
+
+#### Patching and padding (SongUNet-based trainers)
+
+```yaml
+training_params:
+  patching:
+    enabled: true
+    patch_shape_y: 128        # multiple of 2 ** (len(ch_mult) - 1)
+    patch_shape_x: 128
+    overlap_pix: 4            # default 4
+    boundary_pix: 2           # default 2
+    patch_num: 8              # random patches per image and step, default 8
+  # pad_to_multiple: 16       # alternative: reflection padding, exclusive with patching
+```
+
+`patching` trains on random patches of a large domain (CorrDiff style); the backbone
+channels must then be changed (see the comments in `recipes/SONG_UNET_DET_ASYM/train.yaml`
+and `recipes/RESDIFF/train.yaml`). `pad_to_multiple` pads a predictand grid whose size is
+not a multiple of the U-Net downsampling factor and crops the prediction before the loss.
+Both settings are stored in the checkpoint, so inference needs no extra keys.
+
+## Model-specific classes
+
+`d4p_trainer` and `d4p_pydataset` select a class by `module` and `name`; their `kwargs` are
+passed to the constructor.
+
+```yaml
+d4p_trainer:
+  name: GNN4CDTrainer
+  module: deep4production.core.trainers.trainer_gnn4cd
+  kwargs:
+    edge_index_path: path/to/your/project/GNN4CD/outputs/aux_files/edge_index.pt
+
+d4p_pydataset:
+  name: ResDiffPyDataset
+  module: deep4production.core.pydatasets.pydataset_resdiff
+  kwargs:                      # required in this block (may be {})
+    path_regressor: path/to/regressor_best.pt
+```
+
+| Class | Module | Use |
+| --- | --- | --- |
+| `Trainer` | `deep4production.core.trainers.trainer` | Default. Calls `model(x, f)` |
+| `DeepESDTrainer` | `deep4production.core.trainers.trainer_deepesd` | Runs `members` forward passes per batch (`training_params.kwargs.members`, default 2) and passes the stacked `(B, M, C, ...)` output to the loss |
+| `SongUNetDetTrainer` | `deep4production.core.trainers.trainer_song_unet_det` | Deterministic SongUNet: `model(x=0, t=0, cond_low=x, cond_high=f)`; optional patching and padding |
+| `GNN4CDTrainer` | `deep4production.core.trainers.trainer_gnn4cd` | GNN4CD on a static graph; `kwargs.edge_index_path` required; batch size 1 |
+| `CPMGEMTrainer` | `deep4production.core.trainers.trainer_cpmgem` | Sub-VP SDE diffusion; `training_params.kwargs.noise_params` (`beta_min`, `beta_max`, `t_min` default 1e-5) |
+| `ResDiffTrainer` | `deep4production.core.trainers.trainer_resdiff` | EDM residual diffusion; `training_params.kwargs.noise_params` (`P_mean`, `P_std`, `sigma_min`, `sigma_max`); needs `ResDiffPyDataset` |
+| `PyDataset` | `deep4production.core.pydatasets.pydataset` | Default dataset, returns `(x, y, f)` |
+| `ResDiffPyDataset` | `deep4production.core.pydatasets.pydataset_resdiff` | Caches the residuals of a frozen regressor and returns `(residual, c_low, c_high)` |
+
+`ResDiffPyDataset` keyword arguments (under `d4p_pydataset.kwargs`):
+
+| Key | Default | Meaning |
+| --- | --- | --- |
+| `path_regressor` | required | Checkpoint of the deterministic regressor. Its `predictands` block must equal the ResDiff one |
+| `residuals.path` | required | Base path of the residuals cache (ends in `.zarr`); written once to `<path>_<training\|validation>.zarr` and reused |
+| `add_pred_mean` | `true` | Pass the regressor mean as `cond_high` |
+| `add_context_lowres` | `true` | Pass the predictors as `cond_low` |
+| `standardize_residuals` | `false` | Standardize each residual channel; use `true` with `sigma_data: 1` |
+| `regressor_batch_size` | `32` | Dates per regressor pass while computing the residuals |
+
+See [Models](models.md) for which classes each model needs, and
+[Add a model](../how-to/add-a-model.md) to write your own.
+
+## Files written
+
+| File | When |
+| --- | --- |
+| `outputs/models/<name>_best.pt` | Each epoch that improves the validation loss (needs a `validation_period`) |
+| `outputs/models/<name>_epoch<n>.pt` | Every `save_every_n_epochs` epochs; `n` is the 0-based epoch index |
+| `outputs/models/<name>_step<n>.pt` | When `save_every_n_steps` optimizer steps have passed since the last one; `n` is the global step |
+| `outputs/models/<name>_metrics.csv` | Every epoch, with training-time metrics |
+| `outputs/models/modelPlaceholder_monitor.pt` | First tracker diagnostic epoch (used to build the downscaler of the tracker) |
+| `outputs/aux_files/` | Graph edges (`edge_index.pt`), Asym Gamma parameters, residual caches |
+| `outputs/tracker/` | Tracker CSV files and figures, see [Training tracker](tracker.md) |
+| `outputs/logs/train.log` | Log of the run, see [Logging](logging.md) |
+
+A checkpoint is a dictionary saved with `torch.save`:
+
+| Key | Content |
+| --- | --- |
+| `epoch`, `global_step` | Epoch index and optimizer steps at saving time |
+| `train_losses`, `valid_losses` | Loss of every epoch, indexed by epoch (`valid_losses` is None without validation) |
+| `best_val_loss` | Best validation loss so far, this epoch included; only with validation data |
+| `model_state_dict` | Model weights (EMA weights when `ema_decay` is set), without DDP or compile prefixes |
+| `optimizer_state_dict`, `scheduler_state_dict` | Optimizer and scheduler states |
+| `metadata` | `model_params` and `loss_params` (with `module`, `name`, `kwargs`), variables, grid sizes and coordinates, lags, operators, resolved normalizers, forcings and model-specific entries (noise parameters, patching, padding, regressor path) |
+| `metrics_history` | Per-epoch metric rows, only with training-time metrics |
+
+`deep4production.deep.utils.load_model` rebuilds the model from `metadata["model_params"]`;
+the downscaler uses it.
+
+## Related
+
+- [Trainers API](../api/core/trainers.md)
+- [PyDatasets API](../api/core/pydatasets.md)
+- [Preprocessing API](../api/deep/preprocessing.md)
