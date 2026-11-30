@@ -112,7 +112,6 @@ exits with status 1 if any fails. Its log is `outputs/<tag>/logs/check_fixes.log
 | `threshold_none` | `from_bergamma_to_pred` without threshold equals `threshold=0.0` with the same seed |
 | `rng_argument` | The `rng` argument of both postprocessors is reproducible and does not consume NumPy's global state; `rng=None` uses the global state |
 | `imputer_nearest` | `Imputers.nearest_spatial` uses the closest valid gridpoints |
-| `sincos_degrees` | `compute_sincos_coords` takes degrees |
 | `explainer_rejects_lags` | The explainer rejects lagged predictors |
 | `forcing_sample_map` | The downscaler maps the forcing dates on the forcing stores |
 | `long_history_resume` | `save_model` stores the full loss history and `best_val_loss`; a resumed 100-loss history is padded with NaN, and the best loss is restored |

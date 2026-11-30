@@ -652,7 +652,7 @@ class ResDiffPyDataset(PyDataset):
         zarr_group.attrs["W"] = self.W_y
         zarr_group.attrs["units"] = {v: "N/A" for v in variables_residuals}
         zarr_group.attrs["variables_metadata"] = {
-            v: {"computed_forcing": False, "constant_in_time": False}
+            v: {"constant_in_time": False}
             for v in variables_residuals
         }
         zarr_group.attrs["constant_fields"] = []

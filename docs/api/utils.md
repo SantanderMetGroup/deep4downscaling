@@ -7,7 +7,6 @@ Helper modules shared by the datasets, trainers, downscalers and commands. Sever
 | `zarr` | Zarr I/O for d4p stores and read-only anemoi-datasets stores |
 | `temporal` | Dates requested in recipes, date-to-sample mapping, lagged pairs, CORDEX time chunks |
 | `trans` | Transformations of xarray objects |
-| `forcings` | Analytical forcings computed at store creation |
 | `imputers` | NaN imputers for `d4p-create` |
 | `units` | Unit conversions for `d4p-create` and `d4p-downscale` |
 | `operators` | Invertible element-wise operators applied before normalization |
@@ -27,8 +26,6 @@ Helper modules shared by the datasets, trainers, downscalers and commands. Sever
 ::: deep4production.utils.temporal
 
 ::: deep4production.utils.trans
-
-::: deep4production.utils.forcings
 
 ::: deep4production.utils.imputers
 

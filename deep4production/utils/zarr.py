@@ -594,7 +594,7 @@ def _variables_summary_lines(store: zarr.Group | AnemoiZarrStore) -> list[str]:
 
     header = (
         f"{'Variable':22} | {'Mean':>10} | {'Std':>10} | {'Min':>10} | {'Max':>10} |"
-        f" {'Constant':>8} | {'Computed':>8} | {'Fixed NaN pts':>14} |"
+        f" {'Constant':>8} | {'Fixed NaN pts':>14} |"
         f" {'Dyn NaN samples':>16} | {'Units':>10}"
     )
     lines = [_SEPARATOR, "Variables summary", _SEPARATOR, header, _SEPARATOR]
@@ -608,10 +608,9 @@ def _variables_summary_lines(store: zarr.Group | AnemoiZarrStore) -> list[str]:
         unts = units.get(var, "N/A")
         vm = variables_metadata.get(var, {})
         ct = "yes" if vm.get("constant_in_time", False) else "no"
-        cf = "yes" if vm.get("computed_forcing", False) else "no"
         lines.append(
             f"{var:22} | {m:>10} | {s:>10} | {mn:>10} | {mx:>10} | {ct:>8} |"
-            f" {cf:>8} | {nf:>14} | {nd:>16} | {unts:>10}"
+            f" {nf:>14} | {nd:>16} | {unts:>10}"
         )
     lines.append(_SEPARATOR)
     return lines

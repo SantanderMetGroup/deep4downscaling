@@ -4,10 +4,9 @@
 Conversion of NetCDF climate data into the d4p Zarr v2 store.
 
 The ``dataset`` class selects the requested variables and dates from one or more
-NetCDF files, adds analytically computed forcings (sin/cos of the coordinates,
-of the julian day and the top-of-atmosphere solar radiation), counts and
-optionally imputes NaNs, and writes the data together with its per-channel
-statistics to a Zarr v2 store read by the rest of the library.
+NetCDF files, counts and optionally imputes NaNs, and writes the data together
+with its per-channel statistics to a Zarr v2 store read by the rest of the
+library.
 
 Author: Jorge Baño-Medina
 """
@@ -24,11 +23,6 @@ import xarray as xr
 import zarr
 from torch.utils.data import Dataset
 
-from deep4production.utils.forcings import (
-    compute_julian_day,
-    compute_sincos_coords,
-    compute_toa_solar_radiation,
-)
 from deep4production.utils.general import is_grid_regular
 from deep4production.utils.imputers import Imputers
 from deep4production.utils.trans import xarray_to_numpy
@@ -36,27 +30,14 @@ from deep4production.utils.units import UnitConverter
 
 logger = logging.getLogger(__name__)
 
-# Variables that are always computed analytically from coordinates / date.
-# constant_in_time=True: identical across all time steps (e.g. sin(lat)).
-# constant_in_time=False: changes per time step but is never read from NetCDF.
-_KNOWN_COMPUTED_FORCINGS = {
-    "sin_lat": {"computed_forcing": True, "constant_in_time": True},
-    "cos_lat": {"computed_forcing": True, "constant_in_time": True},
-    "sin_lon": {"computed_forcing": True, "constant_in_time": True},
-    "cos_lon": {"computed_forcing": True, "constant_in_time": True},
-    "sin_julian_day": {"computed_forcing": True, "constant_in_time": False},
-    "cos_julian_day": {"computed_forcing": True, "constant_in_time": False},
-    "toa_solar_radiation": {"computed_forcing": True, "constant_in_time": False},
-}
-
 
 class DatasetWriter(Dataset):
     """
     Converter of NetCDF climate data into a d4p Zarr v2 store.
 
     Selects the requested variables and dates from the source NetCDF files,
-    computes the analytical forcings, counts and optionally imputes NaNs and
-    computes per-channel statistics. The store is written by ``to_disk``.
+    counts and optionally imputes NaNs and computes per-channel statistics. The
+    store is written by ``to_disk``.
 
     Parameters
     ----------
@@ -77,6 +58,11 @@ class DatasetWriter(Dataset):
         ``default`` entry) and ``unit_conversion`` (optional, per-variable unit
         conversion configuration).
 
+    Raises
+    ------
+    ValueError
+        If a variable of ``vars`` is not found in any source file.
+
     Notes
     -----
     The class subclasses ``torch.utils.data.Dataset`` but does not implement
@@ -91,6 +77,7 @@ class DatasetWriter(Dataset):
         self.source_files = self._find_source_files(self.data["paths"])
         self.num_sources = len(self.source_files)
         logger.info("Found %d source NetCDF files.", self.num_sources)
+        self._check_variables_in_sources()
 
         self._set_temporal_info(date_init, date_end, freq)
         self._set_spatial_info()
@@ -447,7 +434,6 @@ class DatasetWriter(Dataset):
         constant_vars, units_dict = self._write_source_variables(zarr_group, data_arr)
         zarr_group.attrs["units"] = units_dict
 
-        constant_vars |= self._write_computed_forcings(zarr_group, data_arr)
         self._write_variables_metadata(zarr_group, constant_vars)
 
         self._write_nan_indices(zarr_group)
@@ -483,6 +469,26 @@ class DatasetWriter(Dataset):
             else:
                 logger.warning("File not found: %s", source)
         return source_files
+
+    def _check_variables_in_sources(self) -> None:
+        """
+        Check that every requested variable is present in a source file.
+
+        Raises
+        ------
+        ValueError
+            If a variable of ``vars`` is not found in any source file; it would
+            otherwise be written as an all-NaN channel.
+        """
+        found = set()
+        for source in self.source_files:
+            with xr.open_dataset(source) as ds:
+                found.update(ds.data_vars)
+        missing = [var for var in self.variables if var not in found]
+        if missing:
+            raise ValueError(
+                f"Variables {missing} of data.vars are not in any source file."
+            )
 
     def _set_temporal_info(self, date_init: str, date_end: str, freq: str) -> None:
         """
@@ -767,79 +773,6 @@ class DatasetWriter(Dataset):
         data_arr[:, idx_var, :] = np.tile(xdata, (self.num_samples, 1))
         return units
 
-    def _write_computed_forcings(
-        self, zarr_group: zarr.Group, data_arr: zarr.Array
-    ) -> set[str]:
-        """
-        Compute the analytical forcings among the requested variables and write
-        them into ``data_arr``.
-
-        Parameters
-        ----------
-        zarr_group : zarr.Group
-            Store being written; its ``variables`` attribute gives the channels.
-
-        data_arr : zarr.Array
-            ``data`` array of the store, written in place.
-
-        Returns
-        -------
-        set of str
-            Computed forcings that are constant in time (sin/cos of lat/lon).
-        """
-        constant_forcings = set()
-        for var in self.variables:
-            idx_var = zarr_group.attrs["variables"][var]
-            if var in ("sin_lat", "cos_lat", "sin_lon", "cos_lon"):
-                constant_forcings.add(var)
-            out = self._compute_forcing(var)
-            if out is not None:
-                data_arr[:, idx_var, :] = out[:, 0, :]
-                logger.info("Forcing %s ready.", var)
-        return constant_forcings
-
-    def _compute_forcing(self, var: str) -> np.ndarray | None:
-        """
-        Compute an analytical forcing over all dates and gridpoints.
-
-        Parameters
-        ----------
-        var : str
-            Variable name. Only the names of ``_KNOWN_COMPUTED_FORCINGS``
-            produce a forcing.
-
-        Returns
-        -------
-        np.ndarray or None
-            Forcing of shape (T, 1, G), or None if ``var`` is not a computed
-            forcing.
-        """
-        if var == "sin_lat":
-            return compute_sincos_coords(self.lat, type="sin", samples=self.num_samples)
-        if var == "cos_lat":
-            return compute_sincos_coords(self.lat, type="cos", samples=self.num_samples)
-        if var == "sin_lon":
-            return compute_sincos_coords(self.lon, type="sin", samples=self.num_samples)
-        if var == "cos_lon":
-            return compute_sincos_coords(self.lon, type="cos", samples=self.num_samples)
-        if var == "sin_julian_day":
-            return compute_julian_day(
-                dates=pd.to_datetime(self.dates),
-                type="sin",
-                points=self.number_gridpoints,
-            )
-        if var == "cos_julian_day":
-            return compute_julian_day(
-                dates=pd.to_datetime(self.dates),
-                type="cos",
-                points=self.number_gridpoints,
-            )
-        if var == "toa_solar_radiation":
-            return compute_toa_solar_radiation(
-                dates=pd.to_datetime(self.dates), lats=self.lat
-            )
-        return None
-
     def _write_variables_metadata(
         self, zarr_group: zarr.Group, constant_vars: set[str]
     ) -> None:
@@ -854,21 +787,9 @@ class DatasetWriter(Dataset):
         constant_vars : set of str
             Variables that are constant in time.
         """
-        variables_metadata = {}
-        for var in self.variables:
-            if var in _KNOWN_COMPUTED_FORCINGS:
-                variables_metadata[var] = _KNOWN_COMPUTED_FORCINGS[var].copy()
-            elif var in constant_vars:
-                variables_metadata[var] = {
-                    "computed_forcing": False,
-                    "constant_in_time": True,
-                }
-            else:
-                variables_metadata[var] = {
-                    "computed_forcing": False,
-                    "constant_in_time": False,
-                }
-
+        variables_metadata = {
+            var: {"constant_in_time": var in constant_vars} for var in self.variables
+        }
         zarr_group.attrs["variables_metadata"] = variables_metadata
         zarr_group.attrs["constant_fields"] = sorted(
             v for v, m in variables_metadata.items() if m["constant_in_time"]

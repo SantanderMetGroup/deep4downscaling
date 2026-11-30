@@ -14,7 +14,6 @@ This folder contains the helper modules shared by the datasets, trainers, downsc
 - `operators.py`: invertible element-wise operators applied before normalization (`log1p`, `cubic`, `sqrt`), selected by name in the recipes.
 - `preprocess.py`: per-sample preprocessing shared by the PyTorch datasets and the downscalers: resolution of the per-channel operators (`build_operator_pipeline`) and reading of one sample with operators and optional reshape to 2D (`read_sample`).
 - `imputers.py`: imputers that fill missing gridpoint values (`Imputers`), selected by name in the dataset recipes.
-- `forcings.py`: analytical forcings computed at dataset creation (day of the year, coordinates, top-of-atmosphere solar radiation). Coordinates are given in degrees and converted to radians before the sine and cosine.
 - `temporal.py`: date handling: dates requested in the recipes, mapping of dates to store positions, lagged input pairs and CORDEX temporal chunking of output files.
 - `zarr.py`: Zarr I/O for the native d4p store and read-only anemoi-datasets stores (`open_zarr_store`, `zarr_inspect`).
 - `distributed.py`: SLURM-aware DistributedDataParallel helpers (initialization, rank queries, all-reduce, model unwrapping).

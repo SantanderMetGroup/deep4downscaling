@@ -6,11 +6,10 @@ store read by the rest of the library (`d4p-create` command, `cli/create.py`).
 ## Contents
 
 - `dataset.py`: the `DatasetWriter` class. It selects the requested variables and dates
-  from one or more NetCDF files, applies optional unit conversions, adds the
-  analytical forcings (`sin_lat`, `cos_lat`, `sin_lon`, `cos_lon`,
-  `sin_julian_day`, `cos_julian_day`, `toa_solar_radiation`), counts and
+  from one or more NetCDF files, applies optional unit conversions, counts and
   optionally imputes NaNs, and writes the data, coordinates, per-channel
-  statistics and metadata with `to_disk`.
+  statistics and metadata with `to_disk`. Every variable of `vars` must be in a
+  source file.
 
 ## Store layout
 

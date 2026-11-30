@@ -40,7 +40,7 @@ Arrays are compressed with Blosc (zstd).
 | `frequency` | Value of `freq` (e.g. `1D`) |
 | `shape`, `name_dims` | `[T, C, G]` and `["time", "variable", "gridpoint"]` |
 | `is_regular`, `H`, `W` | Whether the grid is regular; `H` and `W` only for regular grids |
-| `variables_metadata` | Per variable: `computed_forcing` and `constant_in_time` |
+| `variables_metadata` | Per variable: `constant_in_time` |
 | `constant_fields` | Variables constant in time |
 | `idx_fixed_nan` | Per variable: gridpoints that are NaN at every date (e.g. sea points) |
 | `idx_dynamic_nan` | Per variable: `[time, gridpoint]` pairs of other NaNs; empty after imputation |
@@ -55,17 +55,6 @@ With an `imputer` block, the dynamic NaNs are filled after writing and before th
 | --- | --- | --- |
 | `nearest_spatial` | `num_nearest_neighbours`, `aggr_function` (NumPy function name, default `mean`) | Aggregates the `num_nearest_neighbours` nearest non-NaN gridpoints (great-circle distance); `ValueError` if there is none |
 | `constant` | `value` | Fills with a constant (e.g. `0` for precipitation) |
-
-### Computed forcings
-
-These names in `vars` are not read from NetCDF: they are computed from the coordinates and dates.
-
-| Variable | Constant in time | Content |
-| --- | --- | --- |
-| `sin_lat`, `cos_lat` | yes | Sine and cosine of the latitude (degrees, converted to radians) |
-| `sin_lon`, `cos_lon` | yes | Sine and cosine of the longitude (degrees, converted to radians) |
-| `sin_julian_day`, `cos_julian_day` | no | Sine and cosine of the day of the year |
-| `toa_solar_radiation` | no | Top-of-atmosphere solar radiation |
 
 ## anemoi-datasets stores
 

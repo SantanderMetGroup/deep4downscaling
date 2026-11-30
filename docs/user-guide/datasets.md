@@ -2,8 +2,7 @@
 
 Training and inference read data from d4p Zarr stores, not from NetCDF directly. A store is
 built once with `d4p-create` and checked with `d4p-inspect`. Predictors and predictands go to
-separate stores; forcings (orography, analytical fields) are read from the predictand
-stores.
+separate stores; forcings (e.g. orography) are read from the predictand stores.
 
 ## `d4p-create`
 
@@ -22,7 +21,7 @@ freq: 1D
 
 data:
   paths: [path/to/predictors_1961-1980.nc]   # files or glob patterns (with *)
-  vars: [pr, tasmax, orog, sin_julian_day]   # channel order of the store
+  vars: [pr, tasmax, orog]                   # channel order of the store
   unit_conversion:
     pr:
       name: flux_to_mm_day
@@ -49,7 +48,7 @@ overwrite: true
 | `date_end` | yes | | Last date of the period |
 | `freq` | yes | | Frequency of the requested dates (`pandas.date_range`). Use `1D`: it is stored as the `frequency` attribute and training and inference only accept `1D` |
 | `data.paths` | yes | | NetCDF files or glob patterns. Missing files and patterns without matches are skipped with a warning |
-| `data.vars` | yes | | Variables to write, in channel order. NetCDF variables and computed forcings can be mixed |
+| `data.vars` | yes | | Variables to write, in channel order. Each must be in one of the files; otherwise `ValueError` |
 | `data.unit_conversion` | no | none | Per-variable conversion, `{var: {name: <conversion>, **kwargs}}` |
 | `data.imputer` | no | none | Per-variable imputer, `{default: {...}, var: {...}}`, each entry `{name: <imputer>, **kwargs}` |
 | `output_path` | no | `"./"` | Path of the Zarr store |
@@ -79,18 +78,6 @@ The store is built when `output_path` does not exist or is an empty folder, or w
 6. **Computes statistics.** Per-channel NaN-aware mean, standard deviation
    (Bessel-corrected), minimum and maximum, after unit conversion and imputation. The
    normalizers of training and inference use these values.
-
-### Computed forcings
-
-These names in `data.vars` are not read from NetCDF; they are computed from the grid and the
-dates.
-
-| Name | Content | Constant in time |
-| --- | --- | --- |
-| `sin_lat`, `cos_lat` | Sine and cosine of the latitude (degrees, converted to radians) | yes |
-| `sin_lon`, `cos_lon` | Sine and cosine of the longitude (degrees, converted to radians) | yes |
-| `sin_julian_day`, `cos_julian_day` | Sine and cosine of the day of the year | no |
-| `toa_solar_radiation` | Top-of-atmosphere solar radiation | no |
 
 ### Imputers
 
@@ -147,7 +134,7 @@ Prints a report with two sections:
   number of samples found, latitude and longitude ranges, grid regularity, dimension names,
   shape and constant fields. Dates that an anemoi store declares missing are listed.
 - **Variables summary**: one row per channel with mean, std, min, max, whether it is
-  constant in time or computed, the number of fixed-NaN gridpoints and dynamic-NaN samples,
+  constant in time, the number of fixed-NaN gridpoints and dynamic-NaN samples,
   and the units.
 
 The shape `[T, C, G]` and the attributes `H` and `W` give the `x_shape` / `y_shape` and
