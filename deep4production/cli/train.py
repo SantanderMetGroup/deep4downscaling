@@ -21,7 +21,7 @@ from deep4production.utils.distributed import (
     is_main_process,
     silence_non_main_ranks,
 )
-from deep4production.utils.general import get_func_from_string
+from deep4production.utils.general import check_removed_keys, get_func_from_string
 from deep4production.utils.log import add_log_file, setup_logging
 from deep4production.utils.paths import (
     aux_dir,
@@ -44,6 +44,11 @@ def main() -> None:
     Returns
     -------
     None
+
+    Notes
+    -----
+    A recipe with a removed key (``graph`` or ``unit_conversion``) raises a
+    ``ValueError``, see ``deep4production.utils.general.check_removed_keys``.
     """
     setup_logging(level=os.environ.get("D4P_LOG_LEVEL", "INFO"))
 
@@ -51,7 +56,7 @@ def main() -> None:
         logger.error("Usage: d4p-train path/to/config.yaml")
         sys.exit(1)
     config = _read_config(sys.argv[1])
-    _check_no_graph(config)
+    check_removed_keys(config)
 
     # Starts the process group for multi-GPU runs; does nothing on one device.
     hardware = config.get("hardware", None)
@@ -196,32 +201,6 @@ def _build_trainer_kwargs(config: dict, id_dir: str, hardware: dict | None) -> d
         "normalizer_info_f": forcings.get("normalizer", None) if forcings else None,
         "hardware": hardware,
     }
-
-
-def _check_no_graph(config: dict) -> None:
-    """
-    Reject recipes that still configure a graph model.
-
-    Parameters
-    ----------
-    config : dict
-        Content of the recipe.
-
-    Returns
-    -------
-    None
-
-    Raises
-    ------
-    ValueError
-        If the ``graph`` key has a non-empty value. An absent or empty key
-        (e.g. ``graph:`` with no value) is accepted.
-    """
-    if config.get("graph", None):
-        raise ValueError(
-            "The 'graph' recipe key is no longer supported: graph models were "
-            "removed from deep4production."
-        )
 
 
 def _find_checkpoints(model_dir: str, model_save_name: str) -> list[str]:

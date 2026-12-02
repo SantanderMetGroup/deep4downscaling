@@ -93,9 +93,6 @@ class ResDiffDownscaler(Downscaler):
     physical_bounds : dict, optional
         Per-variable clamp in physical space. By default None.
 
-    unit_conversion : dict, optional
-        Per-variable unit conversion at write time. By default None.
-
     normalizer_x : dict, optional
         Predictor normalizer override. By default None.
 
@@ -123,7 +120,6 @@ class ResDiffDownscaler(Downscaler):
         sampling_params: dict | None = None,
         path_regressor: str | None = None,
         physical_bounds: dict | None = None,
-        unit_conversion: dict | None = None,
         normalizer_x: dict | None = None,
         normalizer_y: dict | None = None,
         normalizer_f: dict | None = None,
@@ -139,7 +135,6 @@ class ResDiffDownscaler(Downscaler):
             ensemble_size=ensemble_size,
             forcing_data=forcing_data,
             physical_bounds=physical_bounds,
-            unit_conversion=unit_conversion,
             normalizer_x=normalizer_x,
             normalizer_y=normalizer_y,
             normalizer_f=normalizer_f,

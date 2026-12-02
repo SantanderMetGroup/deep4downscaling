@@ -15,7 +15,7 @@ import sys
 
 import yaml
 
-from deep4production.utils.general import get_func_from_string
+from deep4production.utils.general import check_removed_keys, get_func_from_string
 from deep4production.utils.log import setup_logging
 from deep4production.utils.paths import resolve_id_dir
 
@@ -42,16 +42,18 @@ def main() -> None:
 
     - Required: ``output_dir``, ``run_ID``, ``input_data``, ``ensemble_size``,
       ``model_file``, ``saving_info``.
-    - Optional: ``forcing_data``, ``physical_bounds``, ``unit_conversion``,
-      ``normalizer_x``, ``normalizer_y``, ``normalizer_f`` (default None),
-      ``d4p_downscaler`` (``module``, ``name``
-      and ``kwargs`` of a custom downscaler class; by default
-      ``deep4production.core.downscalers.downscaler.downscaler``) and
+    - Optional: ``forcing_data``, ``physical_bounds``, ``normalizer_x``,
+      ``normalizer_y``, ``normalizer_f`` (default None), ``d4p_downscaler``
+      (``module``, ``name`` and ``kwargs`` of a custom downscaler class; by
+      default
+      ``deep4production.core.downscalers.downscaler.Downscaler``) and
       ``inference_params`` (keyword arguments of ``downscale()``, e.g.
       ``batch_size``).
 
     The process exits with status 1 if the command line is wrong or
-    ``output_dir`` or ``run_ID`` is missing.
+    ``output_dir`` or ``run_ID`` is missing. A recipe with a removed key
+    (``graph`` or ``unit_conversion``) raises a ``ValueError``, see
+    ``deep4production.utils.general.check_removed_keys``.
     """
     setup_logging(level=os.environ.get("D4P_LOG_LEVEL", "INFO"))
 
@@ -60,6 +62,7 @@ def main() -> None:
         sys.exit(1)
 
     config = _read_config(sys.argv[1])
+    check_removed_keys(config)
 
     logger.info("d4p downscale: starting")
     id_dir = _resolve_run_dir(config)
@@ -142,30 +145,16 @@ def _read_downscaler_kwargs(config: dict, id_dir: str) -> dict:
     dict
         Keyword arguments ``id_dir``, ``input_data``, ``ensemble_size``,
         ``model_file``, ``saving_info``, ``forcing_data``, ``physical_bounds``,
-        ``unit_conversion``, ``normalizer_x``, ``normalizer_y`` and
-        ``normalizer_f``.
-
-    Raises
-    ------
-    ValueError
-        If the recipe has a non-empty ``graph`` key (graph models were
-        removed).
+        ``normalizer_x``, ``normalizer_y`` and ``normalizer_f``.
 
     Notes
     -----
     ``physical_bounds`` (e.g. ``{hurs: [0, 100]}``) clamps each variable in
-    physical space at the end of postprocessing. ``unit_conversion`` (e.g.
-    ``{pr: {name: mm_day_to_flux}}``) converts the predictions when they are
-    written. The ``normalizer_*`` blocks have the same shape as in the training
-    recipe and replace the normalizers stored in the checkpoint; they are
-    needed for models trained on pooled sources, where the statistics depend on
-    the simulation being downscaled.
+    physical space at the end of postprocessing. The ``normalizer_*`` blocks
+    have the same shape as in the training recipe and replace the normalizers
+    stored in the checkpoint; they are needed for models trained on pooled
+    sources, where the statistics depend on the simulation being downscaled.
     """
-    if config.get("graph"):
-        raise ValueError(
-            "The 'graph' recipe key is no longer supported: graph models were "
-            "removed from deep4production."
-        )
     return {
         "id_dir": id_dir,
         "input_data": config["input_data"],
@@ -174,7 +163,6 @@ def _read_downscaler_kwargs(config: dict, id_dir: str) -> dict:
         "saving_info": config["saving_info"],
         "forcing_data": config.get("forcing_data", None),
         "physical_bounds": config.get("physical_bounds", None),
-        "unit_conversion": config.get("unit_conversion", None),
         "normalizer_x": config.get("normalizer_x", None),
         "normalizer_y": config.get("normalizer_y", None),
         "normalizer_f": config.get("normalizer_f", None),
@@ -195,7 +183,7 @@ def _load_downscaler_class(config: dict) -> tuple[type, dict]:
     -------
     type
         The downscaler class. By default
-        ``deep4production.core.downscalers.downscaler.downscaler``.
+        ``deep4production.core.downscalers.downscaler.Downscaler``.
 
     dict
         Extra keyword arguments of the class from ``d4p_downscaler.kwargs``

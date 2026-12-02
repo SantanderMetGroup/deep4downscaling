@@ -2,6 +2,7 @@
 *.pt
 *.nc4
 *.npy
+*.grib
 *.ckpt
 *.out
 *.err

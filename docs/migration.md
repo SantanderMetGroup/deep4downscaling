@@ -9,6 +9,8 @@ This page lists what changed in the clean-up of `deep4production` and how to upd
 | Licence changed from GPL-3.0 to MIT | None |
 | Checkpoints | None: checkpoints written before the rename still load, except those of the removed SMHI CNN and GNN4CD models |
 | SMHI CNN and GNN4CD (with all graph support) removed | Use one of the remaining models; delete the `graph` key from recipes. See [Behaviour changes](#behaviour-changes) |
+| Unit conversion removed | Remove `data.unit_conversion` from dataset recipes and `unit_conversion` from inference recipes; convert the source files instead (see [Unit conversion](#unit-conversion)) |
+| Store layout version 3 (float64 statistics and coordinates, `NaN` units), still Zarr format 2 | None: existing stores still load |
 | Training, inference, dataset and dependency behaviour | See [Behaviour changes](#behaviour-changes); the computed variables (`sin_lat`, ...) were removed from `d4p-create` |
 
 ## Renamed names
@@ -32,7 +34,6 @@ Recipe **keys** do not change (`run_ID`, `output_dir`, `d4p_trainer`, `d4p_pydat
 | DeepESD model | `deep.models.cnn.DeepESD` : `DeepESD` | `deep.models.cnn.deepesd` : `DeepESD` |
 | U-Net model | `deep.models.unet.abad_unet` : `abad_unet` | `deep.models.unet.unet` : `UNet` |
 | Imputers class | `utils.imputers` : `d4dimputers` | same module : `Imputers` |
-| Unit conversion class | `utils.units` : `d4dunits` | same module : `UnitConverter` |
 | GNN4CD trainer, downscaler, model and graph builder, `graphPredict` (`graph_predict`), SMHI CNN | `core.trainers.trainer_gnn4cd`, `core.downscalers.downscaler_gnn4cd`, `deep.models.gnn`, `deep.models.cnn.smhi_cnn` | Removed, no replacement. See [Behaviour changes](#behaviour-changes) |
 
 All module paths start with `deep4production.`.
@@ -47,7 +48,6 @@ All module paths start with `deep4production.`.
 | Diagnostics and indices | `rmse`, `bias`, `relbias`, `Mean`, `P98`, `R01`, `SDII`, ... |
 | Operators | `log1p`, `cubic`, `sqrt` |
 | Imputers | `nearest_spatial`, `constant` |
-| Unit conversions | `flux_to_mm_day`, `kelvin_to_celsius`, `mm_day_to_flux`, ... |
 | Normalizer methods | `none`, `mean_std`, `std`, `max`, `minmax_neg1_1` |
 | Console commands | `d4p-create`, `d4p-inspect`, `d4p-train`, `d4p-downscale`, `d4p-explain` |
 
@@ -114,6 +114,31 @@ from deep4production.deep.models.cnn.DeepESD import DeepESD
 from deep4production.core.trainers.trainer import Trainer
 from deep4production.deep.models.cnn.deepesd import DeepESD
 ```
+
+### Unit conversion
+
+The library no longer converts units. Remove the `unit_conversion` block from the `data` block of dataset recipes and the top-level `unit_conversion` key from inference recipes: both now raise `ValueError` (a top-level `unit_conversion` key with a non-empty value is rejected by `d4p-train`, `d4p-downscale` and `d4p-explain`; an empty key is accepted).
+
+Before:
+
+```yaml
+data:
+  paths: [path/to/tasmax_*.nc]
+  vars: [tasmax]
+  unit_conversion:
+    tasmax:
+      name: kelvin_to_celsius
+```
+
+After:
+
+```yaml
+data:
+  paths: [path/to/tasmax_degC_*.nc]   # files already converted to the wanted units
+  vars: [tasmax]
+```
+
+Convert the source files before `d4p-create` (for example with CDO or xarray, see [Units](getting-started/data-conventions.md#units)). The predictions of `d4p-downscale` are in the units of the predictand store the model was trained on; convert them afterwards if you need other units.
 
 ## MLflow removal
 
@@ -189,4 +214,9 @@ Checkpoints written before the rename still load: the old module paths stored in
 | **Tracker snapshot folders.** At the start of training, the `epoch_XXXX/` folders of `outputs/tracker/` whose epoch will be trained again are removed: all of them for a run from scratch, the ones after the checkpoint epoch for a resumed run | Runs with a `tracker` block that are resumed or run again in the same run directory | None. Copy the `epoch_XXXX/` folders first if you need the figures of a previous run |
 | **Output paths.** `saving_info.file` of `d4p-downscale` and `d4p-explain` may be an absolute path, used as it is; a relative path still goes under the run's `outputs/predictions/` (or `outputs/xai/`). `saving_info.prefix` of the split layout may contain a folder, relative or absolute. Missing folders are created. A `prefix` that ends in a folder separator raises `ValueError` | Inference and explanation recipes | None, unless a `prefix` ends in `/`: give it a file stem (e.g. `folder/DeepESD`) |
 | **`NLLBerGammaLoss` and `Asym`.** `NLLBerGammaLoss` keeps the batch dimension, so it works with one sample per batch (values are unchanged), and raises `ValueError` for a target with more than one channel. The reference statistics of `Asym` work with a reference store of a single gridpoint | Recipes with these losses | None |
-| **SMHI CNN and GNN4CD removed, with all graph support.** Removed: `deep.models.cnn.smhi_cnn`, `deep.models.gnn`, `GNN4CDTrainer`, `GNN4CDDownscaler`, `graph_predict`, the `graph` recipe key and the `graph` constructor argument of every trainer and downscaler, the `GNN4CD` recipes and tutorial, and the `torch-geometric` and `scikit-learn` dependencies. A recipe with a non-empty `graph` key raises `ValueError: The 'graph' recipe key is no longer supported: graph models were removed from deep4production.`; an empty or absent key is accepted. Checkpoints of the removed models no longer load (`ModuleNotFoundError`); their recipes fail with that error or, when they have a `graph` block, with the `ValueError` above. Remaining models: DeepESD, U-Net, SongUNet, CPMGEM and ResDiff | Users of these models; code that builds trainers or downscalers with positional arguments: each argument after `model_info` (trainers) or after `ensemble_size` (downscalers) is now one position earlier | Train one of the remaining models. Remove the `graph` key from recipes. Pass constructor arguments by keyword |
+| **SMHI CNN and GNN4CD removed, with all graph support.** Removed: `deep.models.cnn.smhi_cnn`, `deep.models.gnn`, `GNN4CDTrainer`, `GNN4CDDownscaler`, `graph_predict`, the `graph` recipe key, the `graph` constructor argument and `graph` attribute of every trainer and downscaler (`Trainer`, `Downscaler` and their subclasses), the `GNN4CD` recipes and tutorial, and the `torch-geometric` and `scikit-learn` dependencies. A recipe with a non-empty `graph` key raises `ValueError: The 'graph' recipe key is no longer supported: graph models were removed from deep4production.`; an empty or absent key is accepted. Checkpoints of the removed models no longer load (`ModuleNotFoundError`); their recipes fail with that error or, when they have a `graph` block, with the `ValueError` above. Remaining models: DeepESD, U-Net, SongUNet, CPMGEM and ResDiff | Users of these models; code that builds trainers or downscalers with positional arguments: each argument after `model_info` (trainers) or after `ensemble_size` (downscalers) is now one position earlier | Train one of the remaining models. Remove the `graph` key from recipes. Pass constructor arguments by keyword |
+| **Store layout version 3.** `d4p-create` and the ResDiff residual cache write stores with `format_version` 3, the layout version of the d4p store: statistics and coordinates in float64 and units `"NaN"` when missing (see the next rows). The stores are still in Zarr format 2, written with zarr-python 2. Stores written before (`format_version` 2) and anemoi-datasets stores are still read (see [Zarr format and older stores](getting-started/data-conventions.md#zarr-format-and-older-stores)); `AnemoiZarrStore.attrs["format_version"]` is 3 | Code that reads `format_version` | None. Existing stores do not need to be rebuilt |
+| **Statistics and coordinates in float64.** `mean`, `std`, `min`, `max`, `latitudes` and `longitudes` of new stores are float64 (they were float32), and `DatasetWriter.compute_stats_per_channel` returns float64 arrays; `data` stays float32. The normalization constants taken from a rebuilt store differ from those of the old store in about the 8th significant digit, so a model retrained on rebuilt stores is not bit-identical to one trained on the old stores | Users who rebuild stores and compare with earlier runs; code that expects float32 statistics | None. Read the statistics of a variable with `deep4production.utils.zarr.read_statistics` |
+| **Unit conversion removed.** `data.unit_conversion` of `d4p-create`, `unit_conversion` of `d4p-downscale` (and the argument of the downscaler classes), `DatasetWriter.convert_units` and the `deep4production.utils.units` module (`UnitConverter`) are gone. Both recipe keys raise `ValueError`: a top-level `unit_conversion` key with a non-empty value is rejected by `d4p-train`, `d4p-downscale` and `d4p-explain` with `The 'unit_conversion' recipe key is no longer supported: deep4production does not convert units.` (an empty key is accepted). Stores hold the values and the `units` attribute of the source files, and predictions are in the units of the predictand store the model was trained on | Recipes with a `unit_conversion` block; code that imports `deep4production.utils.units` or passes `unit_conversion` to a downscaler | Remove the blocks (see [Unit conversion](#unit-conversion)). Convert the source files before `d4p-create`, and the predictions after `d4p-downscale` if you need other units. Stores created with a conversion keep their converted values and units |
+| **Missing units shown as `NaN`.** A variable with a missing or empty `units` attribute is stored with units `"NaN"` (`deep4production.utils.zarr.MISSING_UNITS`; it was `"N/A"`), with one warning. `d4p-inspect` shows `NaN` for it, also in older stores that hold `"N/A"` | Code that tests the `units` attribute for `"N/A"` | Compare with `MISSING_UNITS`, and also with `"N/A"` for older stores |
+| **New `d4p-create` errors.** `d4p-create` checks the recipe and the sources before anything is written, and raises `ValueError` when: `data` has a key other than `vars`, `paths` and `imputer`; no source file is found for `data.paths` (it used to fail with an `IndexError`); none of the requested dates is in the source files; a variable of `data.vars` is in no source file (it used to be an all-NaN channel); a variable has a number of gridpoints different from the first source file (it used to fail with a NumPy broadcasting error); a variable has a `time` dimension of length 1 (a static field must have no `time` dimension; it used to be written at that one date only); or none of the files holding a variable has a date in the requested period (it used to be an all-NaN channel). Files without a `time` dimension no longer log a "Could not read" warning | Dataset recipes with other keys in `data`, static fields stored with a `time` dimension, sources on different grids | See [Errors](user-guide/datasets.md#errors) in the Datasets guide |

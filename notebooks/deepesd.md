@@ -135,7 +135,7 @@ Important keys:
 - `data.paths`: one or more NetCDF files (glob patterns with `*` are accepted). Variables stored in different files can be combined in one store.
 - `data.vars`: the variables to store, in channel order. Keep the same order in every predictor store.
 - `output_path`, `overwrite`: where the store is written. If a non-empty store already exists and `overwrite` is false, `d4p-create` keeps it and does nothing.
-- Optional `data.unit_conversion` and `data.imputer` blocks convert units and fill missing values at creation time; see `recipes/create_datasets/template.yaml`.
+- An optional `data.imputer` block fills missing values at creation time; see `recipes/create_datasets/template.yaml`. Values and units are stored as they are in the source files.
 
 Run:
 
@@ -363,7 +363,7 @@ Important keys:
 - `ensemble_size`: number of members of the output. A deterministic model predicts once and the field is repeated across members, so keep 1. A Bernoulli-Gamma model (see below) draws one independent sample per member.
 - `saving_info.file`: output file in `outputs/predictions/`. Optional keys: `template` (a NetCDF file whose grid, coordinates and missing-value mask are used for the output), `formatting`, and `prefix` with `split` to write one file per variable and multi-year chunk following CORDEX conventions (see `recipes/DEEPESD_MSE/inference_cordex.yaml`).
 - `inference_params`: arguments of the downscaling loop. `batch_size` is the number of dates per forward pass, `amp_dtype` enables mixed precision on CUDA (`bfloat16` or `float16`), and `compile` wraps the model with `torch.compile`.
-- Optional post-processing: `physical_bounds` clamps variables in physical units (for example `pr: [0, null]`), and `unit_conversion` converts them before writing (for example `pr: {name: mm_day_to_flux}`).
+- Optional post-processing: `physical_bounds` clamps variables in physical units (for example `pr: [0, null]`). The predictions are in the units of the training predictands.
 
 Run:
 

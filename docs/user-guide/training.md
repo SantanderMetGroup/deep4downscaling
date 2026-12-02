@@ -108,8 +108,9 @@ training resumes; `overwrite: true` is not needed for that.
 A recipe with an `Mlflow` block is rejected: MLflow is not supported any more. Use the
 [`tracker`](tracker.md) block.
 
-A recipe with a non-empty `graph` key is rejected with `ValueError`: graph models were removed
-(see the [Migration guide](../migration.md)). An empty `graph:` line is accepted.
+A recipe with a non-empty `graph` key (graph models were removed) or `unit_conversion` key
+(units are not converted) is rejected with `ValueError` (see the
+[Migration guide](../migration.md)). An empty `graph:` or `unit_conversion:` line is accepted.
 
 ## `data`
 

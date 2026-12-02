@@ -72,8 +72,8 @@ explain_params:
 | `d4p_explainer` | no | `Explainer` | Explainer class (`module`, `name`, `kwargs`) |
 | `explain_params` | no | `{}` | Keyword arguments of `explain()` |
 
-As in [Inference](inference.md#recipe-keys), a non-empty `graph` key is rejected with
-`ValueError`.
+As in [Inference](inference.md#recipe-keys), a non-empty `graph` or `unit_conversion` key is
+rejected with `ValueError`.
 
 ### Explainer classes
 

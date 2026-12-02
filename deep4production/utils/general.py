@@ -1,8 +1,8 @@
 # SPDX-License-Identifier: MIT
 
 """
-General-purpose helpers: dynamic imports from strings, YAML reading, grid
-regularity detection and coordinate conversions.
+General-purpose helpers: dynamic imports from strings, YAML reading, checks of
+removed recipe keys, grid regularity detection and coordinate conversions.
 
 Author: Jorge Baño-Medina
 """
@@ -38,6 +38,18 @@ _LEGACY_NAMES = {
     (f"{_PKG}.core.downscalers.downscaler_cpmgem", "downscaler_custom"): "CPMGEMDownscaler",
     (f"{_PKG}.core.downscalers.downscaler_resdiff", "downscaler_custom"): "ResDiffDownscaler",
     (f"{_PKG}.deep.models.unet.abad_unet", "abad_unet"): "UNet",
+}
+
+# Top-level recipe keys that are no longer supported (key -> error message).
+_REMOVED_RECIPE_KEYS = {
+    "graph": (
+        "The 'graph' recipe key is no longer supported: graph models were "
+        "removed from deep4production."
+    ),
+    "unit_conversion": (
+        "The 'unit_conversion' recipe key is no longer supported: "
+        "deep4production does not convert units."
+    ),
 }
 
 
@@ -123,6 +135,37 @@ def read_metadata_from_yaml(yaml_path: str) -> dict:
     with open(f"{yaml_path}", "r") as f:
         metadata = yaml.safe_load(f)
     return metadata
+
+
+def check_removed_keys(config: dict) -> None:
+    """
+    Reject recipes that still use a top-level key that is no longer supported.
+
+    Parameters
+    ----------
+    config : dict
+        Content of the recipe.
+
+    Returns
+    -------
+    None
+
+    Raises
+    ------
+    ValueError
+        If a removed key (``graph`` or ``unit_conversion``) has a non-empty
+        value. The message says why the key was removed.
+
+    Notes
+    -----
+    An absent or empty key (e.g. ``graph:`` with no value) is accepted, so
+    recipes that only kept the key without a value still run. The commands
+    ``d4p-train``, ``d4p-downscale`` and ``d4p-explain`` call this function
+    right after reading the recipe.
+    """
+    for key, message in _REMOVED_RECIPE_KEYS.items():
+        if config.get(key, None):
+            raise ValueError(message)
 
 
 def is_grid_regular(ds: xr.Dataset) -> bool:

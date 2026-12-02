@@ -5,7 +5,7 @@
 - Python 3.12 or later
 - A working PyTorch installation (CPU or CUDA)
 
-The library depends on common scientific Python packages: `torch`, `numpy`, `xarray`, `pandas`, `zarr` (version 2, `<=2.18.7`), `numcodecs`, `netcdf4`, `cftime`, `scipy`, `matplotlib`, `cartopy` and `pyyaml`. See `pyproject.toml` for the version ranges.
+The library depends on common scientific Python packages: `torch`, `numpy`, `xarray`, `pandas`, `zarr` (zarr-python 2, `<=2.18.7`; zarr-python 3 is not supported), `numcodecs` (`<0.16`), `netcdf4`, `cftime`, `scipy`, `matplotlib`, `cartopy` and `pyyaml`. See `pyproject.toml` for the version ranges.
 
 | Name | Value |
 | --- | --- |
@@ -42,7 +42,7 @@ pip install .
 
 ## Tested versions
 
-`requirements.txt` pins the direct dependencies to the versions verified by the smoke test. To reproduce that environment, install them before the library:
+`requirements.txt` pins the direct dependencies to the versions verified by the smoke test, among them `zarr==2.18.7` and `numcodecs==0.15.2`. To reproduce that environment, install them before the library:
 
 ```bash
 pip install -r requirements.txt

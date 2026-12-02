@@ -53,10 +53,21 @@ from deep4production.utils.distributed import (
 from deep4production.utils.general import get_func_from_string
 from deep4production.utils.metrics import build_metrics, check_constraints, summarize
 from deep4production.utils.monitors import build_monitor
-from deep4production.utils.paths import aux_dir as aux_dir_for
 from deep4production.utils.paths import models_dir
 
 logger = logging.getLogger(__name__)
+
+# Keys of the random number generator states in ``resume_state["rng"]``.
+_RNG_KEYS = ("python", "numpy", "torch", "cuda")
+
+# Attributes of ``_TrainingState`` stored in ``resume_state["counters"]``.
+_RESUME_COUNTERS = (
+    "early_stopping_counter",
+    "violation_counter",
+    "epoch_ref",
+    "step_ref",
+    "current_lr",
+)
 
 
 @dataclass
@@ -182,7 +193,8 @@ def _collect_rng_state() -> dict:
     dict
         ``python`` (``random.getstate()``), ``numpy`` (``np.random.get_state()``),
         ``torch`` (``torch.get_rng_state()``) and ``cuda``
-        (``torch.cuda.get_rng_state_all()``, or None when CUDA is not available).
+        (``torch.cuda.get_rng_state_all()``, or None when CUDA is not available),
+        the keys of ``_RNG_KEYS``.
     """
     return {
         "python": random.getstate(),
@@ -241,10 +253,10 @@ def _preserved_rng_state() -> Iterator[None]:
     Code run inside the block (e.g. the tracker diagnostics, which may sample)
     does not shift the random streams of the training.
 
-    Returns
-    -------
-    Iterator[None]
-        Context manager.
+    Yields
+    ------
+    None
+        Nothing; the states are restored when the block ends, also on error.
     """
     rng = _collect_rng_state()
     try:
@@ -344,7 +356,6 @@ class Trainer:
 
         self.id_dir = id_dir
         self.model_dir = models_dir(id_dir)
-        self.aux_dir = aux_dir_for(id_dir)
 
         self.kwargs_training = self.training_params.get("kwargs", {})
 
@@ -1978,7 +1989,7 @@ class Trainer:
         missing = self._restore_resume_state(
             resume_state or {}, model, ema, loss_function, state
         )
-        rng, missing_rng = self._resumable_rng_state((resume_state or {}).get("rng"))
+        rng, missing_rng = self._select_rng_state((resume_state or {}).get("rng"))
         self._warn_resume_gaps(
             path_checkpoint, resume_state is not None, missing + missing_rng
         )
@@ -2105,21 +2116,14 @@ class Trainer:
             missing.append("the loss state")
 
         counters = resume_state.get("counters")
-        counter_names = (
-            "early_stopping_counter", "violation_counter", "epoch_ref", "step_ref",
-            "current_lr",
-        )
-        if counters is None or any(name not in counters for name in counter_names):
+        if counters is None or any(name not in counters for name in _RESUME_COUNTERS):
             missing.append(
                 "the early-stopping, constraint and checkpoint-cadence counters "
                 "and the logged learning rate"
             )
             return missing
-        state.early_stopping_counter = counters["early_stopping_counter"]
-        state.violation_counter = counters["violation_counter"]
-        state.epoch_ref = counters["epoch_ref"]
-        state.step_ref = counters["step_ref"]
-        state.current_lr = counters["current_lr"]
+        for name in _RESUME_COUNTERS:
+            setattr(state, name, counters[name])
         return missing
 
     @staticmethod
@@ -2154,7 +2158,7 @@ class Trainer:
         loss_function.load_state_dict(loss_state)
         return True
 
-    def _resumable_rng_state(self, rng: dict | None) -> tuple[dict | None, list[str]]:
+    def _select_rng_state(self, rng: dict | None) -> tuple[dict | None, list[str]]:
         """
         Select the stored random states that this process restores.
 
@@ -2176,7 +2180,7 @@ class Trainer:
         """
         if not self._is_main:
             return None, []
-        if rng is None or any(k not in rng for k in ("python", "numpy", "torch", "cuda")):
+        if rng is None or any(key not in rng for key in _RNG_KEYS):
             return None, ["the random number generator states"]
         if _cuda_rng_matches(rng["cuda"]):
             return rng, []
@@ -3226,13 +3230,7 @@ class Trainer:
             if isinstance(loss_function, torch.nn.Module)
             else None
         )
-        resume_state["counters"] = {
-            "early_stopping_counter": state.early_stopping_counter,
-            "violation_counter": state.violation_counter,
-            "epoch_ref": state.epoch_ref,
-            "step_ref": state.step_ref,
-            "current_lr": state.current_lr,
-        }
+        resume_state["counters"] = {name: getattr(state, name) for name in _RESUME_COUNTERS}
         resume_state["rng"] = _collect_rng_state()
         return resume_state
 

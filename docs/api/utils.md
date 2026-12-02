@@ -1,14 +1,13 @@
 # utils
 
-Helper modules shared by the datasets, trainers, downscalers and commands. Several hold functions or methods that recipes reference by name (diagnostics, operators, imputers, unit conversions, formatting), so those names are part of the recipe format.
+Helper modules shared by the datasets, trainers, downscalers and commands. Several hold functions or methods that recipes reference by name (diagnostics, operators, imputers, formatting), so those names are part of the recipe format.
 
 | Module | Content |
 | --- | --- |
-| `zarr` | Zarr I/O for d4p stores and read-only anemoi-datasets stores |
+| `zarr` | Zarr I/O for d4p stores and read-only anemoi-datasets stores; store format (statistic names, missing units, layout version) |
 | `temporal` | Dates requested in recipes, date-to-sample mapping, lagged pairs, CORDEX time chunks |
 | `trans` | Transformations of xarray objects |
 | `imputers` | NaN imputers for `d4p-create` |
-| `units` | Unit conversions for `d4p-create` and `d4p-downscale` |
 | `operators` | Invertible element-wise operators applied before normalization |
 | `preprocess` | Per-sample reading and operator pipeline shared by datasets and downscalers |
 | `formatting` | Output formatting of predictions |
@@ -19,7 +18,7 @@ Helper modules shared by the datasets, trainers, downscalers and commands. Sever
 | `distributed` | DistributedDataParallel helpers |
 | `paths` | Layout of a run directory |
 | `log` | Logging configuration for entry points |
-| `general` | Dynamic imports, YAML reading, grid helpers |
+| `general` | Dynamic imports, YAML reading, removed recipe keys, grid helpers |
 
 ::: deep4production.utils.zarr
 
@@ -28,8 +27,6 @@ Helper modules shared by the datasets, trainers, downscalers and commands. Sever
 ::: deep4production.utils.trans
 
 ::: deep4production.utils.imputers
-
-::: deep4production.utils.units
 
 ::: deep4production.utils.operators
 

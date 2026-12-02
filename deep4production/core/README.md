@@ -6,15 +6,15 @@ their predictions.
 
 ## Organization
 
-- `datasets/`: conversion of NetCDF climate data into d4p Zarr v2 stores
+- `datasets/`: conversion of NetCDF climate data into d4p Zarr stores
   (`dataset`).
 - `pydatasets/`: PyTorch datasets that read the stores and serve training
   samples (`pydataset`, the residual dataset of ResDiff and the multi-source
   pooling).
-- `trainers/`: training loops. `trainer.py` holds the base `trainer`; the other
+- `trainers/`: training loops. `trainer.py` holds the base `Trainer`; the other
   modules hold model-specific trainers for DeepESD,
   CPMGEM, ResDiff and the deterministic SongUNet.
-- `downscalers/`: inference. `downscaler.py` holds the base `downscaler`, which
+- `downscalers/`: inference. `downscaler.py` holds the base `Downscaler`, which
   loads a trained model, preprocesses the inputs and writes the predictions; the
   other modules hold model-specific downscalers for
   CPMGEM, ResDiff and the deterministic SongUNet.

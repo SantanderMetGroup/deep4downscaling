@@ -158,6 +158,12 @@ class EMA:
             checkpoint saved with the EMA weights applied. Only the names
             tracked by the EMA are read, and each tensor is copied to the
             device of its shadow weight.
+
+        Raises
+        ------
+        KeyError
+            If ``state_dict`` lacks a name tracked by the EMA. The shadow
+            weights read before that name have already been replaced.
         """
         for name, shadow in list(self.shadow.items()):
             self.shadow[name] = state_dict[name].detach().to(shadow.device, copy=True)

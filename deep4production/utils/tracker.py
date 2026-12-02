@@ -116,10 +116,6 @@ def tracker_truncate_metrics(tracker_dir: str, epoch_init: int) -> None:
         First epoch of the training run. With 0 every file keeps only its
         header.
 
-    Returns
-    -------
-    None
-
     Notes
     -----
     Each file is read with the ``csv`` module and written again (to a temporary
@@ -161,29 +157,6 @@ def tracker_truncate_metrics(tracker_dir: str, epoch_init: int) -> None:
         )
 
 
-def _metric_row_epoch(row: list[str]) -> int | None:
-    """
-    Read the epoch of one row of a metric CSV.
-
-    Parameters
-    ----------
-    row : list[str]
-        Row as returned by ``csv.reader``; the epoch is the first field.
-
-    Returns
-    -------
-    int or None
-        The epoch, or None when the row is empty or its first field is not an
-        integer.
-    """
-    if not row:
-        return None
-    try:
-        return int(row[0])
-    except ValueError:
-        return None
-
-
 def tracker_remove_epoch_dirs(tracker_dir: str, epoch_init: int) -> None:
     """
     Remove the snapshot folders ``epoch_XXXX`` with ``epoch >= epoch_init``.
@@ -201,10 +174,6 @@ def tracker_remove_epoch_dirs(tracker_dir: str, epoch_init: int) -> None:
     epoch_init : int
         First epoch of the training run. With 0 every snapshot folder is
         removed.
-
-    Returns
-    -------
-    None
 
     Notes
     -----
@@ -301,6 +270,29 @@ def tracker_epoch_logs(
         )
     if maps_info is not None:
         _map_logs(tgt, prd, vars, maps_info, fig_dir, epoch)
+
+
+def _metric_row_epoch(row: list[str]) -> int | None:
+    """
+    Read the epoch of one row of a metric CSV.
+
+    Parameters
+    ----------
+    row : list[str]
+        Row as returned by ``csv.reader``; the epoch is the first field.
+
+    Returns
+    -------
+    int or None
+        The epoch, or None when the row is empty or its first field is not an
+        integer.
+    """
+    if not row:
+        return None
+    try:
+        return int(row[0])
+    except ValueError:
+        return None
 
 
 def _epoch_dir(tracker_dir: str, epoch: int) -> str:

@@ -16,7 +16,7 @@ import sys
 
 import yaml
 
-from deep4production.utils.general import get_func_from_string
+from deep4production.utils.general import check_removed_keys, get_func_from_string
 from deep4production.utils.log import setup_logging
 from deep4production.utils.paths import resolve_id_dir
 
@@ -51,7 +51,9 @@ def main() -> None:
       ``target_var``, ``reduction``, ``target_region``).
 
     The process exits with status 1 if the command line is wrong or
-    ``output_dir`` or ``run_ID`` is missing.
+    ``output_dir`` or ``run_ID`` is missing. A recipe with a removed key
+    (``graph`` or ``unit_conversion``) raises a ``ValueError``, see
+    ``deep4production.utils.general.check_removed_keys``.
     """
     setup_logging(level=os.environ.get("D4P_LOG_LEVEL", "INFO"))
 
@@ -60,6 +62,7 @@ def main() -> None:
         sys.exit(1)
 
     config = _read_config(sys.argv[1])
+    check_removed_keys(config)
 
     logger.info("d4p explain: starting")
     id_dir = _resolve_run_dir(config)
@@ -140,18 +143,7 @@ def _read_explainer_kwargs(config: dict, id_dir: str) -> dict:
     dict
         Keyword arguments ``id_dir``, ``input_data``, ``ensemble_size``,
         ``model_file``, ``saving_info`` and ``forcing_data``.
-
-    Raises
-    ------
-    ValueError
-        If the recipe has a non-empty ``graph`` key (graph models were
-        removed).
     """
-    if config.get("graph"):
-        raise ValueError(
-            "The 'graph' recipe key is no longer supported: graph models were "
-            "removed from deep4production."
-        )
     return {
         "id_dir": id_dir,
         "input_data": config["input_data"],

@@ -49,13 +49,13 @@ inference_params:                   # optional
 | `saving_info` | yes | | Output files, see [Output](#output) |
 | `forcing_data` | no | none | Forcings, needed when the model was trained with `data.forcings` |
 | `physical_bounds` | no | none | Per-variable clamp in physical units |
-| `unit_conversion` | no | none | Per-variable unit conversion of the written values |
 | `normalizer_x`, `normalizer_y`, `normalizer_f` | no | checkpoint values | Replace the stored normalizers |
 | `d4p_downscaler` | no | base `Downscaler` | Downscaler class (`module`, `name`, `kwargs`) |
 | `inference_params` | no | `{}` | Keyword arguments of `downscale()` |
 
-A recipe with a non-empty `graph` key is rejected with `ValueError`: graph models were removed
-(see the [Migration guide](../migration.md)). An empty `graph:` line is accepted.
+A recipe with a non-empty `graph` key (graph models were removed) or `unit_conversion` key
+(units are not converted) is rejected with `ValueError` (see the
+[Migration guide](../migration.md)). An empty `graph:` or `unit_conversion:` line is accepted.
 
 ### `input_data` and `forcing_data`
 
@@ -155,9 +155,9 @@ Each batch goes through these steps, in order:
 4. **Physical bounds**: `physical_bounds: {hurs: [0, 100], pr: [0, null]}` clamps each
    variable; `null` leaves one side open. Variables that are not predictands are skipped
    with a warning. A summary of the clamped cells is logged per variable.
-5. **Unit conversion**: `unit_conversion: {pr: {name: mm_day_to_flux}}` converts the values
-   with a method of `UnitConverter` (see the table in [Datasets](datasets.md#unit-conversions))
-   and writes the new units to the `units` attribute.
+
+The predictions are in the units of the predictand store the model was trained on: units are
+never converted (see [Units](../getting-started/data-conventions.md#units)).
 
 ### Stochastic losses
 

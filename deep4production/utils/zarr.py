@@ -5,12 +5,18 @@ Zarr I/O for deep4production.
 
 Two store layouts are supported:
 
-* **d4p v2** (native; written by ``dataset.to_disk``).
+* **d4p** (native; written by ``DatasetWriter.to_disk`` in Zarr format 2 with
+  ``format_version`` 3). Stores written by earlier versions
+  of the library (``format_version`` 2) are still read.
 * **anemoi-datasets** (read-only via :class:`AnemoiZarrStore`, exposing the
-  d4p v2 contract so the rest of the framework (pydataset, downscaler,
+  d4p contract so the rest of the framework (pydataset, downscaler,
   zarr_inspect) stays format-agnostic).
 
-The single entry point is :func:`open_zarr_store`.
+The single entry point is :func:`open_zarr_store`. The module also defines
+the parts of the store format shared by the writers and the readers: the
+statistic names (:data:`STATISTICS`), the units of a variable without units
+(:data:`MISSING_UNITS`), the layout version (:data:`FORMAT_VERSION`) and the
+array helpers :func:`create_data_array` and :func:`write_array`.
 
 Author: Jorge Baño-Medina
 """
@@ -18,16 +24,38 @@ Author: Jorge Baño-Medina
 import re
 from typing import Any
 
+import numcodecs
 import numpy as np
 import zarr
+
+STATISTICS = ("mean", "std", "min", "max")
+"""Names of the per-variable statistics arrays of a d4p store, shape (C,)."""
+
+MISSING_UNITS = "NaN"
+"""Value of the ``units`` attribute for a variable without units."""
+
+FORMAT_VERSION = 3
+"""Layout version written by this library (``format_version`` attribute).
+
+Version 3 holds the statistics and the coordinates in float64 and ``"NaN"`` as
+the units of a variable without units; version 2 held them in float32 and
+``"N/A"``. Both are stored in Zarr format 2."""
 
 # Anemoi uses "24h"/"6h"/"1d", d4p uses "1D"/"6H". The d4p loop (get_pairs /
 # get_dates_from_yaml) only supports "1D" today, so anything that is not daily
 # is passed through and trips the existing error downstream.
 _FREQ_RE = re.compile(r"^\s*(\d+)\s*([hdmHDM])\s*$")
 
-# d4p v2 statistic names -> anemoi array names.
-_STAT_KEY_MAP = {"std": "stdev", "min": "minimum", "max": "maximum"}
+# d4p statistic names -> anemoi array names.
+_ANEMOI_STATISTICS = dict(zip(STATISTICS, ("mean", "stdev", "minimum", "maximum")))
+
+# Units written by format_version 2 stores for a variable without units.
+_LEGACY_MISSING_UNITS = "N/A"
+
+_COMPRESSOR = numcodecs.Blosc(cname="zstd", clevel=5)
+_DATA_DIMENSION_NAMES = ("time", "variable", "gridpoint")
+# Attribute where xarray reads the dimension names of a Zarr format 2 array.
+_DIMENSIONS_ATTR = "_ARRAY_DIMENSIONS"
 
 _SEPARATOR = "-" * 175
 
@@ -133,14 +161,14 @@ class _AnemoiDataView:
 
 class AnemoiZarrStore:
     """
-    Read-only adapter exposing an anemoi zarr store as a d4p v2 store.
+    Read-only adapter exposing an anemoi zarr store as a d4p store.
 
     Re-exposes ``obj["data"]``, ``["dates"]``, ``["latitudes"]``,
     ``["longitudes"]``, ``["mean"]`` and the renamed ``["std"]``, ``["min"]``,
-    ``["max"]``, plus d4p v2 attributes (``variables``, ``frequency``,
+    ``["max"]``, plus d4p attributes (``variables``, ``frequency``,
     ``shape``, ``is_regular``, ``H``/``W`` when ``field_shape`` is present,
     ``variables_metadata``, ``units``, ``constant_fields``,
-    ``format_version=2``, ...).
+    ``format_version`` = :data:`FORMAT_VERSION`, ...).
 
     Parameters
     ----------
@@ -159,7 +187,7 @@ class AnemoiZarrStore:
     @property
     def attrs(self) -> dict:
         """
-        d4p v2 attributes of the store.
+        d4p attributes of the store.
 
         Returns
         -------
@@ -170,12 +198,12 @@ class AnemoiZarrStore:
 
     def __getitem__(self, key: str) -> Any:
         """
-        Access a sub-array with its d4p v2 name.
+        Access a sub-array with its d4p name.
 
         Parameters
         ----------
         key : str
-            d4p v2 array name. Unknown keys are passed through to the anemoi
+            d4p array name. Unknown keys are passed through to the anemoi
             group, so raw anemoi arrays can also be reached.
 
         Returns
@@ -185,15 +213,13 @@ class AnemoiZarrStore:
         """
         if key == "data":
             return _AnemoiDataView(self._z["data"], member=self._member)
-        if key in ("dates", "latitudes", "longitudes", "mean"):
-            return self._z[key]
-        if key in _STAT_KEY_MAP:
-            return self._z[_STAT_KEY_MAP[key]]
+        if key in _ANEMOI_STATISTICS:
+            return self._z[_ANEMOI_STATISTICS[key]]
         return self._z[key]
 
     def __contains__(self, key: str) -> bool:
         """
-        Whether a d4p v2 or raw anemoi array name is available.
+        Whether a d4p or raw anemoi array name is available.
 
         Parameters
         ----------
@@ -203,32 +229,25 @@ class AnemoiZarrStore:
         Returns
         -------
         bool
-            True if the key is a d4p v2 array name or exists in the group.
+            True if the key is a d4p array name or exists in the group.
         """
-        if key in (
-            "data",
-            "dates",
-            "latitudes",
-            "longitudes",
-            "mean",
-            "std",
-            "min",
-            "max",
-        ):
+        if key in ("data", "dates", "latitudes", "longitudes"):
+            return True
+        if key in _ANEMOI_STATISTICS:
             return True
         return key in self._z
 
     def _build_attrs(self) -> dict:
         """
-        Translate the anemoi attributes into d4p v2 attributes.
+        Translate the anemoi attributes into d4p attributes.
 
         Returns
         -------
         dict
-            d4p v2 attributes.
+            d4p attributes.
         """
         z_attrs = dict(self._z.attrs)
-        out = {"format_version": 2}
+        out = {"format_version": FORMAT_VERSION}
         name_to_index = _variables_name_to_index(z_attrs)
         out["variables"] = name_to_index
         out["frequency"] = _normalize_frequency(z_attrs.get("frequency"))
@@ -291,10 +310,10 @@ def open_zarr_store(
     path: str, fmt: str = "auto", member: int = 0, cache_mb: int | None = None
 ) -> zarr.Group | AnemoiZarrStore:
     """
-    Open a zarr store as a d4p v2 store.
+    Open a zarr store as a d4p store.
 
     Returns either the native zarr group (d4p) or an :class:`AnemoiZarrStore`
-    (anemoi). Both expose the d4p v2 contract.
+    (anemoi). Both expose the d4p contract.
 
     Parameters
     ----------
@@ -313,8 +332,9 @@ def open_zarr_store(
     cache_mb : int, optional
         If set, wrap the underlying zarr store in a ``zarr.LRUStoreCache``
         with the given size budget in megabytes. Recently-accessed chunks
-        stay in RAM; the rest is evicted. Useful for ``load_in_memory=False``
-        runs over slow / shared filesystems. If not provided, no cache is used.
+        stay in RAM; the least recently used ones are evicted. Useful for
+        ``load_in_memory=False`` runs over slow / shared filesystems. If not
+        provided, no cache is used.
 
     Returns
     -------
@@ -327,8 +347,8 @@ def open_zarr_store(
         If ``fmt`` is not one of the supported formats.
     """
     if cache_mb is not None:
-        # Mirrors anemoi-datasets/usage/store.py:92. Requires zarr<=2.18.7
-        # (zarr v3 removed LRUStoreCache).
+        # Mirrors anemoi-datasets/usage/store.py. Requires zarr-python 2
+        # (zarr-python 3 removed LRUStoreCache).
         base = zarr.open(path, mode="r")
         cached_store = zarr.LRUStoreCache(
             base.store, max_size=int(cache_mb) * 1024 * 1024
@@ -348,7 +368,7 @@ def zarr_inspect(zarr_path: str, fmt: str = "auto") -> str:
     """
     Build a report with the metadata and statistics of a zarr store.
 
-    Works on both d4p v2 stores and anemoi-datasets stores (via the adapter).
+    Works on both d4p stores and anemoi-datasets stores (via the adapter).
 
     Parameters
     ----------
@@ -367,6 +387,102 @@ def zarr_inspect(zarr_path: str, fmt: str = "auto") -> str:
     store = open_zarr_store(zarr_path, fmt=fmt)
     lines = _general_info_lines(store) + [""] + _variables_summary_lines(store)
     return "\n".join(lines)
+
+
+def read_statistics(
+    store: zarr.Group | AnemoiZarrStore, variable: str
+) -> dict[str, float]:
+    """
+    Read the statistics of one variable of a store.
+
+    Parameters
+    ----------
+    store : zarr.Group | AnemoiZarrStore
+        Store opened with :func:`open_zarr_store`.
+
+    variable : str
+        Variable name, a key of the ``variables`` attribute of the store.
+
+    Returns
+    -------
+    dict
+        ``{"mean": ..., "std": ..., "min": ..., "max": ...}`` (the names of
+        :data:`STATISTICS`), as Python floats.
+
+    Raises
+    ------
+    KeyError
+        If ``variable`` is not a variable of the store.
+    """
+    idx = store.attrs["variables"][variable]
+    return {name: float(store[name][idx]) for name in STATISTICS}
+
+
+def create_data_array(group: zarr.Group, shape: tuple[int, int, int]) -> zarr.Array:
+    """
+    Create the empty ``data`` array of a d4p store.
+
+    Parameters
+    ----------
+    group : zarr.Group
+        Store being written, modified in place.
+
+    shape : tuple of int
+        Shape (T, C, G) of the array.
+
+    Returns
+    -------
+    zarr.Array
+        float32 array filled with NaN, chunked by date (one (1, C, G) chunk
+        per date) and compressed with Blosc (zstd, level 5).
+    """
+    _, num_channels, num_gridpoints = shape
+    array = group.create_dataset(
+        "data",
+        shape=shape,
+        dtype="float32",
+        chunks=(1, num_channels, num_gridpoints),
+        compressor=_COMPRESSOR,
+        fill_value=np.nan,
+    )
+    array.attrs[_DIMENSIONS_ATTR] = list(_DATA_DIMENSION_NAMES)
+    return array
+
+
+def write_array(
+    group: zarr.Group, name: str, values: np.ndarray, dimension_name: str
+) -> None:
+    """
+    Write a 1D array of a d4p store (dates, coordinates or statistics).
+
+    Parameters
+    ----------
+    group : zarr.Group
+        Store being written, modified in place.
+
+    name : str
+        Name of the array.
+
+    values : np.ndarray
+        1D values to write. Their dtype is kept.
+
+    dimension_name : str
+        Name of the dimension of the array (``"time"``, ``"gridpoint"`` or
+        ``"variable"``).
+
+    Notes
+    -----
+    The array is written as a single chunk compressed with Blosc (zstd,
+    level 5).
+    """
+    array = group.create_dataset(
+        name,
+        data=values,
+        chunks=values.shape,
+        dtype=values.dtype,
+        compressor=_COMPRESSOR,
+    )
+    array.attrs[_DIMENSIONS_ATTR] = [dimension_name]
 
 
 def _normalize_frequency(freq: Any) -> Any:
@@ -440,7 +556,8 @@ def _metadata_attrs(vmeta: dict) -> dict:
     dict
         ``variables_metadata``, ``constant_fields`` (sorted names flagged
         ``constant_in_time``) and ``units`` (from
-        ``variables_metadata[var]["units"]``, ``"N/A"`` when missing).
+        ``variables_metadata[var]["units"]``, :data:`MISSING_UNITS` when
+        missing).
     """
     out = {}
     out["variables_metadata"] = vmeta
@@ -450,7 +567,7 @@ def _metadata_attrs(vmeta: dict) -> dict:
         if isinstance(m, dict) and m.get("constant_in_time", False)
     )
     out["units"] = {
-        v: (m.get("units") if isinstance(m, dict) else None) or "N/A"
+        v: (m.get("units") if isinstance(m, dict) else None) or MISSING_UNITS
         for v, m in vmeta.items()
     }
     return out
@@ -478,7 +595,7 @@ def _grid_attrs(field_shape: Any) -> dict:
 
 def _detect_format(group: zarr.Group) -> str:
     """
-    Detect whether a zarr group is a d4p v2 or an anemoi store.
+    Detect whether a zarr group is a d4p or an anemoi store.
 
     Parameters
     ----------
@@ -492,12 +609,12 @@ def _detect_format(group: zarr.Group) -> str:
         identifies the layout, so downstream errors surface naturally.
     """
     a = group.attrs
-    # d4p v2 native stores always stamp format_version=2
+    # Native d4p stores always stamp format_version (2 or 3).
     if "format_version" in a:
         return "d4p"
     if "name_to_index" in a:
         return "anemoi"
-    # d4p v2 also has attrs["variables"] but stores it as a {name: idx} dict,
+    # d4p also has attrs["variables"] but stores it as a {name: idx} dict,
     # while anemoi stores an ordered iterable of names.
     v = a.get("variables")
     if v is not None and not isinstance(v, dict):
@@ -587,10 +704,7 @@ def _variables_summary_lines(store: zarr.Group | AnemoiZarrStore) -> list[str]:
     variables_metadata = attrs.get("variables_metadata", {})
     idx_fixed_nan = attrs.get("idx_fixed_nan", {})
     idx_dynamic_nan = attrs.get("idx_dynamic_nan", {})
-    means = store["mean"][:]
-    stds = store["std"][:]
-    mins = store["min"][:]
-    maxs = store["max"][:]
+    statistics = {name: store[name][:] for name in STATISTICS}
 
     header = (
         f"{'Variable':22} | {'Mean':>10} | {'Std':>10} | {'Min':>10} | {'Max':>10} |"
@@ -599,18 +713,35 @@ def _variables_summary_lines(store: zarr.Group | AnemoiZarrStore) -> list[str]:
     )
     lines = [_SEPARATOR, "Variables summary", _SEPARATOR, header, _SEPARATOR]
     for var, idx in sorted(variables.items(), key=lambda kv: kv[1]):
-        m = f"{means[idx]:.4f}"
-        s = f"{stds[idx]:.4f}"
-        mn = f"{mins[idx]:.4f}"
-        mx = f"{maxs[idx]:.4f}"
+        stats = " | ".join(f"{statistics[name][idx]:>10.4f}" for name in STATISTICS)
         nf = f"{len(idx_fixed_nan.get(var, [])):.0f}"
         nd = f"{len(idx_dynamic_nan.get(var, [])):.0f}"
-        unts = units.get(var, "N/A")
+        unts = _display_units(units.get(var))
         vm = variables_metadata.get(var, {})
         ct = "yes" if vm.get("constant_in_time", False) else "no"
         lines.append(
-            f"{var:22} | {m:>10} | {s:>10} | {mn:>10} | {mx:>10} | {ct:>8} |"
-            f" {nf:>14} | {nd:>16} | {unts:>10}"
+            f"{var:22} | {stats} | {ct:>8} | {nf:>14} | {nd:>16} | {unts:>10}"
         )
     lines.append(_SEPARATOR)
     return lines
+
+
+def _display_units(units: Any) -> str:
+    """
+    Units of a variable as shown by :func:`zarr_inspect`.
+
+    Parameters
+    ----------
+    units : Any
+        Value of the variable in the ``units`` attribute, or None when the
+        variable is absent from it.
+
+    Returns
+    -------
+    str
+        ``units``, or :data:`MISSING_UNITS` when it is missing, empty or the
+        ``"N/A"`` written by ``format_version`` 2 stores.
+    """
+    if units in (None, "", _LEGACY_MISSING_UNITS):
+        return MISSING_UNITS
+    return str(units)
