@@ -7,11 +7,6 @@
       members:
         - DeepESD
 
-::: deep4production.deep.models.cnn.smhi_cnn
-    options:
-      members:
-        - SMHICNN
-
 ## U-Nets
 
 ::: deep4production.deep.models.unet.unet
@@ -29,14 +24,6 @@
       members:
         - ReflectPadder
         - build_padder
-
-## Graph neural networks
-
-::: deep4production.deep.models.gnn.gnn4cd
-    options:
-      members:
-        - GNN4CD
-        - build_graph
 
 ## Diffusion models
 

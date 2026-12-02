@@ -20,7 +20,6 @@ _PKG = "deep4production"
 # Modules renamed in the clean-up of the public API (old path -> new path).
 _LEGACY_MODULES = {
     f"{_PKG}.deep.models.cnn.DeepESD": f"{_PKG}.deep.models.cnn.deepesd",
-    f"{_PKG}.deep.models.gnn.GNN4CD": f"{_PKG}.deep.models.gnn.gnn4cd",
     f"{_PKG}.deep.models.unet.abad_unet": f"{_PKG}.deep.models.unet.unet",
 }
 
@@ -32,12 +31,10 @@ _LEGACY_NAMES = {
     (f"{_PKG}.core.trainers.trainer", "trainer"): "Trainer",
     (f"{_PKG}.core.trainers.trainer_deepesd", "trainer_custom"): "DeepESDTrainer",
     (f"{_PKG}.core.trainers.trainer_song_unet_det", "trainer_custom"): "SongUNetDetTrainer",
-    (f"{_PKG}.core.trainers.trainer_gnn4cd", "trainer_custom"): "GNN4CDTrainer",
     (f"{_PKG}.core.trainers.trainer_cpmgem", "trainer_custom"): "CPMGEMTrainer",
     (f"{_PKG}.core.trainers.trainer_resdiff", "trainer_custom"): "ResDiffTrainer",
     (f"{_PKG}.core.downscalers.downscaler", "downscaler"): "Downscaler",
     (f"{_PKG}.core.downscalers.downscaler_song_unet_det", "downscaler_custom"): "SongUNetDetDownscaler",
-    (f"{_PKG}.core.downscalers.downscaler_gnn4cd", "downscaler_custom"): "GNN4CDDownscaler",
     (f"{_PKG}.core.downscalers.downscaler_cpmgem", "downscaler_custom"): "CPMGEMDownscaler",
     (f"{_PKG}.core.downscalers.downscaler_resdiff", "downscaler_custom"): "ResDiffDownscaler",
     (f"{_PKG}.deep.models.unet.abad_unet", "abad_unet"): "UNet",

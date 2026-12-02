@@ -6,11 +6,8 @@ Lightweight CNN models for deterministic or distributional statistical downscali
 
 - `deepesd.py`: `DeepESD`, three convolutional layers followed by fully connected
   output layers, with an optional forcing input.
-- `smhi_cnn.py`: `SMHICNN`, dilated convolution blocks with learnable maps,
-  pixel-shuffle upscaling and bilinear interpolation to the target grid, plus its
-  blocks `ConvWithLearnableMapsBlock` and `PixelShuffleBlock`.
 
-Both models select their output head with `loss_function_name` (`NLLGaussianLoss`,
+The model selects its output head with `loss_function_name` (`NLLGaussianLoss`,
 `NLLBerGammaLoss` or a deterministic output with per-variable activations). Shared
 building blocks are in `../blocks.py`.
 

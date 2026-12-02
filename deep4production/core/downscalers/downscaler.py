@@ -28,7 +28,7 @@ from deep4production.core.pydatasets.pydataset import PyDataset
 from deep4production.deep.preprocessing.normalizer import InputNormalizer
 from deep4production.deep.utils import load_model
 from deep4production.utils.general import get_func_from_string
-from deep4production.utils.paths import aux_dir, models_dir, predictions_dir
+from deep4production.utils.paths import models_dir, predictions_dir
 from deep4production.utils.preprocess import build_operator_pipeline, read_sample
 from deep4production.utils.temporal import (
     chunk_time_label,
@@ -68,10 +68,10 @@ class Downscaler:
     Loads the model and its metadata from a checkpoint, preprocesses the
     predictors (and forcings), runs the model and saves or returns the
     predictions. This base implementation runs models called as
-    ``model(x, f)`` (or through ``graph_predict`` for graph models), either
-    deterministic or distributional (``NLLBerGammaLoss`` / ``NLLGaussianLoss``,
-    sampled once per ensemble member); subclasses override
-    :meth:`_predict_batch` or :meth:`_predict_block` for other models.
+    ``model(x, f)``, either deterministic or distributional
+    (``NLLBerGammaLoss`` / ``NLLGaussianLoss``, sampled once per ensemble
+    member); subclasses override :meth:`_predict_batch` or
+    :meth:`_predict_block` for other models.
 
     Parameters
     ----------
@@ -93,11 +93,14 @@ class Downscaler:
     saving_info : dict, optional
         Output configuration. Either ``file`` (single NetCDF for the whole run)
         or ``prefix`` + ``split`` (CORDEX-style files, one per variable and
-        time chunk). Optional keys: ``template`` (NetCDF whose coordinates and
-        NaN mask are used for the output) and ``formatting`` (``name`` and
-        ``kwargs`` of a function in ``deep4production.utils.formatting``).
-        If not provided, nothing is configured for writing and the
-        coordinates are taken from the checkpoint metadata. By default None.
+        time chunk). A relative ``file`` or ``prefix`` is resolved under the
+        run's predictions folder and an absolute one is used as it is; a
+        ``prefix`` may include a folder part. Missing folders are created.
+        Optional keys: ``template`` (NetCDF whose coordinates and NaN mask are
+        used for the output) and ``formatting`` (``name`` and ``kwargs`` of a
+        function in ``deep4production.utils.formatting``). If not provided,
+        nothing is configured for writing and the coordinates are taken from
+        the checkpoint metadata. By default None.
 
     ensemble_size : int, optional
         Number of ensemble members. Deterministic models predict once and the
@@ -105,11 +108,6 @@ class Downscaler:
         ``NLLBerGammaLoss`` or ``NLLGaussianLoss`` predict once and draw one
         independent sample per member from the predicted distribution (see
         :meth:`_predict_block`). By default 1.
-
-    graph : dict, optional
-        Graph configuration for GNN models: either ``path`` (file in the run's
-        aux folder) or ``module`` + ``name`` (+ ``kwargs``) of a function that
-        builds the edge index. By default None.
 
     forcing_data : dict, optional
         Forcing configuration (``paths``, ``years`` and optionally ``format``
@@ -157,7 +155,6 @@ class Downscaler:
         model_file: str | None = None,
         saving_info: dict | None = None,
         ensemble_size: int = 1,
-        graph: dict | None = None,
         forcing_data: dict | None = None,
         physical_bounds: dict | None = None,
         unit_conversion: dict | None = None,
@@ -170,7 +167,6 @@ class Downscaler:
         """
         logger.info("Starting d4p downscaler")
         self.ensemble_size = ensemble_size
-        self.graph = graph
         self.device = self._select_device()
         logger.debug("Device: %s", self.device)
 
@@ -193,8 +189,6 @@ class Downscaler:
 
         self._setup_coordinates()
         self._setup_formatting()
-        if self.graph is not None:
-            self._setup_graph(id_dir)
         self._setup_postprocess_func()
 
         # Operators stay on the CPU because they are non-linear; normalization
@@ -339,51 +333,6 @@ class Downscaler:
             logger.debug(
                 "Operator (F): %s", self.operator_f.get("operator_func_per_variable")
             )
-
-    def graph_predict(
-        self,
-        x: torch.Tensor,
-        edge_index: object,
-        model: torch.nn.Module,
-        f: torch.Tensor | list | None = None,
-    ) -> torch.Tensor:
-        """
-        Placeholder for graph prediction with PyTorch Geometric models.
-
-        Subclasses for graph models must implement it to convert the batch
-        into PyTorch Geometric graph objects and run the model.
-
-        Parameters
-        ----------
-        x : torch.Tensor
-            Batch of preprocessed predictors.
-
-        edge_index : object
-            Graph edge indices.
-
-        model : torch.nn.Module
-            Graph model.
-
-        f : torch.Tensor or list, optional
-            Batch of forcings. By default ``["N/A"]``.
-
-        Returns
-        -------
-        torch.Tensor
-            Prediction for the batch (in subclasses).
-
-        Raises
-        ------
-        NotImplementedError
-            Always, in this base class.
-        """
-        if f is None:
-            f = ["N/A"]
-        raise NotImplementedError(
-            "Placeholder for the graph_predict function. Create a subclass of "
-            "downscaler that implements graph_predict to convert the PyTorch data "
-            "into a format compatible with PyTorch Geometric (PyG) graph objects."
-        )
 
     def preprocess(
         self,
@@ -692,15 +641,17 @@ class Downscaler:
             return
         self._split = self._resolve_split(self.saving_info)
         if self._split is None:
-            file = self.saving_info["file"]
-            self.output_path = f"{self.predictions_dir}/{file}"
+            # A relative file goes under predictions_dir; an absolute one is kept.
+            self.output_path = os.path.join(
+                self.predictions_dir, self.saving_info["file"]
+            )
             logger.info("Predictions will be saved at: %s", self.output_path)
         else:
             logger.info(
                 "Predictions will be split into chunks of <=%d year(s)%s, under: %s",
                 self._split["years_per_file"],
                 ", one file per variable" if self._split["by_variable"] else "",
-                self.predictions_dir,
+                self._split_dir_and_prefix()[0],
             )
 
     def _setup_target_dates(self, input_data: dict) -> None:
@@ -829,37 +780,6 @@ class Downscaler:
                 formatting_module, formatting_name
             )
             self.formatting_kwargs = self.saving_info["formatting"].get("kwargs", None)
-
-    def _setup_graph(self, id_dir: str) -> None:
-        """
-        Load or build the graph edge index (``self.edge_index``).
-
-        With ``graph["path"]`` the edge index is loaded from the run's aux
-        folder; otherwise it is built with ``graph["module"]`` /
-        ``graph["name"]`` and saved to ``edge_index_B.pt`` in that folder.
-
-        Parameters
-        ----------
-        id_dir : str
-            Run directory.
-        """
-        if self.graph["path"] is not None:
-            self.edge_index = torch.load(
-                f"{aux_dir(id_dir)}/{self.graph['path']}", weights_only=False
-            )
-            logger.info("Graph loaded from %s", self.graph["path"])
-            return
-        self.edge_index = get_func_from_string(
-            module_string=self.graph["module"],
-            func_string=self.graph["name"],
-            kwargs=self.graph.get("kwargs", None),
-        )
-        torch.save(self.edge_index, f"{aux_dir(id_dir)}/edge_index_B.pt")
-        logger.info(
-            "Graph ready: function %s from %s",
-            self.graph["name"],
-            self.graph["module"],
-        )
 
     def _setup_postprocess_func(self) -> None:
         """
@@ -1716,7 +1636,8 @@ class Downscaler:
         Raises
         ------
         ValueError
-            If ``split`` is set without ``prefix``.
+            If ``split`` is set without ``prefix``, or if ``prefix`` ends with
+            a folder separator.
         """
         if "split" not in saving_info:
             return None
@@ -1726,6 +1647,11 @@ class Downscaler:
             raise ValueError(
                 "saving_info.split requires saving_info.prefix, the stem used "
                 "to build '<var>_<prefix>_<freq>_<start>-<end>.nc'."
+            )
+        if not os.path.basename(prefix):
+            raise ValueError(
+                f"saving_info.prefix ({prefix!r}) must end with a file stem, "
+                "not a folder separator (e.g. 'folder/stem')."
             )
         if saving_info.get("file", None) is not None:
             logger.warning(
@@ -1929,9 +1855,8 @@ class Downscaler:
         Preprocess a batch of dates and run the model on it.
 
         This is the step deterministic subclasses override for models with a
-        different call signature. The base version calls ``model(x, f)``, or
-        :meth:`graph_predict` for graph models, with ``f`` the forcings (zeros
-        when no forcing data is configured).
+        different call signature. The base version calls ``model(x, f)``, with
+        ``f`` the forcings (zeros when no forcing data is configured).
 
         Parameters
         ----------
@@ -1961,10 +1886,6 @@ class Downscaler:
             f = self.norm_f(f)
 
         with torch.inference_mode(), self._amp_ctx():
-            if self.graph is not None:
-                return self.graph_predict(
-                    x=inp, edge_index=self.edge_index, model=model, f=f
-                )
             return model(inp, f)
 
     def _build_dataset(self, preds: np.ndarray, stamps: np.ndarray) -> xr.Dataset:
@@ -2024,7 +1945,7 @@ class Downscaler:
         so that a ``pr_*.nc`` glob selects a whole time series:
         ``<var>_<prefix>_<freq>_<StartTime>-<EndTime>.nc`` (or a single
         ``<prefix>_<freq>_<StartTime>-<EndTime>.nc`` when ``by_variable`` is
-        False).
+        False), in the folder given by :meth:`_split_dir_and_prefix`.
 
         Parameters
         ----------
@@ -2041,14 +1962,30 @@ class Downscaler:
         """
         if self._split is None:
             return [(self.output_path, ds)]
-        stem = f"{self._split['prefix']}_{freq_token(self.freq)}_{label}"
+        out_dir, prefix = self._split_dir_and_prefix()
+        stem = f"{prefix}_{freq_token(self.freq)}_{label}"
         if not self._split["by_variable"]:
-            return [(f"{self.predictions_dir}/{stem}.nc", ds)]
+            return [(os.path.join(out_dir, f"{stem}.nc"), ds)]
         return [
-            (f"{self.predictions_dir}/{var}_{stem}.nc", ds[[var]])
+            (os.path.join(out_dir, f"{var}_{stem}.nc"), ds[[var]])
             for var in self.vars_y
             if var in ds.data_vars
         ]
+
+    def _split_dir_and_prefix(self) -> tuple[str, str]:
+        """
+        Folder and file stem of the split layout.
+
+        The folder part of ``saving_info.prefix`` is resolved under
+        ``predictions_dir`` when relative and used as it is when absolute.
+
+        Returns
+        -------
+        tuple[str, str]
+            Output folder and the prefix without its folder part.
+        """
+        prefix_path = os.path.join(self.predictions_dir, self._split["prefix"])
+        return os.path.split(prefix_path)
 
     def _apply_formatting(self, ds: xr.Dataset) -> xr.Dataset:
         """
@@ -2086,8 +2023,8 @@ class Downscaler:
         """
         ds = self._apply_formatting(ds)
         ds = self._stamp_units(ds)
-        os.makedirs(self.predictions_dir, exist_ok=True)
         for path, ds_out in self._chunk_paths(ds, label):
+            os.makedirs(os.path.dirname(path), exist_ok=True)
             encoding = (
                 None
                 if self._split is None

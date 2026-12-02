@@ -12,11 +12,11 @@ their predictions.
   samples (`pydataset`, the residual dataset of ResDiff and the multi-source
   pooling).
 - `trainers/`: training loops. `trainer.py` holds the base `trainer`; the other
-  modules hold model-specific trainers  for DeepESD, GNN4CD,
+  modules hold model-specific trainers for DeepESD,
   CPMGEM, ResDiff and the deterministic SongUNet.
 - `downscalers/`: inference. `downscaler.py` holds the base `downscaler`, which
   loads a trained model, preprocesses the inputs and writes the predictions; the
-  other modules hold model-specific downscalers  for GNN4CD,
+  other modules hold model-specific downscalers for
   CPMGEM, ResDiff and the deterministic SongUNet.
 - `explainers/`: gradient-based input attribution (saliency) of trained
   downscalers (`Explainer`, and a variant for the deterministic SongUNet).

@@ -43,8 +43,8 @@ def main() -> None:
 
     - Required: ``output_dir``, ``run_ID``, ``input_data``, ``model_file``,
       ``saving_info``.
-    - Optional: ``graph`` and ``forcing_data`` (default None),
-      ``ensemble_size`` (default 1), ``d4p_explainer`` (``module``, ``name``
+    - Optional: ``forcing_data`` (default None), ``ensemble_size`` (default
+      1), ``d4p_explainer`` (``module``, ``name``
       and ``kwargs`` of a custom explainer class; by default
       ``deep4production.core.explainers.explainer.Explainer``) and
       ``explain_params`` (keyword arguments of ``explain()``, e.g. ``method``,
@@ -138,14 +138,23 @@ def _read_explainer_kwargs(config: dict, id_dir: str) -> dict:
     Returns
     -------
     dict
-        Keyword arguments ``id_dir``, ``input_data``, ``graph``,
-        ``ensemble_size``, ``model_file``, ``saving_info`` and
-        ``forcing_data``.
+        Keyword arguments ``id_dir``, ``input_data``, ``ensemble_size``,
+        ``model_file``, ``saving_info`` and ``forcing_data``.
+
+    Raises
+    ------
+    ValueError
+        If the recipe has a non-empty ``graph`` key (graph models were
+        removed).
     """
+    if config.get("graph"):
+        raise ValueError(
+            "The 'graph' recipe key is no longer supported: graph models were "
+            "removed from deep4production."
+        )
     return {
         "id_dir": id_dir,
         "input_data": config["input_data"],
-        "graph": config.get("graph", None),
         "ensemble_size": config.get("ensemble_size", 1),
         "model_file": config["model_file"],
         "saving_info": config["saving_info"],

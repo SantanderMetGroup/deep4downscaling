@@ -245,7 +245,7 @@ The explanation step does not train. The model explained here was trained with t
 - [DeepESD](deepesd.md): train the model explained here, and the Bernoulli-gamma variant (which cannot be explained with gradients of its outputs).
 - [ResDiff](resdiff.md): trains the deterministic SongUNet, which you can explain with `ExplainerSongUNetDet` (see `recipes/SONG_UNET_DET_ASYM/explain.yaml`).
 - [DeepESD with anemoi-datasets](deepesd_anemoi.md) and [DeepESD on multiple GPUs](deepesd_multi_gpu.md).
-- [GNN4CD](gnn4cd.md) and [CPMGEM](cpmgem.md).
+- [CPMGEM](cpmgem.md): score-based diffusion for precipitation.
 - Documentation: <https://deep4production.readthedocs.io/en/latest/>.
 
 ## References

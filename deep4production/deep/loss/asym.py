@@ -410,8 +410,8 @@ class Asym(nn.Module):
         if ref_path[-5:] == ".zarr":
             z = open_zarr_store(ref_path, fmt="auto")
             idx = z.attrs["variables"][var]
-            # (B, C, GP) -> (B, GP)
-            data = np.array(z["data"][:, idx, :]).squeeze()
+            # (T, C, GP) -> (T, GP)
+            data = np.array(z["data"][:, idx, :])
             dates = z["dates"][:].astype("datetime64[Y]").astype(str).tolist()
         elif ref_path[-3:] == ".nc":
             z = xr.open_dataset(ref_path)[var]

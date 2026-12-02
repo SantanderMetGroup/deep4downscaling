@@ -18,7 +18,7 @@ It lives outside the repository, in the sibling folder `d4p-smoke-test`:
 | `recipes/data/` | Dataset recipes: training years 1961-1964 and test predictors for 1981 |
 | `recipes/<model>/` | `train.yaml` and `inference.yaml` of each model, in a small configuration |
 | `tier1_models.txt` | Tier 1: `deepesd_mse`, `deepesd_bg`, `deepesd_mse_maps` (DeepESD with MSE, Bernoulli-Gamma, and tracker maps) |
-| `tier2_models.txt` | Tier 2: `smhi_cnn`, `abad_unet`, `song_unet_det_asym`, `gnn4cd`, `cpmgem`, `resdiff` |
+| `tier2_models.txt` | Tier 2: `abad_unet`, `song_unet_det_asym`, `cpmgem`, `resdiff` |
 | `tier3_models.txt` | Tier 3: `deepesd_gaussian`, `deepesd_bg_std` (DeepESD with Gaussian NLL, and Bernoulli-Gamma on std-normalized `pr`) |
 
 `__OUT__` and `__DATA__` in the recipes are replaced by the output folder and the data

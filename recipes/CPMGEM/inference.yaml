@@ -23,9 +23,6 @@ input_data:
 # uncertainty estimation. The paper evaluates with 6 members per day.
 ensemble_size: 6
 
-graph:
-
-
 # --- Model checkpoint ---
 model_file: CPMGEM_best.pt      # relative to id_dir/outputs/models/
 

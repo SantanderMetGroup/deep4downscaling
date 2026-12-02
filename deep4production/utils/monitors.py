@@ -24,6 +24,7 @@ import xarray as xr
 from deep4production.utils.paths import tracker_dir
 from deep4production.utils.tracker import (
     tracker_epoch_logs,
+    tracker_remove_epoch_dirs,
     tracker_truncate_metrics,
     tracker_write_losses,
 )
@@ -148,12 +149,14 @@ class TrackerMonitor(Monitor):
 
     def on_training_start(self, epoch_init: int) -> None:
         """
-        Drop the metric rows that will be recorded again and align the diagnostics cadence.
+        Drop the records of the epochs trained again and align the diagnostics cadence.
 
         The ``metric_<name>_<var>.csv`` files are append-only. Their rows with
         ``epoch >= epoch_init`` belong to epochs that this run trains again (a
         resumed run) or to a previous run in the same run directory (a run from
-        scratch), so they are removed before the first epoch.
+        scratch), so they are removed before the first epoch. For the same
+        reason the ``epoch_XXXX`` snapshot folders with ``XXXX >= epoch_init``
+        are removed.
 
         Parameters
         ----------
@@ -177,10 +180,10 @@ class TrackerMonitor(Monitor):
         resume the reference epoch is set to the last such multiple that is
         not after the checkpoint epoch, so the resumed run computes the
         diagnostics on the same epochs as an uninterrupted run. For a run from
-        scratch it stays 0. The ``epoch_XXXX`` folders and the ``losses.csv``
-        file are not modified here.
+        scratch it stays 0. The ``losses.csv`` file is not modified here.
         """
         tracker_truncate_metrics(self.tracker_dir, epoch_init)
+        tracker_remove_epoch_dirs(self.tracker_dir, epoch_init)
         self._diag_ref = 0
         if self.compute_every and epoch_init > 0:
             last_epoch = epoch_init - 1

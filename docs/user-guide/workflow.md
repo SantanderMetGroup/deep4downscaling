@@ -42,7 +42,7 @@ See [Datasets](datasets.md#d4p-inspect).
 
 `d4p-train` builds the training dataset (`PyDataset`), the model, the loss and the input
 normalizers from the training recipe and runs the training loop. Model-specific behaviour
-(diffusion, graphs, ensembles) is selected with the `d4p_trainer` and `d4p_pydataset`
+(diffusion, ensembles) is selected with the `d4p_trainer` and `d4p_pydataset`
 blocks. Checkpoints carry all the metadata that inference needs.
 
 See [Training](training.md), [Models](models.md), [Losses](losses.md),
@@ -79,7 +79,7 @@ required and there is no other way to set it. Everything a run generates goes un
     explain.yaml
     outputs/
       models/                # checkpoints (.pt) and <model>_metrics.csv
-      aux_files/             # caches: graph edges, Asym Gamma parameters, residuals
+      aux_files/             # caches: Asym Gamma parameters, residuals
       predictions/           # d4p-downscale output
       tracker/               # training tracker CSV files and figures
       xai/                   # d4p-explain output
@@ -88,8 +88,9 @@ required and there is no other way to set it. Everything a run generates goes un
 ```
 
 `model_file` (inference, explanation) is a file name inside `outputs/models/`, and
-`saving_info.file` is a file name inside `outputs/predictions/` (or `outputs/xai/` for
-`d4p-explain`). To try a variant, create a sibling run directory with its own `run_ID`.
+`saving_info.file` is resolved under `outputs/predictions/` (or `outputs/xai/` for
+`d4p-explain`) unless it is an absolute path. To try a variant, create a sibling run
+directory with its own `run_ID`.
 
 The layout is defined in `deep4production.utils.paths` (see the
 [utilities API](../api/utils.md)).

@@ -12,7 +12,7 @@
 
 `deep4production` is a command-line library for deep learning statistical downscaling in
 production settings. Every step is driven by a YAML recipe: raw NetCDF files are turned into
-AI-ready Zarr datasets, models (CNNs, U-Nets, graph neural networks and diffusion models) are
+AI-ready Zarr datasets, models (CNNs, U-Nets and diffusion models) are
 trained on those datasets, the trained models downscale new inputs to NetCDF, and gradient
 input attribution shows which predictors a model relies on. Training is monitored with a
 built-in file-based tracker that writes loss curves, validation metrics and sample maps to

@@ -279,7 +279,7 @@ The `tracker` block works as described in the [DeepESD tutorial](deepesd.md#moni
 
 - [DeepESD](deepesd.md): the main tutorial, with `d4p-create` and the Bernoulli-gamma variant.
 - [DeepESD on multiple GPUs](deepesd_multi_gpu.md) and [DeepESD explainability](deepesd_explainability.md).
-- [GNN4CD](gnn4cd.md), [CPMGEM](cpmgem.md) and [ResDiff](resdiff.md): other model families on the same data.
+- [CPMGEM](cpmgem.md) and [ResDiff](resdiff.md): other model families on the same data.
 - Documentation: <https://deep4production.readthedocs.io/en/latest/>, in particular the data conventions page for the store layout.
 
 ## References

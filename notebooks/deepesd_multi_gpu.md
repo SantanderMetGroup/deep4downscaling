@@ -212,7 +212,7 @@ Check that the epoch line appears once per epoch, that the losses are comparable
 
 ### 3.4 Resume a run
 
-Checkpoints hold the model without the DDP wrapper, so they have the same structure as single-GPU checkpoints. To resume, set `saving_params.resume_checkpoint` to a file in `outputs/models/` (for example a periodic checkpoint written with `save_every_n_epochs`). You can resume on a different number of GPUs, or on one GPU by removing the `hardware` block; remember to adapt the learning rate.
+Checkpoints hold the model without the DDP wrapper, so they have the same structure as single-GPU checkpoints. To resume, set `saving_params.resume_checkpoint` to a file in `outputs/models/` (for example a periodic checkpoint written with `save_every_n_epochs`). You can resume on a different number of GPUs, or on one GPU by removing the `hardware` block; remember to adapt the learning rate. Only the random states of rank 0 are stored in the checkpoint, so a resumed multi-GPU run continues correctly but is not bit-identical to an uninterrupted one.
 
 ## 4. Downscale
 
@@ -280,7 +280,6 @@ For dataset and recipe errors, see the troubleshooting section of the [DeepESD t
 - [DeepESD](deepesd.md): the single-GPU tutorial and the Bernoulli-gamma variant.
 - [DeepESD with anemoi-datasets](deepesd_anemoi.md) and [DeepESD explainability](deepesd_explainability.md).
 - [CPMGEM](cpmgem.md) and [ResDiff](resdiff.md): larger diffusion models, where several GPUs shorten training most.
-- [GNN4CD](gnn4cd.md): graph neural network downscaling.
 - Documentation: <https://deep4production.readthedocs.io/en/latest/>.
 
 ## References

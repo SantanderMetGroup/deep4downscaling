@@ -1,6 +1,6 @@
 # Models
 
-Models live in `deep4production.deep.models`, organized by family (`cnn`, `unet`, `gnn`,
+Models live in `deep4production.deep.models`, organized by family (`cnn`, `unet`,
 `diffusion`). A recipe selects a model by module path and class name under
 `model_info.model_params`, and passes `kwargs` to its constructor. The checkpoint stores this
 block, so inference rebuilds the same model.
@@ -15,7 +15,7 @@ model_info:
       y_shape: [1, 128, 128]
 ```
 
-Shapes and channel numbers (`x_shape`, `y_shape`, `cond_low_channels`, `c_low`, ...) come
+Shapes and channel numbers (`x_shape`, `y_shape`, `cond_low_channels`, ...) come
 from [`d4p-inspect`](datasets.md#d4p-inspect).
 
 ## Available models
@@ -23,10 +23,8 @@ from [`d4p-inspect`](datasets.md#d4p-inspect).
 | Model | Module | Class | Called as | Trainer | Downscaler | PyDataset |
 | --- | --- | --- | --- | --- | --- | --- |
 | DeepESD | `deep4production.deep.models.cnn.deepesd` | `DeepESD` | `model(x, f)` | `Trainer` (or `DeepESDTrainer`) | `Downscaler` | `PyDataset` |
-| SMHI CNN | `deep4production.deep.models.cnn.smhi_cnn` | `SMHICNN` | `model(x)` | see note | see note | `PyDataset` |
 | U-Net | `deep4production.deep.models.unet.unet` | `UNet` | `model(x)` | see note | see note | `PyDataset` |
 | SongUNet (deterministic) | `deep4production.deep.models.unet.song_unet` | `SongUNet` | `model(x, t, cond_low, cond_high)` | `SongUNetDetTrainer` | `SongUNetDetDownscaler` | `PyDataset` |
-| GNN4CD | `deep4production.deep.models.gnn.gnn4cd` | `GNN4CD` (graph: `build_graph`) | `model(graph)` | `GNN4CDTrainer` | `GNN4CDDownscaler` | `PyDataset` |
 | ResDiff | `deep4production.deep.models.diffusion.edm_precond` | `build_edm_model` (returns `EDMPrecond` around a `SongUNet`) | `model(x, sigma, cond_low, cond_high)` | `ResDiffTrainer` | `ResDiffDownscaler` | `ResDiffPyDataset` |
 | CPMGEM | `deep4production.deep.models.unet.song_unet` | `SongUNet` | `model(x, t, cond_low, cond_high)` | `CPMGEMTrainer` | `CPMGEMDownscaler` | `PyDataset` |
 
@@ -35,15 +33,15 @@ Module paths of the trainers, downscalers and datasets are listed in
 Explainability is available for DeepESD (`Explainer`) and the deterministic SongUNet
 (`ExplainerSongUNetDet`).
 
-!!! note "SMHI CNN and U-Net"
-    `SMHICNN.forward` and `UNet.forward` take only the predictors, while the base `Trainer`
+!!! note "U-Net"
+    `UNet.forward` takes only the predictors, while the base `Trainer`
     and `Downscaler` call `model(x, f)`. No model-specific trainer or downscaler ships for
-    these models, so training them needs a subclass that overrides `model_backprop` /
+    this model, so training it needs a subclass that overrides `model_backprop` /
     `predict_batch` and `_predict_batch` (see [Add a model](../how-to/add-a-model.md)).
 
 ## Output heads
 
-DeepESD, SMHI CNN and U-Net choose their output head with `loss_function_name`:
+DeepESD and U-Net choose their output head with `loss_function_name`:
 
 | `loss_function_name` | Output | Use with |
 | --- | --- | --- |
@@ -85,29 +83,6 @@ with deep learning (DeepESD): contribution to CORDEX EUR-44, Geosci. Model Dev.,
 6747–6758, <https://doi.org/10.5194/gmd-15-6747-2022>, 2022.
 
 Recipes: `recipes/DEEPESD_MSE`, `recipes/DEEPESD_ASYM`, `recipes/DEEPESD_BG`.
-
-## SMHI CNN
-
-Dilated convolution blocks with learnable maps at the input resolution, pixel-shuffle
-blocks that increase the resolution, and a bilinear interpolation to the target grid.
-
-| Argument | Default | Meaning |
-| --- | --- | --- |
-| `x_shape`, `y_shape` | required | `(C, H, W)` of predictors and predictands |
-| `base_channels` | `50` | Channels of the convolution blocks |
-| `kernel_size` | `3` | Kernel size |
-| `dilation_rates` | `[1, 2, 4, 8, 16]` | Dilation rate of each block |
-| `dilated_layer_indices` | `[1, 2, 3, 4, 5]` | One entry per block, same length as `dilation_rates` |
-| `pixel_shuffle_blocks` | `2` | Number of pixel-shuffle blocks |
-| `pixel_shuffle_upscale_factor` | `2` | Upscale factor of each block |
-| `num_pre_maps` | `10` | Learnable pre-maps |
-| `use_post_map_on_last` | `true` | Post-map in the pixel-shuffle blocks |
-| `loss_function_name`, `output_activation` | none | Output head |
-
-Reference: Fuentes-Franco, R., Krus, K., Ivanov, M., Koenigk, T., Wang, F., and
-Aldama-Campino, A.: Pan-European high-resolution downscaling using deep learning, Journal of
-Geophysical Research: Machine Learning and Computation, 2(4), e2025JH000630,
-<https://doi.org/10.1029/2025JH000630>, 2025.
 
 ## U-Net
 
@@ -161,48 +136,6 @@ Reference: Song, Y., Sohl-Dickstein, J., Kingma, D. P., Kumar, A., Ermon, S., an
 preprint arXiv:2011.13456.
 
 Recipe: `recipes/SONG_UNET_DET_ASYM`.
-
-## GNN4CD
-
-Graph neural network on a heterogeneous graph of low- and high-resolution nodes. A GRU
-encodes the time sequence of each low node, a `GraphConv` passes it to the high nodes,
-`GATv2Conv` layers process the high-high graph and an MLP predicts the outputs. Grids do not
-need to be regular (`transform_to_2D: false`).
-
-| Argument | Default | Meaning |
-| --- | --- | --- |
-| `c_low` | required | Features per low node (predictor variables) |
-| `c_rnn_out` | required | Hidden size of the GRU |
-| `pred_dim` | `1` | Output variables per high node |
-| `c_high` | none | Static features per high node (forcings); none uses one dummy channel |
-| `channels_downscaler_low_in` | `128` | Features of each low node fed to the `GraphConv` |
-| `num_lagged_predictors` | `1` | Lagged steps; must match `data.predictors.num_lagged` |
-| `num_layers_rnn` | `2` | GRU layers |
-| `channels_downscaler_out` | `64` | Output channels of the `GraphConv` |
-| `channels_downscaler_base` | `64` | Channels per attention head of the `GATv2Conv` layers |
-
-The graph is built by `build_graph`, referenced in the `graph` block of the training recipe.
-The trainer saves its edges to `outputs/aux_files/edge_index.pt`; `GNN4CDTrainer` loads them
-from `d4p_trainer.kwargs.edge_index_path` and the inference recipe reuses them with
-`graph: {path: edge_index.pt}`. Batch size must be 1.
-
-```yaml
-graph:
-  name: build_graph
-  module: deep4production.deep.models.gnn.gnn4cd
-  kwargs:
-    data_high: path/to/y.zarr                 # coordinates of the high nodes
-    data_low: path/to/x.zarr                  # coordinates of the low nodes
-    nearest_neighbours_high_to_high: 8        # default 8, distinct, bidirectional edges
-    nearest_neighbours_low_to_high: 9         # default 9
-```
-
-Reference: Blasone, V., Coppola, E., Sanguinetti, G., Arora, V., Di Gioia, S., and
-Bortolussi, L. (2025). Graph neural networks for hourly precipitation projections at the
-convection permitting scale with a novel hybrid imperfect framework. Environmental Data
-Science, 4, e47.
-
-Recipe: `recipes/GNN4CD`.
 
 ## ResDiff (EDMPrecond)
 

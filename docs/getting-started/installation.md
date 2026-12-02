@@ -5,7 +5,7 @@
 - Python 3.12 or later
 - A working PyTorch installation (CPU or CUDA)
 
-The library depends on common scientific Python packages: `torch`, `torch-geometric`, `numpy`, `xarray`, `pandas`, `zarr` (version 2, `<=2.18.7`), `numcodecs`, `netcdf4`, `cftime`, `scipy`, `scikit-learn`, `matplotlib`, `cartopy` and `pyyaml`. See `pyproject.toml` for the version ranges.
+The library depends on common scientific Python packages: `torch`, `numpy`, `xarray`, `pandas`, `zarr` (version 2, `<=2.18.7`), `numcodecs`, `netcdf4`, `cftime`, `scipy`, `matplotlib`, `cartopy` and `pyyaml`. See `pyproject.toml` for the version ranges.
 
 | Name | Value |
 | --- | --- |
@@ -81,8 +81,6 @@ pip install ".[anemoi]"
 ```bash
 pip install torch --index-url https://download.pytorch.org/whl/cu118
 ```
-
-`torch-geometric` (used by GNN4CD) must be compatible with the installed PyTorch version.
 
 ## Verify the installation
 

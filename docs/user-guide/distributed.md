@@ -86,7 +86,11 @@ device, every process trains on its own, as a separate single-process run.
 | ResDiff residual cache | written by rank 0 | read after a barrier |
 
 Forward, backward, validation and metric passes run on every rank. Checkpoints store the
-unwrapped model, so their keys have no `module.` prefix and load on a single device.
+unwrapped model, so their keys have no `module.` prefix and load on a single device. The
+random states stored for resuming (`resume_state`) are those of rank 0: on resume, rank 0
+restores them and the other ranks keep their own, so a resumed multi-GPU run is a valid
+continuation but not bit-identical to an uninterrupted one (see
+[Resuming](training.md#resuming)).
 
 ## Related
 

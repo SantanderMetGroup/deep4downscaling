@@ -66,12 +66,14 @@ explain_params:
 | `run_ID`, `output_dir` | yes | | Run directory, the same as in training |
 | `input_data` | yes | | Predictors, as in [Inference](inference.md#input_data-and-forcing_data) |
 | `model_file` | yes | | Checkpoint file name in `id_dir/outputs/models/` |
-| `saving_info` | yes | | `file` (required, written to `outputs/xai/`) and optional `template` |
+| `saving_info` | yes | | `file` (required) and optional `template`. A relative `file` is written under `id_dir/outputs/xai/`, an absolute path is used as it is; missing folders are created |
 | `forcing_data` | no | none | Forcings, when the model uses them |
-| `graph` | no | none | Graph of graph models |
 | `ensemble_size` | no | `1` | Passed to the downscaler; not used by the attribution |
 | `d4p_explainer` | no | `Explainer` | Explainer class (`module`, `name`, `kwargs`) |
 | `explain_params` | no | `{}` | Keyword arguments of `explain()` |
+
+As in [Inference](inference.md#recipe-keys), a non-empty `graph` key is rejected with
+`ValueError`.
 
 ### Explainer classes
 
@@ -116,7 +118,7 @@ the gradient stays in operator space.
 
 ## Output
 
-One NetCDF file at `id_dir/outputs/xai/<saving_info.file>`. Dimensions are `time`, `var_x`
+One NetCDF file at `id_dir/outputs/xai/<saving_info.file>` (or at `saving_info.file` when it is an absolute path). Dimensions are `time`, `var_x`
 (predictor channels) and the predictor grid (`y_x`, `x_x` for 2D predictors, `gridpoint_x`
 otherwise); predictor latitudes and longitudes are attached when available.
 

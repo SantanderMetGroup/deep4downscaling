@@ -440,7 +440,7 @@ With `tracker: {}`, the tracker writes `resdiff/outputs/tracker/losses.csv` at t
 
 - [CPMGEM](cpmgem.md): direct (single-stage) diffusion downscaling.
 - [DeepESD explainability](deepesd_explainability.md): explain the deterministic SongUNet regressor with `ExplainerSongUNetDet`.
-- [DeepESD](deepesd.md) and [GNN4CD](gnn4cd.md): deterministic baselines.
+- [DeepESD](deepesd.md): deterministic baseline.
 - [DeepESD on multiple GPUs](deepesd_multi_gpu.md): the `hardware` block applies to both stages.
 - Documentation: <https://deep4production.readthedocs.io/en/latest/>.
 

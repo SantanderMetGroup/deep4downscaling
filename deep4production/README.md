@@ -32,8 +32,8 @@ ______________________________________________________________________
 
 - `datasets/`: conversion of NetCDF climate data into d4p Zarr v2 stores.
 - `pydatasets/`: PyTorch datasets that read the stores and serve training samples (base, ResDiff residuals, multi-source pooling).
-- `trainers/`: the base training loop and model-specific trainers (DeepESD, GNN4CD, CPMGEM, ResDiff, deterministic SongUNet).
-- `downscalers/`: inference with a trained model, with model-specific downscalers (GNN4CD, CPMGEM, ResDiff, deterministic SongUNet).
+- `trainers/`: the base training loop and model-specific trainers (DeepESD, CPMGEM, ResDiff, deterministic SongUNet).
+- `downscalers/`: inference with a trained model, with model-specific downscalers (CPMGEM, ResDiff, deterministic SongUNet).
 - `explainers/`: gradient-based input attribution (saliency) of trained deterministic models, used by `d4p-explain`.
 
 Recipes select these classes by module and class name, so the names are part of the recipe interface.
@@ -42,7 +42,7 @@ ______________________________________________________________________
 
 ### Deep learning (`deep/`)
 
-- `models/`: neural network architectures by family (`cnn/`, `unet/`, `gnn/`, `diffusion/`) and the shared `blocks.py`.
+- `models/`: neural network architectures by family (`cnn/`, `unet/`, `diffusion/`) and the shared `blocks.py`.
 - `loss/`: loss functions (regression, NLL, asymmetric, CRPS, classification, diffusion).
 - `preprocessing/`: `InputNormalizer`, applied to tensors on the model's device.
 - `postprocessors.py`: functions applied by the downscaler to the model output.

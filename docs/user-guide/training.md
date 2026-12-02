@@ -8,7 +8,7 @@ d4p-train train.yaml
 (by default `deep4production.core.trainers.trainer.Trainer`) and runs:
 
 1. `get_pydatasets()`: the training and validation datasets (`PyDataset` by default);
-2. `get_dataloaders()`: the PyTorch (or PyTorch Geometric) data loaders;
+2. `get_dataloaders()`: the PyTorch data loaders;
 3. `train()`: the training loop, which writes checkpoints to `id_dir/outputs/models/`.
 
 Ready-to-copy recipes are in `recipes/<MODEL>/train.yaml`. This page describes every block
@@ -94,7 +94,6 @@ tracker:
 | `run_ID` | yes | | Name of the run directory |
 | `output_dir` | yes | | Parent folder of the run directory (`id_dir = output_dir/run_ID`) |
 | `overwrite` | no | `false` | Train even if `outputs/models/` already holds a checkpoint of `model_save_name` |
-| `graph` | no | none | Graph builder of graph models (`module`, `name`, `kwargs`), see [GNN4CD](models.md#gnn4cd) |
 | `d4p_trainer` | no | base `Trainer` | Trainer class, see [Model-specific classes](#model-specific-classes) |
 | `d4p_pydataset` | no | `PyDataset` | Training dataset class, see [Model-specific classes](#model-specific-classes) |
 | `hardware` | no | single process | Multi-GPU settings, see [Distributed training](distributed.md) |
@@ -108,6 +107,9 @@ training resumes; `overwrite: true` is not needed for that.
 
 A recipe with an `Mlflow` block is rejected: MLflow is not supported any more. Use the
 [`tracker`](tracker.md) block.
+
+A recipe with a non-empty `graph` key is rejected with `ValueError`: graph models were removed
+(see the [Migration guide](../migration.md)). An empty `graph:` line is accepted.
 
 ## `data`
 
@@ -147,8 +149,7 @@ store contributes no samples. Use [`sources`](#multi-source-training) for that.
 Forcings have no `paths`: they are read from the predictand stores, on the predictand grid.
 The base trainer passes them to the model as `model(x, f)`; without forcings `f` is a tensor
 of zeros with the shape of `y`. How a model uses them depends on its class (an extra input
-for DeepESD with `f_shape`, `cond_high` for SongUNet, high-resolution node features for
-GNN4CD).
+for DeepESD with `f_shape`, `cond_high` for SongUNet).
 
 `num_lagged` on the predictand block is read and stored in the checkpoint metadata, but no
 dataset uses it.
@@ -317,7 +318,7 @@ checkpoint. See [Models](models.md) and [Losses](losses.md).
 | `scheduler_params` | none | Learning-rate scheduler, see below |
 | `patience_early_stopping` | none (disabled) | Stop after this many epochs without a lower validation loss |
 | `grad_clip` | none | Maximum L2 norm of the gradients |
-| `ema_decay` | none | Keep an exponential moving average of the weights with this decay; checkpoints hold the EMA weights |
+| `ema_decay` | none | Keep an exponential moving average of the weights with this decay; checkpoints hold the EMA weights (and the raw training weights in `resume_state`) |
 | `amp` | `false` | Mixed precision on CUDA: bfloat16 if the GPU supports it, otherwise float16 with a `GradScaler` |
 | `compile` | `false` | `torch.compile` the model: `true` (mode `default`) or a mode name (`reduce-overhead`, `max-autotune`) |
 | `ddp_find_unused_parameters` | `false` | Passed to `DistributedDataParallel` |
@@ -325,8 +326,6 @@ checkpoint. See [Models](models.md) and [Losses](losses.md).
 | `kwargs` | `{}` | Extra keyword arguments of the trainer's `model_backprop` (for example `noise_params` of the diffusion trainers, `members` of `DeepESDTrainer`) |
 | `patching` | none | Patch-based training, `SongUNetDetTrainer` and `ResDiffTrainer` only |
 | `pad_to_multiple` | none | Reflection padding of the predictand grid, `SongUNetDetTrainer` and `ResDiffTrainer` only |
-
-The GNN4CD trainer does not use `amp`.
 
 #### Scheduler
 
@@ -386,8 +385,8 @@ metrics is the expected value of the predicted distribution, in the normalized m
 `p * (shape * scale + threshold)` for the Bernoulli-gamma.
 
 Metrics need a `validation_period`, and trainers that override `model_backprop` must also
-override `predict_batch` (`SongUNetDetTrainer` does; `DeepESDTrainer`, `GNN4CDTrainer`,
-`CPMGEMTrainer` and `ResDiffTrainer` do not, and raise `NotImplementedError`).
+override `predict_batch` (`SongUNetDetTrainer` does; `DeepESDTrainer`, `CPMGEMTrainer` and
+`ResDiffTrainer` do not, and raise `NotImplementedError`).
 
 #### Patching and padding (SongUNet-based trainers)
 
@@ -416,10 +415,8 @@ passed to the constructor.
 
 ```yaml
 d4p_trainer:
-  name: GNN4CDTrainer
-  module: deep4production.core.trainers.trainer_gnn4cd
-  kwargs:
-    edge_index_path: path/to/your/project/GNN4CD/outputs/aux_files/edge_index.pt
+  name: ResDiffTrainer
+  module: deep4production.core.trainers.trainer_resdiff
 
 d4p_pydataset:
   name: ResDiffPyDataset
@@ -433,7 +430,6 @@ d4p_pydataset:
 | `Trainer` | `deep4production.core.trainers.trainer` | Default. Calls `model(x, f)` |
 | `DeepESDTrainer` | `deep4production.core.trainers.trainer_deepesd` | Runs `members` forward passes per batch (`training_params.kwargs.members`, default 2) and passes the stacked `(B, M, C, ...)` output to the loss |
 | `SongUNetDetTrainer` | `deep4production.core.trainers.trainer_song_unet_det` | Deterministic SongUNet: `model(x=0, t=0, cond_low=x, cond_high=f)`; optional patching and padding |
-| `GNN4CDTrainer` | `deep4production.core.trainers.trainer_gnn4cd` | GNN4CD on a static graph; `kwargs.edge_index_path` required; batch size 1 |
 | `CPMGEMTrainer` | `deep4production.core.trainers.trainer_cpmgem` | Sub-VP SDE diffusion; `training_params.kwargs.noise_params` (`beta_min`, `beta_max`, `t_min` default 1e-5) |
 | `ResDiffTrainer` | `deep4production.core.trainers.trainer_resdiff` | EDM residual diffusion; `training_params.kwargs.noise_params` (`P_mean`, `P_std`, `sigma_min`, `sigma_max`); needs `ResDiffPyDataset` |
 | `PyDataset` | `deep4production.core.pydatasets.pydataset` | Default dataset, returns `(x, y, f)` |
@@ -462,7 +458,7 @@ See [Models](models.md) for which classes each model needs, and
 | `outputs/models/<name>_step<n>.pt` | When `save_every_n_steps` optimizer steps have passed since the last one; `n` is the global step |
 | `outputs/models/<name>_metrics.csv` | Every epoch, with training-time metrics |
 | `outputs/models/modelPlaceholder_monitor.pt` | First tracker diagnostic epoch (used to build the downscaler of the tracker) |
-| `outputs/aux_files/` | Graph edges (`edge_index.pt`), Asym Gamma parameters, residual caches |
+| `outputs/aux_files/` | Asym Gamma parameters, residual caches |
 | `outputs/tracker/` | Tracker CSV files and figures, see [Training tracker](tracker.md) |
 | `outputs/logs/train.log` | Log of the run, see [Logging](logging.md) |
 
@@ -477,9 +473,41 @@ A checkpoint is a dictionary saved with `torch.save`:
 | `optimizer_state_dict`, `scheduler_state_dict` | Optimizer and scheduler states |
 | `metadata` | `model_params` and `loss_params` (with `module`, `name`, `kwargs`), variables, grid sizes and coordinates, lags, operators, resolved normalizers, forcings and model-specific entries (noise parameters, patching, padding, regressor path) |
 | `metrics_history` | Per-epoch metric rows, only with training-time metrics |
+| `resume_state` | What a resumed run needs to continue exactly, see [Resuming](#resuming): raw training weights (only with `ema_decay`), `GradScaler` state, loss state, counters and random states |
 
 `deep4production.deep.utils.load_model` rebuilds the model from `metadata["model_params"]`;
-the downscaler uses it.
+the downscaler uses it. It ignores `resume_state`.
+
+## Resuming
+
+Set `saving_params.resume_checkpoint` to a checkpoint file in `outputs/models/` and run the
+same recipe again. Training continues at the epoch after the one stored in the checkpoint.
+Step-by-step guide: [Resume training](../how-to/resume-training.md).
+
+The run continues from the state at the end of the checkpoint epoch. It restores:
+
+- the model weights, optimizer and scheduler; with `ema_decay`, both the EMA weights and the
+  raw training weights;
+- the `GradScaler` state (float16 `amp`);
+- the state of losses that change during training (`DWAWeightedMseLoss`). Other loss
+  settings, such as the weights of `WeightedMseLoss`, are always taken from the recipe;
+- the loss history, best validation loss, early-stopping and constraint counters, the
+  checkpoint cadence of `save_every_n_epochs` / `save_every_n_steps`, and, with
+  training-time metrics, the metrics history and the best epoch (`metadata["selection"]`);
+- the Python, NumPy, PyTorch and CUDA random states.
+
+A resumed run gives exactly the same results as a run that never stopped when it runs in a
+single process with `dataloader.num_workers: 0` (or `persistent_workers: false`). It is a
+valid continuation, but not bit-identical, with persistent data loader workers (the default
+when `num_workers > 0`), with several GPUs (only the random states of rank 0 are stored) or
+on GPU with non-deterministic kernels.
+
+Checkpoints written by earlier versions have no `resume_state`. They still resume as before
+(counters derived from the loss history, random states not restored and, with `ema_decay`,
+training continues from the EMA weights), and one warning lists what cannot be restored.
+
+With `ema_decay`, every checkpoint is larger by one copy of the model weights (the raw
+training weights in `resume_state`).
 
 ## Related
 

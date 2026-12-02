@@ -12,7 +12,7 @@ that holds the run's recipes and launch scripts (``train.yaml``, ``inference.yam
       train.yaml  inference.yaml  train.sh  inference.sh
       outputs/
         models/        # checkpoints (.pt, metadata embedded)
-        aux_files/     # caches (residuals, graphs, ...)
+        aux_files/     # caches (residuals, ...)
         predictions/   # downscaled NetCDF output
         tracker/       # d4p-tracker figures + CSV
         xai/           # d4p-explain input-attribution maps

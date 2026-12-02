@@ -5,7 +5,7 @@ in `deep4production.core`.
 
 ## Contents
 
-- `models/`: neural network architectures, by family (`cnn/`, `unet/`, `gnn/`,
+- `models/`: neural network architectures, by family (`cnn/`, `unet/`,
   `diffusion/`) plus the shared `blocks.py`. See `models/README.md`.
 - `loss/`: loss functions (regression, NLL, asymmetric, CRPS, classification,
   diffusion). See `loss/README.md`.
@@ -22,5 +22,5 @@ in `deep4production.core`.
 - `schedulers.py`: learning-rate lambdas for `LambdaLR` (`rampup_expdecay`),
   referenced from the `scheduler_params` block of training recipes.
 
-Models, losses, schedulers and graph builders are referenced in YAML recipes by
+Models, losses and schedulers are referenced in YAML recipes by
 `module` and `name` and imported dynamically.

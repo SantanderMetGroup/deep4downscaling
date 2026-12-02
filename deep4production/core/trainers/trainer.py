@@ -19,8 +19,9 @@ import inspect
 import logging
 import math
 import os
+import random
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field
 from functools import partial
 from typing import Any
@@ -32,7 +33,6 @@ from torch.nn.parallel import DistributedDataParallel as DDP
 from torch.utils.data import DataLoader as TorchDataLoader
 from torch.utils.data import Dataset, Subset
 from torch.utils.data.distributed import DistributedSampler
-from torch_geometric.loader import DataLoader as PyGDataLoader
 
 from deep4production.core.pydatasets.pydataset_multi import (
     MultiSourceDataset,
@@ -111,7 +111,8 @@ class _TrainingState:
 
     epoch_ref : int, optional
         Epoch of the last periodic (``save_every_n_epochs``) checkpoint, or the
-        epoch of the resumed checkpoint. By default 0.
+        epoch of the resumed checkpoint when it has no ``resume_state``.
+        By default 0.
 
     step_ref : int, optional
         Step of the last periodic (``save_every_n_steps``) checkpoint.
@@ -172,6 +173,86 @@ def _steps_on_metric(scheduler: torch.optim.lr_scheduler.LRScheduler) -> bool:
     return isinstance(scheduler, torch.optim.lr_scheduler.ReduceLROnPlateau)
 
 
+def _collect_rng_state() -> dict:
+    """
+    Collect the states of the global random number generators.
+
+    Returns
+    -------
+    dict
+        ``python`` (``random.getstate()``), ``numpy`` (``np.random.get_state()``),
+        ``torch`` (``torch.get_rng_state()``) and ``cuda``
+        (``torch.cuda.get_rng_state_all()``, or None when CUDA is not available).
+    """
+    return {
+        "python": random.getstate(),
+        "numpy": np.random.get_state(),
+        "torch": torch.get_rng_state(),
+        "cuda": torch.cuda.get_rng_state_all() if torch.cuda.is_available() else None,
+    }
+
+
+def _restore_rng_state(rng: dict) -> None:
+    """
+    Set the global random number generators to the states of ``_collect_rng_state``.
+
+    Parameters
+    ----------
+    rng : dict
+        States returned by ``_collect_rng_state``. The CUDA states are only set
+        when ``rng["cuda"]`` is not None.
+
+    Returns
+    -------
+    None
+    """
+    random.setstate(rng["python"])
+    np.random.set_state(rng["numpy"])
+    torch.set_rng_state(rng["torch"])
+    if rng["cuda"] is not None:
+        torch.cuda.set_rng_state_all(rng["cuda"])
+
+
+def _cuda_rng_matches(cuda_states: list[torch.Tensor] | None) -> bool:
+    """
+    Check whether stored CUDA random states fit the CUDA devices of this process.
+
+    Parameters
+    ----------
+    cuda_states : list[torch.Tensor] or None
+        CUDA states stored by ``_collect_rng_state``.
+
+    Returns
+    -------
+    bool
+        True when CUDA is not available and nothing was stored, or when one
+        state was stored per visible CUDA device.
+    """
+    if not torch.cuda.is_available():
+        return cuda_states is None
+    return cuda_states is not None and len(cuda_states) == torch.cuda.device_count()
+
+
+@contextlib.contextmanager
+def _preserved_rng_state() -> Iterator[None]:
+    """
+    Restore the global random number generators when the block ends.
+
+    Code run inside the block (e.g. the tracker diagnostics, which may sample)
+    does not shift the random streams of the training.
+
+    Returns
+    -------
+    Iterator[None]
+        Context manager.
+    """
+    rng = _collect_rng_state()
+    try:
+        yield
+    finally:
+        _restore_rng_state(rng)
+
+
 class Trainer:
     """
     Base trainer: builds every training component from a recipe and trains the model.
@@ -194,10 +275,6 @@ class Trainer:
     model_info : dict
         The ``model_info`` block of the recipe, with ``model_params``,
         ``loss_params``, ``saving_params`` and ``training_params``.
-
-    graph : dict, optional
-        Graph builder (``module``, ``name``, ``kwargs``) for graph models. The
-        built edge index is saved to the auxiliary folder. By default None.
 
     d4dpy : dict, optional
         Custom pydataset class (``module``, ``name``, ``kwargs``). When not
@@ -232,7 +309,6 @@ class Trainer:
         dataloader: dict,
         id_dir: str,
         model_info: dict,
-        graph: dict | None = None,
         d4dpy: dict | None = None,
         tracker: dict | None = None,
         normalizer_info_x: dict | None = None,
@@ -249,7 +325,6 @@ class Trainer:
         self.data = data
         self.dataloader = dataloader
         self.model_info = model_info
-        self.graph = graph
         self.saving_params = model_info["saving_params"]
         self.loss_params = model_info["loss_params"]
         self.model_params = model_info["model_params"]
@@ -272,7 +347,6 @@ class Trainer:
         self.aux_dir = aux_dir_for(id_dir)
 
         self.kwargs_training = self.training_params.get("kwargs", {})
-        self.graph_loc = self._save_graph(graph)
 
         self.loss_function = self._build_from_recipe(self.loss_params, "Loss")
         self.model_save_name = model_info["saving_params"]["model_save_name"]
@@ -436,7 +510,7 @@ class Trainer:
         Returns
         -------
         TorchDataLoader
-            Training data loader (a PyTorch Geometric loader for graph models).
+            Training data loader.
 
         TorchDataLoader or None
             Validation data loader, or None without validation.
@@ -447,16 +521,15 @@ class Trainer:
         which also takes over the shuffling.
         """
         kwargs_dataloader = self._dataloader_kwargs()
-        loader_class = PyGDataLoader if self.graph is not None else TorchDataLoader
         if self._distributed:
             return self._get_distributed_dataloaders(
-                loader_class, train_dataset, valid_dataset, kwargs_dataloader
+                train_dataset, valid_dataset, kwargs_dataloader
             )
 
-        train_dataloader = loader_class(train_dataset, **kwargs_dataloader)
+        train_dataloader = TorchDataLoader(train_dataset, **kwargs_dataloader)
         valid_dataloader = None
         if valid_dataset is not None:
-            valid_dataloader = loader_class(valid_dataset, **kwargs_dataloader)
+            valid_dataloader = TorchDataLoader(valid_dataset, **kwargs_dataloader)
         logger.info("Dataloaders ready")
         return train_dataloader, valid_dataloader
 
@@ -695,7 +768,17 @@ class Trainer:
         continues at the next epoch, and nothing is trained when that epoch is
         already ``num_epochs``. Before the first epoch the monitor is told the
         first epoch of the run (``on_training_start``), so the tracker removes
-        the metric rows of the epochs that are trained again.
+        the metric rows and the snapshot folders of the epochs that are trained
+        again.
+
+        Every checkpoint also stores a ``resume_state`` (see
+        ``_collect_resume_state``), so that a run resumed from it continues as
+        if it had not stopped: same weights, optimizer, scheduler, GradScaler,
+        loss state, counters and random number generators at the start of the
+        next epoch. The random states are restored right before the epoch
+        loop, after everything that draws random numbers during the set-up.
+        The tracker diagnostics run with the random states saved and restored
+        around them, so they do not shift the training random streams.
         """
         if kwargs is None:
             kwargs = {}
@@ -712,16 +795,18 @@ class Trainer:
         optimizer = torch.optim.Adam(model.parameters(), **optimizer_params)
         state = _TrainingState(current_lr=optimizer_params["lr"])
         scheduler = self._build_scheduler(training_params, optimizer)
-        self._resume_from_checkpoint(
-            saving_params, model, optimizer, scheduler, state, metric_setup
-        )
-        # The tracker drops the metric rows of the epochs trained again.
-        self.monitor.on_training_start(state.epoch_init)
 
         # EMA is built on the unwrapped module so its keys have no DDP prefix.
         ema = None
         if ema_decay is not None:
             ema = EMA(unwrap_model(model), decay=ema_decay, device=device)
+
+        resumed_rng = self._resume_from_checkpoint(
+            saving_params, model, optimizer, scheduler, ema, loss_function, state,
+            metric_setup, metadata,
+        )
+        # The tracker drops the metric rows and folders of the epochs trained again.
+        self.monitor.on_training_start(state.epoch_init)
 
         self._log_training_start(num_epochs, device)
         if state.epoch_init > 0 and state.epoch_init >= num_epochs and self._is_main:
@@ -731,6 +816,9 @@ class Trainer:
                 state.epoch_init,
                 num_epochs,
             )
+        # Restored last, after everything that draws random numbers in the set-up.
+        if resumed_rng is not None:
+            _restore_rng_state(resumed_rng)
         for epoch in range(state.epoch_init, num_epochs):
             epoch_start = time.time()
             self._set_sampler_epoch(train_data, epoch)
@@ -788,18 +876,21 @@ class Trainer:
                 metric_setup,
             )
             log_msg += self._save_checkpoints(
-                kwargs_save, ema, saving_params, valid_data, state, epoch, is_best
+                kwargs_save, ema, loss_function, saving_params, valid_data, state,
+                epoch, is_best,
             )
             # Other ranks wait until rank 0 has written the checkpoints.
             barrier()
 
-            self.monitor.maybe_log_diagnostics(
-                epoch=epoch,
-                vars=self.metadata_dict["vars_y"],
-                tgt=getattr(self, "tgt_monitor", None),
-                predict=lambda: self._monitor_predict(model, kwargs_save),
-                to_model_space=self._to_model_space,
-            )
+            # The diagnostics may sample: they must not shift the training RNG.
+            with _preserved_rng_state():
+                self.monitor.maybe_log_diagnostics(
+                    epoch=epoch,
+                    vars=self.metadata_dict["vars_y"],
+                    tgt=getattr(self, "tgt_monitor", None),
+                    predict=lambda: self._monitor_predict(model, kwargs_save),
+                    to_model_space=self._to_model_space,
+                )
 
             if self._is_main:
                 logger.info("%s", log_msg)
@@ -928,33 +1019,6 @@ class Trainer:
                 amp_dtype,
                 "on" if self._scaler else "off",
             )
-
-    def _save_graph(self, graph: dict | None) -> dict | None:
-        """
-        Build the graph of a graph model and save its edge index.
-
-        Parameters
-        ----------
-        graph : dict or None
-            Graph builder (``module``, ``name``, ``kwargs``), or None.
-
-        Returns
-        -------
-        dict or None
-            ``{"path": "edge_index.pt"}`` (relative to the auxiliary folder), or
-            None without graph.
-        """
-        if graph is None:
-            return None
-        edge_index = get_func_from_string(
-            module_string=graph["module"],
-            func_string=graph["name"],
-            kwargs=graph.get("kwargs", None),
-        )
-        graph_loc = {"path": "edge_index.pt"}
-        torch.save(edge_index, f"{self.aux_dir}/{graph_loc['path']}")
-        logger.info("Graph ready: function %s from %s", graph["name"], graph["module"])
-        return graph_loc
 
     @staticmethod
     def _build_from_recipe(params: dict, label: str) -> Any:
@@ -1318,7 +1382,6 @@ class Trainer:
 
     def _get_distributed_dataloaders(
         self,
-        loader_class: type,
         train_dataset: Dataset,
         valid_dataset: Dataset | None,
         kwargs_dataloader: dict,
@@ -1328,9 +1391,6 @@ class Trainer:
 
         Parameters
         ----------
-        loader_class : type
-            Data loader class (PyTorch or PyTorch Geometric).
-
         train_dataset : Dataset
             Training pydataset.
 
@@ -1363,7 +1423,7 @@ class Trainer:
         )
         kwargs_dataloader["sampler"] = train_sampler
         kwargs_dataloader["shuffle"] = False
-        train_dataloader = loader_class(train_dataset, **kwargs_dataloader)
+        train_dataloader = TorchDataLoader(train_dataset, **kwargs_dataloader)
         valid_dataloader = None
         if valid_dataset is not None:
             valid_kwargs = {**kwargs_dataloader}
@@ -1374,7 +1434,7 @@ class Trainer:
                 shuffle=False,
                 drop_last=False,
             )
-            valid_dataloader = loader_class(valid_dataset, **valid_kwargs)
+            valid_dataloader = TorchDataLoader(valid_dataset, **valid_kwargs)
         if self._is_main:
             logger.info("Dataloaders ready (DDP: world_size=%d)", self._world_size)
         return train_dataloader, valid_dataloader
@@ -1758,11 +1818,10 @@ class Trainer:
                 shuffle=False,
                 drop_last=False,
             )
-        loader_class = PyGDataLoader if self.graph is not None else TorchDataLoader
         logger.info(
             "Training-time metrics: scoring %d fixed training samples per epoch", len(idx)
         )
-        return loader_class(subset, **kwargs)
+        return TorchDataLoader(subset, **kwargs)
 
     def _build_scheduler(
         self, training_params: dict, optimizer: torch.optim.Optimizer
@@ -1815,9 +1874,12 @@ class Trainer:
         model: torch.nn.Module,
         optimizer: torch.optim.Optimizer,
         scheduler: torch.optim.lr_scheduler.LRScheduler | None,
+        ema: EMA | None,
+        loss_function: Callable,
         state: _TrainingState,
         metric_setup: _MetricsSetup,
-    ) -> None:
+        metadata: dict | None,
+    ) -> dict | None:
         """
         Restore the model, optimizer, scheduler and training state from ``resume_checkpoint``.
 
@@ -1837,8 +1899,113 @@ class Trainer:
         scheduler : torch.optim.lr_scheduler.LRScheduler or None
             Scheduler to restore.
 
+        ema : EMA or None
+            EMA of the weights. Its shadow weights are set to the top-level
+            ``model_state_dict`` of the checkpoint.
+
+        loss_function : Callable
+            Loss function, whose state is restored when it is an ``nn.Module``.
+
         state : _TrainingState
             Training state, updated in place.
+
+        metric_setup : _MetricsSetup
+            Training-time metrics of the run.
+
+        metadata : dict or None
+            Checkpoint metadata of this run. With training-time metrics, the
+            ``selection`` of the checkpoint metadata is copied into it
+            (modified in place).
+
+        Returns
+        -------
+        dict or None
+            Random states to restore right before the first epoch (see
+            ``_collect_rng_state``), on rank 0 only. None when nothing is
+            resumed, on the other ranks, or when the checkpoint has no random
+            states.
+
+        Notes
+        -----
+        A missing checkpoint file only logs a warning, and training starts from
+        scratch. Checkpoints are written at the end of an epoch, so training
+        continues at the epoch after the stored ``epoch``.
+
+        The training weights, the GradScaler and loss states and the counters
+        (early stopping, constraints, checkpoint cadence, logged learning rate)
+        come from the ``resume_state`` of the checkpoint. With EMA, the
+        top-level ``model_state_dict`` holds the EMA weights and
+        ``resume_state["model_state_dict"]`` the raw training weights. A
+        checkpoint without ``resume_state`` resumes as before it existed: the
+        top-level weights are both the training and the EMA weights, the
+        counters are derived from the loss history (``_restore_history``),
+        ``epoch_ref`` and ``step_ref`` are the epoch and step of the checkpoint,
+        and the random states are not restored. One warning lists what could
+        not be restored (``_warn_resume_gaps``).
+        """
+        if saving_params.get("resume_checkpoint", None) is None:
+            return None
+        path_checkpoint = f"{self.model_dir}/{saving_params['resume_checkpoint']}"
+        if not os.path.exists(path_checkpoint):
+            if self._is_main:
+                logger.warning(
+                    "Checkpoint specified for resuming training not found at %s; "
+                    "starting from scratch.",
+                    path_checkpoint,
+                )
+            return None
+
+        if self._is_main:
+            logger.info("Resuming training from checkpoint: %s", path_checkpoint)
+        checkpoint = resume_model(
+            path=path_checkpoint,
+            model=unwrap_model(model),
+            optimizer=optimizer,
+            scheduler=scheduler,
+        )
+        # The top-level weights are the EMA weights when the checkpoint has EMA.
+        if ema is not None:
+            ema.load_shadow(dict(unwrap_model(model).named_parameters()))
+        state.epoch_ref = checkpoint["epoch"]
+        state.epoch_init = checkpoint["epoch"] + 1
+        state.step_ref = state.global_step = checkpoint["global_step"]
+        self._restore_history(state, checkpoint, metric_setup)
+        stored_selection = (checkpoint.get("metadata") or {}).get("selection")
+        if metric_setup.metrics and metadata is not None and stored_selection is not None:
+            metadata["selection"] = stored_selection
+
+        resume_state = checkpoint.get("resume_state")
+        missing = self._restore_resume_state(
+            resume_state or {}, model, ema, loss_function, state
+        )
+        rng, missing_rng = self._resumable_rng_state((resume_state or {}).get("rng"))
+        self._warn_resume_gaps(
+            path_checkpoint, resume_state is not None, missing + missing_rng
+        )
+        if self._is_main:
+            logger.info(
+                "Resume training: checkpoint=%s last completed epoch=%d "
+                "global_step=%d; continuing at epoch %d",
+                path_checkpoint,
+                checkpoint["epoch"],
+                state.global_step,
+                state.epoch_init,
+            )
+        return rng
+
+    def _restore_history(
+        self, state: _TrainingState, checkpoint: dict, metric_setup: _MetricsSetup
+    ) -> None:
+        """
+        Restore the loss and metrics history, the best validation loss and the counters.
+
+        Parameters
+        ----------
+        state : _TrainingState
+            Training state, updated in place. ``epoch_init`` must be set.
+
+        checkpoint : dict
+            Checkpoint returned by ``resume_model``.
 
         metric_setup : _MetricsSetup
             Training-time metrics of the run.
@@ -1849,11 +2016,6 @@ class Trainer:
 
         Notes
         -----
-        A missing checkpoint file only logs a warning, and training starts from
-        scratch. Checkpoints are written at the end of an epoch, so training
-        continues at the epoch after the stored ``epoch``; ``epoch_ref`` keeps the
-        stored epoch for the cadence of ``save_every_n_epochs``.
-
         Checkpoints store the loss of every epoch and the best validation loss
         (``best_val_loss``). Older checkpoints kept only the last 100 losses and
         no ``best_val_loss``: their lists are padded at the front with NaN so
@@ -1863,29 +2025,6 @@ class Trainer:
         training-time metrics, ``_restore_metrics_state`` then sets both from
         the stored metrics history.
         """
-        if saving_params.get("resume_checkpoint", None) is None:
-            return
-        path_checkpoint = f"{self.model_dir}/{saving_params['resume_checkpoint']}"
-        if not os.path.exists(path_checkpoint):
-            if self._is_main:
-                logger.warning(
-                    "Checkpoint specified for resuming training not found at %s; "
-                    "starting from scratch.",
-                    path_checkpoint,
-                )
-            return
-
-        if self._is_main:
-            logger.info("Resuming training from checkpoint: %s", path_checkpoint)
-        checkpoint = resume_model(
-            path=path_checkpoint,
-            model=unwrap_model(model),
-            optimizer=optimizer,
-            scheduler=scheduler,
-        )
-        state.epoch_ref = checkpoint["epoch"]
-        state.epoch_init = checkpoint["epoch"] + 1
-        state.step_ref = state.global_step = checkpoint["global_step"]
         # Checkpoints without validation store None instead of an empty list.
         num_done = checkpoint["epoch"] + 1
         stored_train = checkpoint.get("train_losses") or []
@@ -1907,15 +2046,183 @@ class Trainer:
             self._restore_best_val_loss(state, checkpoint.get("best_val_loss", None))
         if metric_setup.metrics and checkpoint.get("metrics_history"):
             self._restore_metrics_state(state, checkpoint["metrics_history"])
-        if self._is_main:
-            logger.info(
-                "Resume training: checkpoint=%s last completed epoch=%d "
-                "global_step=%d; continuing at epoch %d",
-                path_checkpoint,
-                state.epoch_ref,
-                state.global_step,
-                state.epoch_init,
+
+    def _restore_resume_state(
+        self,
+        resume_state: dict,
+        model: torch.nn.Module,
+        ema: EMA | None,
+        loss_function: Callable,
+        state: _TrainingState,
+    ) -> list[str]:
+        """
+        Restore the raw weights, GradScaler, loss state and counters of a ``resume_state``.
+
+        Parameters
+        ----------
+        resume_state : dict
+            The ``resume_state`` of the checkpoint (see ``_collect_resume_state``),
+            or an empty dict for a checkpoint written without it.
+
+        model : torch.nn.Module
+            Model (possibly wrapped). The raw training weights are loaded into
+            the unwrapped module.
+
+        ema : EMA or None
+            EMA of the weights, or None without EMA.
+
+        loss_function : Callable
+            Loss function.
+
+        state : _TrainingState
+            Training state; the counters and ``current_lr`` are updated in place.
+
+        Returns
+        -------
+        list[str]
+            Pieces the current run needs that ``resume_state`` does not hold.
+            For them the run keeps what was restored from the rest of the
+            checkpoint (e.g. the EMA weights as training weights, the counters
+            derived from the loss history).
+        """
+        missing = []
+        raw_weights = resume_state.get("model_state_dict")
+        if raw_weights is not None:
+            unwrap_model(model).load_state_dict(raw_weights)
+        elif ema is not None:
+            missing.append(
+                "the raw training weights (training continues from the "
+                "model_state_dict of the checkpoint)"
             )
+
+        scaler_state = resume_state.get("scaler_state_dict")
+        if self._scaler is not None and scaler_state:
+            self._scaler.load_state_dict(scaler_state)
+        elif self._scaler is not None:
+            missing.append("the GradScaler state")
+
+        if not self._restore_loss_state(loss_function, resume_state.get("loss_state_dict")):
+            missing.append("the loss state")
+
+        counters = resume_state.get("counters")
+        counter_names = (
+            "early_stopping_counter", "violation_counter", "epoch_ref", "step_ref",
+            "current_lr",
+        )
+        if counters is None or any(name not in counters for name in counter_names):
+            missing.append(
+                "the early-stopping, constraint and checkpoint-cadence counters "
+                "and the logged learning rate"
+            )
+            return missing
+        state.early_stopping_counter = counters["early_stopping_counter"]
+        state.violation_counter = counters["violation_counter"]
+        state.epoch_ref = counters["epoch_ref"]
+        state.step_ref = counters["step_ref"]
+        state.current_lr = counters["current_lr"]
+        return missing
+
+    @staticmethod
+    def _restore_loss_state(loss_function: Callable, loss_state: dict | None) -> bool:
+        """
+        Load a stored state into a loss whose state changes during training.
+
+        Parameters
+        ----------
+        loss_function : Callable
+            Loss function. Only an ``nn.Module`` with ``on_epoch_end`` (e.g.
+            ``DWAWeightedMseLoss``) has a state that training changes; the
+            buffers of the other losses come from the recipe and are kept.
+
+        loss_state : dict or None
+            ``resume_state["loss_state_dict"]`` of the checkpoint, or None.
+
+        Returns
+        -------
+        bool
+            False when the loss has a state (e.g. the epoch statistics of
+            ``DWAWeightedMseLoss``) and ``loss_state`` is None or has other
+            keys, so nothing is loaded. True otherwise.
+        """
+        if not isinstance(loss_function, torch.nn.Module):
+            return True
+        if not hasattr(loss_function, "on_epoch_end"):
+            return True
+        current = loss_function.state_dict()
+        if loss_state is None or set(loss_state) != set(current):
+            return not current
+        loss_function.load_state_dict(loss_state)
+        return True
+
+    def _resumable_rng_state(self, rng: dict | None) -> tuple[dict | None, list[str]]:
+        """
+        Select the stored random states that this process restores.
+
+        Parameters
+        ----------
+        rng : dict or None
+            ``resume_state["rng"]`` of the checkpoint, or None.
+
+        Returns
+        -------
+        dict or None
+            States to restore. Only rank 0 restores them; the other ranks get
+            None and keep their current states. The CUDA states are left out
+            when they do not fit the CUDA devices of this process.
+
+        list[str]
+            Random states that cannot be restored (always empty on the other
+            ranks).
+        """
+        if not self._is_main:
+            return None, []
+        if rng is None or any(k not in rng for k in ("python", "numpy", "torch", "cuda")):
+            return None, ["the random number generator states"]
+        if _cuda_rng_matches(rng["cuda"]):
+            return rng, []
+        return {**rng, "cuda": None}, [
+            "the CUDA random number generator states (the CUDA devices differ "
+            "from those of the checkpoint)"
+        ]
+
+    def _warn_resume_gaps(
+        self, path_checkpoint: str, has_resume_state: bool, missing: list[str]
+    ) -> None:
+        """
+        Warn once (rank 0) about the training state that a resume cannot restore.
+
+        Parameters
+        ----------
+        path_checkpoint : str
+            Path of the resumed checkpoint.
+
+        has_resume_state : bool
+            Whether the checkpoint has a ``resume_state``.
+
+        missing : list[str]
+            Pieces that cannot be restored. Nothing is logged when empty.
+
+        Returns
+        -------
+        None
+        """
+        if not missing or not self._is_main:
+            return
+        if has_resume_state:
+            logger.warning(
+                "The 'resume_state' of checkpoint %s lacks %s. The resumed run "
+                "may differ from an uninterrupted one.",
+                path_checkpoint,
+                "; ".join(missing),
+            )
+            return
+        logger.warning(
+            "Checkpoint %s has no 'resume_state' (written by an older version), "
+            "so %s cannot be restored. Training resumes as before, but it may "
+            "differ from an uninterrupted run.",
+            path_checkpoint,
+            "; ".join(missing),
+        )
 
     @staticmethod
     def _pad_loss_history(losses: list[float], num_epochs: int) -> list[float]:
@@ -2721,7 +3028,8 @@ class Trainer:
             Keyword arguments of ``save_model`` (everything but ``path``). The
             ``extra`` entries are ``best_val_loss`` (with validation data: the
             best validation loss so far, this epoch included) and
-            ``metrics_history`` (with training-time metrics).
+            ``metrics_history`` (with training-time metrics). The
+            ``resume_state`` is added by ``_save_checkpoints``.
         """
         extra = {}
         if valid_data is not None:
@@ -2744,6 +3052,7 @@ class Trainer:
         self,
         kwargs_save: dict,
         ema: EMA | None,
+        loss_function: Callable,
         saving_params: dict,
         valid_data: TorchDataLoader | None,
         state: _TrainingState,
@@ -2756,11 +3065,15 @@ class Trainer:
         Parameters
         ----------
         kwargs_save : dict
-            Keyword arguments of ``save_model``.
+            Keyword arguments of ``save_model``. It is not modified: the
+            ``resume_state`` is added to a copy of its ``extra``.
 
         ema : EMA or None
             EMA of the weights. Its weights are applied before saving and the
             training weights are restored afterwards.
+
+        loss_function : Callable
+            Loss function, whose state goes into the ``resume_state``.
 
         saving_params : dict
             The ``saving_params`` block (``save_every_n_epochs``,
@@ -2788,10 +3101,11 @@ class Trainer:
         Only rank 0 writes files and applies the EMA weights. Without validation
         data at least one of ``save_every_n_epochs`` and ``save_every_n_steps``
         is required.
-        """
-        if ema is not None and self._is_main:
-            ema.apply_shadow()
 
+        ``epoch_ref`` and ``step_ref`` are updated before the files are
+        written, so the ``resume_state`` of every checkpoint of the epoch holds
+        the values of the start of the next epoch.
+        """
         save_every_n_epochs = saving_params.get("save_every_n_epochs", None)
         save_every_n_steps = saving_params.get("save_every_n_steps", None)
         if (
@@ -2805,34 +3119,122 @@ class Trainer:
                 "to determine when to save the model."
             )
 
+        save_epoch = (
+            save_every_n_epochs is not None
+            and epoch - state.epoch_ref >= save_every_n_epochs
+        )
+        save_step = (
+            save_every_n_steps is not None
+            and state.global_step - state.step_ref >= save_every_n_steps
+        )
+        if save_epoch:
+            state.epoch_ref = epoch
+        if save_step:
+            state.step_ref = state.global_step
+        if not self._is_main or not (is_best or save_epoch or save_step):
+            return ""
+
+        # Collected before the EMA weights are applied, to keep the raw weights.
+        resume_state = self._collect_resume_state(
+            kwargs_save["model"], ema, loss_function, state
+        )
+        kwargs_save = {
+            **kwargs_save,
+            "extra": {**(kwargs_save["extra"] or {}), "resume_state": resume_state},
+        }
+        if ema is not None:
+            ema.apply_shadow()
+
         log_suffix = ""
         if is_best:
             self._write_checkpoint(f"{self.model_path[:-3]}_best.pt", kwargs_save)
             log_suffix += " | model saved (best)"
-
-        if (
-            save_every_n_epochs is not None
-            and epoch - state.epoch_ref >= save_every_n_epochs
-        ):
+        if save_epoch:
             self._write_checkpoint(
                 f"{self.model_path[:-3]}_epoch{epoch}.pt", kwargs_save
             )
             log_suffix += " | model saved (epoch)"
-            state.epoch_ref = epoch
-
-        if (
-            save_every_n_steps is not None
-            and state.global_step - state.step_ref >= save_every_n_steps
-        ):
+        if save_step:
             self._write_checkpoint(
                 f"{self.model_path[:-3]}_step{state.global_step}.pt", kwargs_save
             )
             log_suffix += " | model saved (step)"
-            state.step_ref = state.global_step
 
-        if ema is not None and self._is_main:
+        if ema is not None:
             ema.restore()
         return log_suffix
+
+    def _collect_resume_state(
+        self,
+        model: torch.nn.Module,
+        ema: EMA | None,
+        loss_function: Callable,
+        state: _TrainingState,
+    ) -> dict:
+        """
+        Collect what a resumed run needs, beyond the other checkpoint keys, to continue.
+
+        Called at the end of an epoch, after the checkpoint references are
+        updated and before the EMA weights are applied.
+
+        Parameters
+        ----------
+        model : torch.nn.Module
+            Unwrapped model, holding the raw training weights.
+
+        ema : EMA or None
+            EMA of the weights, or None without EMA.
+
+        loss_function : Callable
+            Loss function.
+
+        state : _TrainingState
+            Training state.
+
+        Returns
+        -------
+        dict
+            The ``resume_state`` entry of the checkpoint:
+
+            - ``model_state_dict``: copy of the raw training weights, on the
+              CPU. Only with EMA, since the top-level ``model_state_dict``
+              then holds the EMA weights.
+            - ``scaler_state_dict``: state of the ``GradScaler``, or None.
+            - ``loss_state_dict``: state of the loss when it is an
+              ``nn.Module``, or None.
+            - ``counters``: ``early_stopping_counter``, ``violation_counter``,
+              ``epoch_ref``, ``step_ref`` and ``current_lr`` for the next epoch.
+            - ``rng``: states of the random number generators (see
+              ``_collect_rng_state``).
+
+        Notes
+        -----
+        The raw weights are copied because ``EMA.apply_shadow`` overwrites the
+        parameters in place before the checkpoint is written.
+        """
+        resume_state = {}
+        if ema is not None:
+            resume_state["model_state_dict"] = {
+                name: tensor.detach().to("cpu", copy=True)
+                for name, tensor in model.state_dict().items()
+            }
+        resume_state["scaler_state_dict"] = (
+            self._scaler.state_dict() if self._scaler is not None else None
+        )
+        resume_state["loss_state_dict"] = (
+            loss_function.state_dict()
+            if isinstance(loss_function, torch.nn.Module)
+            else None
+        )
+        resume_state["counters"] = {
+            "early_stopping_counter": state.early_stopping_counter,
+            "violation_counter": state.violation_counter,
+            "epoch_ref": state.epoch_ref,
+            "step_ref": state.step_ref,
+            "current_lr": state.current_lr,
+        }
+        resume_state["rng"] = _collect_rng_state()
+        return resume_state
 
     def _write_checkpoint(self, path: str, kwargs_save: dict) -> None:
         """
@@ -2877,18 +3279,22 @@ class Trainer:
         Notes
         -----
         The downscaler is built on the first call, from a placeholder checkpoint
-        (``modelPlaceholder_monitor.pt``), and reused on later epochs.
+        (``modelPlaceholder_monitor.pt``), and reused on later epochs. It is
+        built with the random states saved and restored around it, so the
+        prediction of a stochastic model does not depend on whether the
+        downscaler was built in this call (e.g. the first diagnostic epoch
+        after a resume).
         """
         if self._monitor_runner is None:
             path_placeholder = f"{self.model_dir}/modelPlaceholder_monitor.pt"
             save_model(path=os.path.expanduser(path_placeholder), **kwargs_save)
-            self._monitor_runner = self.d4p_func(
-                id_dir=self.id_dir,
-                input_data=self.input_data,
-                forcing_data=self.forcing_data,
-                model_file="modelPlaceholder_monitor.pt",
-                graph=self.graph_loc,
-            )
+            with _preserved_rng_state():
+                self._monitor_runner = self.d4p_func(
+                    id_dir=self.id_dir,
+                    input_data=self.input_data,
+                    forcing_data=self.forcing_data,
+                    model_file="modelPlaceholder_monitor.pt",
+                )
         model.eval()
         return self._monitor_runner.downscale(
             model=unwrap_model(model), return_pred=True, verbose=False

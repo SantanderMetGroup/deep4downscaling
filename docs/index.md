@@ -5,7 +5,7 @@
 ## What it provides
 
 - **AI-ready datasets**: conversion of NetCDF files into chunked Zarr stores with statistics and NaN bookkeeping; anemoi-datasets stores are also readable
-- **Deep learning models**: CNNs (DeepESD, SMHI CNN), U-Nets (U-Net, SongUNet), graph neural networks (GNN4CD) and diffusion models (EDM, CPMGEM, ResDiff)
+- **Deep learning models**: CNNs (DeepESD), U-Nets (U-Net, SongUNet) and diffusion models (EDM, CPMGEM, ResDiff)
 - **Losses**: regression, negative log-likelihood, asymmetric, CRPS, classification and diffusion losses
 - **Training**: early stopping, mixed precision, EMA, checkpointing and resuming, multi-GPU and multi-node training (DDP)
 - **Inference**: batched downscaling to NetCDF, optional CORDEX-style output files and formatting

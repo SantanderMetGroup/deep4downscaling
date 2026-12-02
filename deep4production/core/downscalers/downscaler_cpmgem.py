@@ -66,9 +66,6 @@ class CPMGEMDownscaler(Downscaler):
     ensemble_size : int, optional
         Number of ensemble members (independent sampling chains). By default 1.
 
-    graph : dict, optional
-        Graph configuration (unused by this model). By default None.
-
     forcing_data : dict, optional
         Forcing configuration, used as high-resolution conditioning
         (``cond_high``, e.g. orography). By default None.
@@ -117,7 +114,6 @@ class CPMGEMDownscaler(Downscaler):
         model_file: str | None = None,
         saving_info: dict | None = None,
         ensemble_size: int = 1,
-        graph: dict | None = None,
         forcing_data: dict | None = None,
         sampling_params: dict | None = None,
         physical_bounds: dict | None = None,
@@ -135,7 +131,6 @@ class CPMGEMDownscaler(Downscaler):
             model_file=model_file,
             saving_info=saving_info,
             ensemble_size=ensemble_size,
-            graph=graph,
             forcing_data=forcing_data,
             physical_bounds=physical_bounds,
             unit_conversion=unit_conversion,

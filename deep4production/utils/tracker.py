@@ -11,9 +11,10 @@ by name from ``deep4production.utils.diagnostics`` with ``get_func_from_string``
 Output layout
 -------------
 Persistent CSV state lives at the ``tracker/`` root (appended over training;
-at the start of a run, ``tracker_truncate_metrics`` removes the metric rows of
-the epochs that will be trained again, so a resumed or rerun training does not
-duplicate them); every diagnostic epoch gets a self-contained snapshot folder
+at the start of a run, ``tracker_truncate_metrics`` removes the metric rows and
+``tracker_remove_epoch_dirs`` the snapshot folders of the epochs that will be
+trained again, so a resumed or rerun training does not duplicate them or leave
+stale ones); every diagnostic epoch gets a self-contained snapshot folder
 holding *all* of that epoch's figures (no extra nesting, the filename carries
 the detail)::
 
@@ -38,6 +39,8 @@ Author: Jorge Baño-Medina
 import csv
 import logging
 import os
+import re
+import shutil
 
 import matplotlib
 import numpy as np
@@ -56,6 +59,9 @@ DIAGNOSTIC_MODULE = "deep4production.utils.diagnostics"
 # Diagnostics that rely on physical-unit (mm) thresholds and are therefore
 # meaningless in the model's normalized [-1,1] space.
 _THRESHOLD_INDICES = {"R01", "R20", "Rx1day", "SDII", "P98Wet"}
+
+# Name of the per-epoch snapshot folders written by ``_epoch_dir``.
+_EPOCH_DIR_NAME = re.compile(r"epoch_([0-9]{4})")
 
 
 def tracker_write_losses(
@@ -176,6 +182,54 @@ def _metric_row_epoch(row: list[str]) -> int | None:
         return int(row[0])
     except ValueError:
         return None
+
+
+def tracker_remove_epoch_dirs(tracker_dir: str, epoch_init: int) -> None:
+    """
+    Remove the snapshot folders ``epoch_XXXX`` with ``epoch >= epoch_init``.
+
+    Called at the start of a training run, next to ``tracker_truncate_metrics``,
+    so the snapshots of the epochs trained again after a resume, or of a
+    previous run in the same run directory, do not remain mixed with the new
+    ones.
+
+    Parameters
+    ----------
+    tracker_dir : str
+        Root folder of the tracker. Nothing is done if it does not exist.
+
+    epoch_init : int
+        First epoch of the training run. With 0 every snapshot folder is
+        removed.
+
+    Returns
+    -------
+    None
+
+    Notes
+    -----
+    Only folders directly inside ``tracker_dir`` whose name is exactly
+    ``epoch_`` followed by four digits are removed. Other files and folders,
+    and symbolic links, are left untouched.
+    """
+    if not os.path.isdir(tracker_dir):
+        return
+    removed = []
+    for name in sorted(os.listdir(tracker_dir)):
+        match = _EPOCH_DIR_NAME.fullmatch(name)
+        if match is None or int(match.group(1)) < epoch_init:
+            continue
+        path = os.path.join(tracker_dir, name)
+        if os.path.islink(path) or not os.path.isdir(path):
+            continue
+        shutil.rmtree(path)
+        removed.append(name)
+    if removed:
+        logger.info(
+            "Tracker: removed %d epoch folder(s) with epoch >= %d",
+            len(removed),
+            epoch_init,
+        )
 
 
 def tracker_epoch_logs(

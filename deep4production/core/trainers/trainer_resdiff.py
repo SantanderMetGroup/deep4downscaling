@@ -64,9 +64,6 @@ class ResDiffTrainer(Trainer):
         The ``model_info`` block of the recipe. ``training_params.kwargs``
         must contain ``noise_params``.
 
-    graph : dict or None
-        Graph builder, or None.
-
     d4dpy : dict
         Custom (resdiff) pydataset class; its ``kwargs`` must contain
         ``path_regressor``, ``add_pred_mean`` and ``add_context_lowres``.
@@ -93,7 +90,6 @@ class ResDiffTrainer(Trainer):
         dataloader: dict,
         id_dir: str,
         model_info: dict,
-        graph: dict | None,
         d4dpy: dict,
         tracker: dict | None = None,
         normalizer_info_x: dict | None = None,
@@ -109,7 +105,6 @@ class ResDiffTrainer(Trainer):
             dataloader=dataloader,
             id_dir=id_dir,
             model_info=model_info,
-            graph=graph,
             d4dpy=d4dpy,
             tracker=tracker,
             normalizer_info_x=normalizer_info_x,

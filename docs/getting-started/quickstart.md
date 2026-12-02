@@ -182,7 +182,7 @@ Without a `d4p_downscaler` block the base `deep4production.core.downscalers.down
 ## Next steps
 
 - [Workflow](../user-guide/workflow.md): the full pipeline and the role of each recipe block
-- [Models](../user-guide/models.md): choose between DeepESD, U-Nets, GNN4CD and diffusion models
+- [Models](../user-guide/models.md): choose between DeepESD, U-Nets and diffusion models
 - [Training tracker](../user-guide/tracker.md): metrics and maps written during training
 - [Explainability](../user-guide/explainability.md): attribution maps with `d4p-explain`
 - [Tutorials](../tutorials/index.md): complete notebook examples

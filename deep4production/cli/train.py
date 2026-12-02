@@ -51,6 +51,7 @@ def main() -> None:
         logger.error("Usage: d4p-train path/to/config.yaml")
         sys.exit(1)
     config = _read_config(sys.argv[1])
+    _check_no_graph(config)
 
     # Starts the process group for multi-GPU runs; does nothing on one device.
     hardware = config.get("hardware", None)
@@ -187,7 +188,6 @@ def _build_trainer_kwargs(config: dict, id_dir: str, hardware: dict | None) -> d
         "dataloader": config["dataloader"],
         "id_dir": id_dir,
         "model_info": config["model_info"],
-        "graph": config.get("graph", None),
         "d4dpy": config.get("d4p_pydataset", {}),
         # Only the main process monitors the training.
         "tracker": config.get("tracker", None) if is_main_process() else None,
@@ -196,6 +196,32 @@ def _build_trainer_kwargs(config: dict, id_dir: str, hardware: dict | None) -> d
         "normalizer_info_f": forcings.get("normalizer", None) if forcings else None,
         "hardware": hardware,
     }
+
+
+def _check_no_graph(config: dict) -> None:
+    """
+    Reject recipes that still configure a graph model.
+
+    Parameters
+    ----------
+    config : dict
+        Content of the recipe.
+
+    Returns
+    -------
+    None
+
+    Raises
+    ------
+    ValueError
+        If the ``graph`` key has a non-empty value. An absent or empty key
+        (e.g. ``graph:`` with no value) is accepted.
+    """
+    if config.get("graph", None):
+        raise ValueError(
+            "The 'graph' recipe key is no longer supported: graph models were "
+            "removed from deep4production."
+        )
 
 
 def _find_checkpoints(model_dir: str, model_save_name: str) -> list[str]:

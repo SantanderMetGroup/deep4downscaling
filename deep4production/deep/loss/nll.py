@@ -132,12 +132,18 @@ class NLLBerGammaLoss(nn.Module):
         Raises
         ------
         ValueError
-            If the second dimension of ``output`` is not 3.
+            If the second dimension of ``output`` is not 3, or the second
+            dimension of ``target`` is not 1.
         """
         if output.shape[1] != 3:
             raise ValueError(
                 f"Expected P=3 (p, shape, scale) in output.shape[1], "
                 f"got {output.shape[1]}"
+            )
+        if target.shape[1] != 1:
+            raise ValueError(
+                f"Expected a univariate target (C=1 in target.shape[1]), "
+                f"got {target.shape[1]}"
             )
 
         if target.ndim > 3:
@@ -147,7 +153,7 @@ class NLLBerGammaLoss(nn.Module):
         else:
             B, C, GP = target.shape
         # (B, 1, GP) -> (B, GP)
-        target = target.squeeze()
+        target = target[:, 0, :]
         if output.ndim > 3:
             B, P, H, W = output.shape
             # (B, P, H, W) -> (B, P, H*W)
@@ -156,9 +162,9 @@ class NLLBerGammaLoss(nn.Module):
             B, P, GP = output.shape
 
         # Distribution parameters, each (B, P=3, GP) -> (B, GP)
-        p = output[:, 0, :].squeeze()
-        shape = torch.exp(output[:, 1, :]).squeeze()
-        scale = torch.exp(output[:, 2, :]).squeeze()
+        p = output[:, 0, :]
+        shape = torch.exp(output[:, 1, :])
+        scale = torch.exp(output[:, 2, :])
 
         if self.threshold is not None:
             target = target - self.threshold

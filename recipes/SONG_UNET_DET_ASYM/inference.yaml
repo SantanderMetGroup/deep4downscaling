@@ -26,9 +26,6 @@ input_data:
 # identical), which is only useful for debugging. Keep it at 1.
 ensemble_size: 1
 
-graph:
-
-
 # --- Physical bounds (optional) ---
 # Per-variable clamp applied in physical units at the end of postprocessing
 # (after the inverse operator), for variables with hard physical limits that

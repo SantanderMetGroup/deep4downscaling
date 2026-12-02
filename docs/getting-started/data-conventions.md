@@ -70,7 +70,7 @@ Training, inference and explanation share one run directory, `id_dir = <output_d
     train.yaml  inference.yaml  explain.yaml
     outputs/
       models/        # checkpoints: <model_save_name>_best.pt, _epoch<n>.pt, _step<n>.pt
-      aux_files/     # caches: graphs (edge_index.pt), residuals, Gamma parameters, ...
+      aux_files/     # caches: residuals, Gamma parameters, ...
       predictions/   # NetCDF written by d4p-downscale
       tracker/       # CSV files and figures of the training tracker
       xai/           # attribution maps written by d4p-explain
@@ -80,8 +80,11 @@ Training, inference and explanation share one run directory, `id_dir = <output_d
 | Recipe key | Resolved under |
 | --- | --- |
 | `model_file` (inference, explanation) | `outputs/models/` |
-| `saving_info.file` (inference) | `outputs/predictions/` |
+| `saving_info.file`, `saving_info.prefix` (inference) | `outputs/predictions/` |
 | `saving_info.file` (explanation) | `outputs/xai/` |
+
+A relative `saving_info.file` or `saving_info.prefix` may contain folders and is resolved
+under the folder above; an absolute path is used as it is.
 
 To try a variant, create a sibling directory with its own `run_ID`.
 

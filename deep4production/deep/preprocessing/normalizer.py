@@ -170,9 +170,9 @@ class InputNormalizer(nn.Module):
 
         channel_dim : int or None, optional
             Per-call override of the channel axis, for callers that see the same
-            variables in two layouts (e.g. GNN4CD uses ``(B, C, G)`` for
-            non-lagged and ``(B, L, C, G)`` for lagged inputs). By default None,
-            which uses ``self.channel_dim``.
+            variables in two layouts (e.g. the downscaler sees ``(B, C, ...)``
+            for non-lagged and ``(B, L, C, ...)`` for lagged inputs). By default
+            None, which uses ``self.channel_dim``.
 
         Returns
         -------

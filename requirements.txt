@@ -2,7 +2,6 @@
 # Install them with `pip install -r requirements.txt` before `pip install .` to reproduce
 # the tested environment. `pip install .` alone uses the looser ranges in pyproject.toml.
 torch==2.7.1
-torch-geometric==2.6.1
 numpy==2.1.2
 xarray==2025.6.1
 pandas==2.3.0
@@ -11,7 +10,6 @@ numcodecs==0.15.2
 netCDF4==1.7.2
 cftime==1.6.4
 scipy==1.16.0
-scikit-learn==1.7.0
 matplotlib==3.10.3
 cartopy==0.24.0
 pyyaml==6.0.2

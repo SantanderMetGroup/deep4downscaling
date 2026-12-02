@@ -101,6 +101,9 @@ The predictand has no normalizer. At inference, precipitation is sampled from th
 distribution and `threshold` is added to the amount (see
 [Inference](inference.md#stochastic-losses)).
 
+The target must have one channel (one predictand); a target with more channels raises
+`ValueError`. Any batch size works, including one sample per batch.
+
 `threshold` is in the units of the target the loss receives. With a predictand normalizer it
 is compared with the normalized target, so it is in normalized units, not in physical units;
 `d4p-train` logs one INFO line in that case. Without `threshold` the target is not shifted,

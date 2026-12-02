@@ -6,7 +6,7 @@ training objective differs from the default, the trainer and downscaler that go 
 ## 1. Write the model
 
 Put the model in the family folder of `deep4production/deep/models/` (`cnn/`, `unet/`,
-`gnn/`, `diffusion/`), in a module named after it in lower case, for example
+`diffusion/`), in a module named after it in lower case, for example
 `deep4production/deep/models/cnn/mycnn.py`. Reuse the blocks of
 `deep4production/deep/models/blocks.py` (for example `build_output_activations` and
 `apply_output_activations` for per-variable output activations).
@@ -98,8 +98,8 @@ checkpoint, so do not rename a module once checkpoints exist without mapping the
 
 A model-specific trainer is needed when the model is not called as `model(x, f)` with the
 loss `loss_function(target=y, output=prediction)`: another signature (SongUNet:
-`model(x, t, cond_low, cond_high)`), a training objective (diffusion noise, ensembles), a
-graph, or extra loss arguments. Subclass the base classes in new modules
+`model(x, t, cond_low, cond_high)`), a training objective (diffusion noise, ensembles) or
+extra loss arguments. Subclass the base classes in new modules
 `deep4production/core/trainers/trainer_<model>.py` and
 `deep4production/core/downscalers/downscaler_<model>.py`.
 
@@ -141,7 +141,6 @@ class MyModelTrainer(Trainer):
 | --- | --- | --- |
 | `_predict_batch(batch_dates, model)` | Deterministic model with another call signature | Build the inputs (`self._prepare_predictors(batch_dates)`, `self._prepare_forcings(batch_dates)`), run the model inside `torch.inference_mode()` and `self._amp_ctx()`, return the output in normalized space on the device |
 | `_predict_block(dates, model, batch_size, verbose)` | Stochastic models (one sampling chain per member) | Return a `(M, T, C, G)` array in physical space; use `self._iter_date_batches`, `self._denormalize_prediction` and `self._prediction_to_numpy` |
-| `graph_predict(x, edge_index, model, f)` | Graph models | Convert the batch to PyTorch Geometric objects and run the model |
 
 If the model has a forward signature that the base `Explainer` cannot call, subclass
 `Explainer` and override `_attribution_forward` (see `ExplainerSongUNetDet`). For the

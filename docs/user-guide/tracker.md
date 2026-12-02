@@ -133,10 +133,16 @@ outputs/tracker/
 ```
 
 At the start of training, the rows with `epoch` greater than or equal to the first epoch to
-train are removed from every `metric_*.csv`. A run from scratch into an existing run
-directory therefore starts from files with only the header. A resumed run keeps the rows up
+train are removed from every `metric_*.csv`, and the `epoch_XXXX/` folders of those epochs
+are deleted. A run from scratch into an existing run directory therefore starts from metric
+files with only the header and no `epoch_XXXX/` folder. A resumed run keeps the records up
 to the checkpoint epoch and computes the diagnostics on the same epochs as an uninterrupted
-run. The `epoch_XXXX/` folders of a previous run are not removed.
+run. Only folders named exactly `epoch_` plus four digits, directly inside
+`outputs/tracker/`, are deleted.
+
+The diagnostics do not change the training: the Python, NumPy, PyTorch and CUDA random
+states are saved before they run and restored afterwards, so they do not shift the random
+stream of the training, even when the prediction samples (e.g. `NLLBerGammaLoss` models).
 
 Training-time metrics (`training_params.metrics`, see [Training](training.md#training-time-metrics))
 are written separately, to `outputs/models/<model_save_name>_metrics.csv`.

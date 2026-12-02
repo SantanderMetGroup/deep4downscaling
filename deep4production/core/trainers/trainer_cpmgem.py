@@ -60,9 +60,6 @@ class CPMGEMTrainer(Trainer):
         The ``model_info`` block of the recipe. ``training_params.kwargs``
         must contain ``noise_params``.
 
-    graph : dict or None
-        Graph builder, or None.
-
     d4dpy : dict or None
         Custom pydataset class, or None (or empty) for the default one.
 
@@ -88,7 +85,6 @@ class CPMGEMTrainer(Trainer):
         dataloader: dict,
         id_dir: str,
         model_info: dict,
-        graph: dict | None,
         d4dpy: dict | None,
         tracker: dict | None = None,
         normalizer_info_x: dict | None = None,
@@ -104,7 +100,6 @@ class CPMGEMTrainer(Trainer):
             dataloader=dataloader,
             id_dir=id_dir,
             model_info=model_info,
-            graph=graph,
             d4dpy=d4dpy,
             tracker=tracker,
             normalizer_info_x=normalizer_info_x,

@@ -16,7 +16,7 @@ deep4production/
 │   ├── downscalers/      # Base and model-specific downscalers (inference)
 │   └── explainers/       # Gradient-based input attribution
 ├── deep/
-│   ├── models/           # Architectures: cnn/, unet/, gnn/, diffusion/, blocks.py
+│   ├── models/           # Architectures: cnn/, unet/, diffusion/, blocks.py
 │   ├── loss/             # Loss functions
 │   ├── preprocessing/    # InputNormalizer
 │   ├── utils.py          # Checkpoints, EMA, dataset helpers
@@ -37,13 +37,12 @@ The following are considered **stable public API**:
 | `deep4production.core.pydatasets.pydataset_resdiff` | `ResDiffPyDataset`, `pool_residual_norm` |
 | `deep4production.core.pydatasets.pydataset_multi` | `MultiSourceDataset`, `merge_source_block` |
 | `deep4production.core.trainers.trainer` | `Trainer` |
-| `deep4production.core.trainers.trainer_*` | `DeepESDTrainer`, `SongUNetDetTrainer`, `GNN4CDTrainer`, `CPMGEMTrainer`, `ResDiffTrainer` |
+| `deep4production.core.trainers.trainer_*` | `DeepESDTrainer`, `SongUNetDetTrainer`, `CPMGEMTrainer`, `ResDiffTrainer` |
 | `deep4production.core.downscalers.downscaler` | `Downscaler` |
-| `deep4production.core.downscalers.downscaler_*` | `SongUNetDetDownscaler`, `GNN4CDDownscaler`, `CPMGEMDownscaler`, `ResDiffDownscaler` |
+| `deep4production.core.downscalers.downscaler_*` | `SongUNetDetDownscaler`, `CPMGEMDownscaler`, `ResDiffDownscaler` |
 | `deep4production.core.explainers` | `Explainer`, `ExplainerSongUNetDet` |
-| `deep4production.deep.models.cnn` | `DeepESD` (`cnn.deepesd`), `SMHICNN` (`cnn.smhi_cnn`) |
+| `deep4production.deep.models.cnn` | `DeepESD` (`cnn.deepesd`) |
 | `deep4production.deep.models.unet` | `UNet` (`unet.unet`), `SongUNet` (`unet.song_unet`), `ReflectPadder`, `build_padder` |
-| `deep4production.deep.models.gnn.gnn4cd` | `GNN4CD`, `build_graph` |
 | `deep4production.deep.models.diffusion` | `EDMPrecond`, `build_edm_model` and the patching utilities |
 | `deep4production.deep.loss` | `MseLoss`, `MaeLoss`, `QuantisedMSELoss`, `WeightedMseLoss`, `DWAWeightedMseLoss`, `NLLGaussianLoss`, `NLLBerGammaLoss`, `Asym`, `CRPSSpectralLoss`, `WeightedDenoisingScoreMatchingLoss`, `BinaryCrossEntropyLoss`, `BernoulliFocalLoss` |
 | `deep4production.deep.preprocessing` | `InputNormalizer` |

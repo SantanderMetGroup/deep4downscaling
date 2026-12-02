@@ -15,7 +15,6 @@ it.
 | [`DEEPESD_ASYM/`](DEEPESD_ASYM/) | DeepESD CNN, asymmetric loss for precipitation | `train.yaml`, `inference.yaml` |
 | [`DEEPESD_BG/`](DEEPESD_BG/) | DeepESD CNN, Bernoulli-Gamma NLL loss for precipitation | `train.yaml`, `inference.yaml` |
 | [`SONG_UNET_DET_ASYM/`](SONG_UNET_DET_ASYM/) | Deterministic SongUNet, asymmetric loss | `train.yaml`, `inference.yaml`, `explain.yaml` |
-| [`GNN4CD/`](GNN4CD/) | Graph neural network GNN4CD, asymmetric loss | `train.yaml`, `inference.yaml` |
 | [`RESDIFF/`](RESDIFF/) | Residual diffusion model (CorrDiff-inspired) | `train.yaml`, `inference.yaml` |
 | [`CPMGEM/`](CPMGEM/) | Continuous-time sub-VP SDE diffusion model | `train.yaml`, `inference.yaml` |
 | [`launch_ddp.sbatch`](launch_ddp.sbatch) | SLURM launcher for multi-GPU / multi-node training (`sbatch ... launch_ddp.sbatch train.yaml`) | |
@@ -34,7 +33,7 @@ Every run lives in **one directory** named after its `run_ID`. That directory
     explain.yaml            # d4p-explain recipe (optional)
     outputs/                # everything the run generates
       models/               #   checkpoints (.pt, metadata embedded)
-      aux_files/            #   caches (residuals, graphs, Gamma parameters, ...)
+      aux_files/            #   caches (residuals, Gamma parameters, ...)
       predictions/          #   downscaled NetCDF output
       tracker/              #   training tracker figures and CSV files
       xai/                  #   attribution maps written by d4p-explain
@@ -125,21 +124,11 @@ U-Net is conditioned only on the low-resolution predictors. The training recipe 
 documents pooling several simulations (`sources:`), patch-based training and reflection
 padding. [\[2\]](#ref-2)
 
-### GNN4CD, asymmetric loss
-
-**Files:** `GNN4CD/train.yaml`, `GNN4CD/inference.yaml`
-
-Graph neural network on a bipartite heterogeneous graph between low- and high-resolution
-grid nodes, using `GNN4CDTrainer` and `GNN4CDDownscaler`. Suited to irregular or
-unstructured grids. The graph is built from the Zarr coordinates on the first run, cached at
-`outputs/aux_files/edge_index.pt`, and reused at inference through `graph.path`.
-[\[3\]](#ref-3)
-
 ### ResDiff, residual diffusion (CorrDiff-inspired)
 
 **Files:** `RESDIFF/train.yaml`, `RESDIFF/inference.yaml`
 
-Residual diffusion model inspired by CorrDiff [\[5\]](#ref-5), though not an exact
+Residual diffusion model inspired by CorrDiff [\[4\]](#ref-4), though not an exact
 reimplementation, using `ResDiffTrainer`, `ResDiffPyDataset` and `ResDiffDownscaler`. A
 separately trained deterministic regressor gives a mean prediction; the diffusion model (EDM
 preconditioner + SongUNet) learns the distribution of the residual. It requires a
@@ -148,7 +137,7 @@ pre-trained deterministic regressor (an MSE SongUNet, e.g. `SONG_UNET_DET_ASYM` 
 the ResDiff one, because the residual is computed in the regressor's normalized space. Keep
 `standardize_residuals: true` with `sigma_data: 1`: the residual is standardized per channel
 and the downscaler inverts it with the statistics stored in the checkpoint.
-[\[2\]](#ref-2) [\[4\]](#ref-4)
+[\[2\]](#ref-2) [\[3\]](#ref-3)
 
 ### CPMGEM, continuous-time sub-VP SDE diffusion
 
@@ -156,7 +145,7 @@ and the downscaler inverts it with the statistics stored in the checkpoint.
 
 Direct-generation diffusion model based on a continuous-time sub-variance-preserving SDE,
 using `CPMGEMTrainer` and `CPMGEMDownscaler`. It generates high-resolution fields in a single
-diffusion process, without a separate regressor. [\[2\]](#ref-2) [\[6\]](#ref-6)
+diffusion process, without a separate regressor. [\[2\]](#ref-2) [\[5\]](#ref-5)
 
 ## Attribution (XAI) recipes
 
@@ -192,10 +181,8 @@ models, univariate or multivariate. [\[2\]](#ref-2)
 
 <a id="ref-2"></a>\[2\] Song, Y., Sohl-Dickstein, J., Kingma, D. P., Kumar, A., Ermon, S., & Poole, B. (2020). Score-based generative modeling through stochastic differential equations. *arXiv preprint arXiv:2011.13456*.
 
-<a id="ref-3"></a>\[3\] Blasone, V., Coppola, E., Sanguinetti, G., Arora, V., Di Gioia, S., & Bortolussi, L. (2025). Graph neural networks for hourly precipitation projections at the convection permitting scale with a novel hybrid imperfect framework. *Environmental Data Science*, 4, e47.
+<a id="ref-3"></a>\[3\] Karras, T., Aittala, M., Aila, T., & Laine, S. (2022). Elucidating the design space of diffusion-based generative models. *Advances in Neural Information Processing Systems*, 35, 26565–26577.
 
-<a id="ref-4"></a>\[4\] Karras, T., Aittala, M., Aila, T., & Laine, S. (2022). Elucidating the design space of diffusion-based generative models. *Advances in Neural Information Processing Systems*, 35, 26565–26577.
+<a id="ref-4"></a>\[4\] Mardani, M., Brenowitz, N., Cohen, Y., Pathak, J., Chen, C. Y., Liu, C. C., ... & Pritchard, M. (2025). Residual corrective diffusion modeling for km-scale atmospheric downscaling. *Communications Earth & Environment*, 6(1), 124.
 
-<a id="ref-5"></a>\[5\] Mardani, M., Brenowitz, N., Cohen, Y., Pathak, J., Chen, C. Y., Liu, C. C., ... & Pritchard, M. (2025). Residual corrective diffusion modeling for km-scale atmospheric downscaling. *Communications Earth & Environment*, 6(1), 124.
-
-<a id="ref-6"></a>\[6\] Addison, H., Kendon, E. J., Ravuri, S., Aitchison, L., & Watson, P. A. (2026). Machine learning emulation of precipitation from km‐scale UK regional climate simulations using a diffusion model. *Journal of Advances in Modeling Earth Systems*, 18(3), e2025MS005140.
+<a id="ref-5"></a>\[5\] Addison, H., Kendon, E. J., Ravuri, S., Aitchison, L., & Watson, P. A. (2026). Machine learning emulation of precipitation from km‐scale UK regional climate simulations using a diffusion model. *Journal of Advances in Modeling Earth Systems*, 18(3), e2025MS005140.

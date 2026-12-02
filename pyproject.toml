@@ -13,7 +13,6 @@ dependencies = [
   # Core libraries
   "numpy",
   "pandas<3.0",
-  "scikit-learn",
   "scipy",
   "xarray",
   "netcdf4",
@@ -24,8 +23,7 @@ dependencies = [
   "matplotlib",
   "pyyaml",
   # Deep learning
-  "torch",
-  "torch-geometric"
+  "torch"
 ]
 description = "Dataset creation, training and inference of deep learning models for statistical downscaling, driven by YAML recipes."
 license = {text = "MIT"}

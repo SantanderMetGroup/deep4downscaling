@@ -11,7 +11,6 @@ input_data:
   years: [1980]
   load_in_memory: true
 
-graph:
 ensemble_size: 1
 
 model_file: DeepESD_asym_best.pt # model read from id_dir/outputs/models/

@@ -48,12 +48,14 @@ inference_params:                   # optional
 | `model_file` | yes | | Checkpoint file name in `id_dir/outputs/models/` |
 | `saving_info` | yes | | Output files, see [Output](#output) |
 | `forcing_data` | no | none | Forcings, needed when the model was trained with `data.forcings` |
-| `graph` | no | none | Graph of graph models: `path` (file in `outputs/aux_files/`) or `module` + `name` + `kwargs` of a builder |
 | `physical_bounds` | no | none | Per-variable clamp in physical units |
 | `unit_conversion` | no | none | Per-variable unit conversion of the written values |
 | `normalizer_x`, `normalizer_y`, `normalizer_f` | no | checkpoint values | Replace the stored normalizers |
 | `d4p_downscaler` | no | base `Downscaler` | Downscaler class (`module`, `name`, `kwargs`) |
 | `inference_params` | no | `{}` | Keyword arguments of `downscale()` |
+
+A recipe with a non-empty `graph` key is rejected with `ValueError`: graph models were removed
+(see the [Migration guide](../migration.md)). An empty `graph:` line is accepted.
 
 ### `input_data` and `forcing_data`
 
@@ -97,7 +99,7 @@ saving_info:
 
 | Key | Meaning |
 | --- | --- |
-| `file` | Output file name in `id_dir/outputs/predictions/` |
+| `file` | Output file: a relative path goes under `id_dir/outputs/predictions/`, an absolute path is used as it is |
 | `template` | Optional NetCDF whose grid and NaN mask are used for the output |
 | `formatting` | Optional function of `deep4production.utils.formatting` (`name`) and its `kwargs`; give `kwargs` whenever `formatting` is set |
 
@@ -129,6 +131,16 @@ they start in a year ending in 1 or 6, so incomplete chunks only appear at the e
 requested period. Each chunk is written and freed before the next one is predicted, so
 memory holds one chunk at a time. Reassemble with
 `xr.open_mfdataset("pr_DeepESD_day_*.nc", combine="by_coords")`.
+
+### Output paths
+
+- `file` and `prefix` may include folders. A relative path goes under
+  `id_dir/outputs/predictions/`; an absolute path is used as it is.
+- With a folder in `prefix`, the files go to that folder and the last part of `prefix` is
+  the file stem: `prefix: 2041-2070/DeepESD` writes
+  `id_dir/outputs/predictions/2041-2070/pr_DeepESD_day_...nc`.
+- A `prefix` that ends in a folder separator (e.g. `DeepESD/`) raises `ValueError`.
+- Missing folders are created.
 
 ## Post-processing
 
@@ -186,7 +198,6 @@ does not have (for example forcings) is ignored with a warning.
 | --- | --- | --- |
 | `Downscaler` | `deep4production.core.downscalers.downscaler` | none. Calls `model(x, f)` |
 | `SongUNetDetDownscaler` | `deep4production.core.downscalers.downscaler_song_unet_det` | none. Calls `model(x=0, t=0, cond_low=x, cond_high=f)`; patching and padding are read from the checkpoint |
-| `GNN4CDDownscaler` | `deep4production.core.downscalers.downscaler_gnn4cd` | none. Implements `graph_predict`; needs the `graph` key |
 | `CPMGEMDownscaler` | `deep4production.core.downscalers.downscaler_cpmgem` | `sampling_params` |
 | `ResDiffDownscaler` | `deep4production.core.downscalers.downscaler_resdiff` | `sampling_params`, `path_regressor` |
 

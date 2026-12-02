@@ -16,7 +16,6 @@ family.
 | [DeepESD with anemoi-datasets](https://github.com/SantanderMetGroup/deep4production/blob/devel/notebooks/deepesd_anemoi.md) | Training and inference from anemoi-datasets Zarr stores instead of stores built with `d4p-create` |
 | [DeepESD on several GPUs](https://github.com/SantanderMetGroup/deep4production/blob/devel/notebooks/deepesd_multi_gpu.md) | The `hardware` block, launching with SLURM, batch size under DDP and checking that the run scaled |
 | [DeepESD explainability](https://github.com/SantanderMetGroup/deep4production/blob/devel/notebooks/deepesd_explainability.md) | `d4p-explain`: saliency maps, target regions and comparing perfect and imperfect predictors |
-| [GNN4CD](https://github.com/SantanderMetGroup/deep4production/blob/devel/notebooks/gnn4cd.md) | A graph neural network: building the graph, lagged predictors and the GNN4CD trainer and downscaler |
 | [CPMGEM](https://github.com/SantanderMetGroup/deep4production/blob/devel/notebooks/cpmgem.md) | A sub-VP SDE diffusion model: operators and `minmax_neg1_1` normalization, diffusion training and ensemble sampling |
 | [ResDiff](https://github.com/SantanderMetGroup/deep4production/blob/devel/notebooks/resdiff.md) | Residual diffusion: training a deterministic SongUNet regressor, the residual dataset and EDM sampling |
 
@@ -25,7 +24,7 @@ family.
 1. Start with **DeepESD** to learn the commands and the recipe format.
 2. Read the [Workflow](../user-guide/workflow.md) and [Training](../user-guide/training.md)
    pages alongside it.
-3. Move to **GNN4CD**, **CPMGEM** or **ResDiff** for the model family you need.
+3. Move to **CPMGEM** or **ResDiff** for diffusion models.
 4. Use **DeepESD on several GPUs** when training gets slow, and **DeepESD explainability**
    once you have a trained deterministic model.
 

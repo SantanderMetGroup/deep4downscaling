@@ -28,8 +28,9 @@ def main() -> None:
 
     Reads the recipe given as ``sys.argv[1]``, builds the downscaler and runs
     it. The run directory is ``id_dir = output_dir/run_ID``, the same as in
-    training; ``model_file`` and ``saving_info.file`` are resolved under its
-    ``outputs/`` subtree.
+    training; ``model_file`` and a relative ``saving_info.file`` are resolved
+    under its ``outputs/`` subtree (an absolute ``saving_info.file`` is used as
+    it is).
 
     Returns
     -------
@@ -41,9 +42,9 @@ def main() -> None:
 
     - Required: ``output_dir``, ``run_ID``, ``input_data``, ``ensemble_size``,
       ``model_file``, ``saving_info``.
-    - Optional: ``graph``, ``forcing_data``, ``physical_bounds``,
-      ``unit_conversion``, ``normalizer_x``, ``normalizer_y``,
-      ``normalizer_f`` (default None), ``d4p_downscaler`` (``module``, ``name``
+    - Optional: ``forcing_data``, ``physical_bounds``, ``unit_conversion``,
+      ``normalizer_x``, ``normalizer_y``, ``normalizer_f`` (default None),
+      ``d4p_downscaler`` (``module``, ``name``
       and ``kwargs`` of a custom downscaler class; by default
       ``deep4production.core.downscalers.downscaler.downscaler``) and
       ``inference_params`` (keyword arguments of ``downscale()``, e.g.
@@ -139,10 +140,16 @@ def _read_downscaler_kwargs(config: dict, id_dir: str) -> dict:
     Returns
     -------
     dict
-        Keyword arguments ``id_dir``, ``input_data``, ``graph``,
-        ``ensemble_size``, ``model_file``, ``saving_info``, ``forcing_data``,
-        ``physical_bounds``, ``unit_conversion``, ``normalizer_x``,
-        ``normalizer_y`` and ``normalizer_f``.
+        Keyword arguments ``id_dir``, ``input_data``, ``ensemble_size``,
+        ``model_file``, ``saving_info``, ``forcing_data``, ``physical_bounds``,
+        ``unit_conversion``, ``normalizer_x``, ``normalizer_y`` and
+        ``normalizer_f``.
+
+    Raises
+    ------
+    ValueError
+        If the recipe has a non-empty ``graph`` key (graph models were
+        removed).
 
     Notes
     -----
@@ -154,10 +161,14 @@ def _read_downscaler_kwargs(config: dict, id_dir: str) -> dict:
     needed for models trained on pooled sources, where the statistics depend on
     the simulation being downscaled.
     """
+    if config.get("graph"):
+        raise ValueError(
+            "The 'graph' recipe key is no longer supported: graph models were "
+            "removed from deep4production."
+        )
     return {
         "id_dir": id_dir,
         "input_data": config["input_data"],
-        "graph": config.get("graph", None),
         "ensemble_size": config["ensemble_size"],
         "model_file": config["model_file"],
         "saving_info": config["saving_info"],

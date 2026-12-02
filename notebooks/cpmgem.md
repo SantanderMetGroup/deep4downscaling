@@ -296,7 +296,6 @@ The tracker downscaler uses the default sampling settings (500 steps, one member
 
 - [ResDiff](resdiff.md): a two-stage alternative in which a regressor predicts the mean and a diffusion model samples only the residual, with far fewer sampling steps.
 - [DeepESD](deepesd.md): the deterministic baseline and the Bernoulli-gamma model for precipitation.
-- [GNN4CD](gnn4cd.md): graph neural network downscaling.
 - [DeepESD on multiple GPUs](deepesd_multi_gpu.md): the `hardware` block applies to any trainer.
 - Documentation: <https://deep4production.readthedocs.io/en/latest/>.
 

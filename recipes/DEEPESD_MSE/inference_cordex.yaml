@@ -19,7 +19,6 @@ input_data:
   years: [1980, 1981, 1982, 1983, 1984, 1985, 1986]
   load_in_memory: true
 
-graph:
 ensemble_size: 1
 
 model_file: DeepESD_Mse_best.pt # model read from id_dir/outputs/models/

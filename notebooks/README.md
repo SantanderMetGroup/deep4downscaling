@@ -8,7 +8,6 @@ These tutorials apply `deep4production` to the Alps domain of the CORDEX-ML-Benc
 | [deepesd_anemoi.md](deepesd_anemoi.md) | DeepESD | Building the Zarr stores with `anemoi-datasets` and reading them with `format: anemoi` | CPU or one GPU |
 | [deepesd_multi_gpu.md](deepesd_multi_gpu.md) | DeepESD | Data-parallel training with the `hardware` block, SLURM and `torchrun` | SLURM cluster with two or more CUDA GPUs |
 | [deepesd_explainability.md](deepesd_explainability.md) | DeepESD (MSE) | Gradient input attribution with `d4p-explain` | CPU or one GPU |
-| [gnn4cd.md](gnn4cd.md) | GNN4CD | Graph construction, lagged predictors and the asymmetric loss | One GPU recommended |
 | [cpmgem.md](cpmgem.md) | CPMGEM | Score-based (sub-VP SDE) diffusion, predictand transforms and ensemble sampling | One GPU |
 | [resdiff.md](resdiff.md) | SongUNet regressor + ResDiff | Two-stage residual diffusion with EDM and the Heun sampler | One GPU |
 

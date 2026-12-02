@@ -22,9 +22,13 @@ model-specific class that subclasses `Trainer` and overrides `model_backprop` (a
   best checkpoint criterion and the early-stopping counter. Checkpoints written before
   this kept only the last 100 losses: on resume their lists are padded at the front
   with NaN (with a warning) and the best validation loss is the lowest stored one. At
-  the start of training the tracker removes from its `metric_<name>_<var>.csv` files
-  the rows of the epochs that are trained again (all rows for a run from scratch), so
-  resumed and rerun trainings do not duplicate them. Training-time metrics
+  the start of training the tracker removes the `metric_<name>_<var>.csv` rows and
+  the `epoch_XXXX` folders of the epochs that are trained again (all of them for a run
+  from scratch), so resumed and rerun trainings do not duplicate them. Every checkpoint
+  also holds a `resume_state` (raw training weights with EMA, GradScaler and loss
+  state, counters and random states), so a resumed run continues from the full
+  training state; checkpoints without it resume as before, with a warning. The tracker
+  diagnostics do not shift the training random streams. Training-time metrics
   (`training_params.metrics`) of models trained with `NLLGaussianLoss` or
   `NLLBerGammaLoss` score the expected value of the predicted distribution, in the
   normalized space; the `NLLBerGammaLoss` `threshold` is in the normalized units of the
@@ -34,4 +38,3 @@ model-specific class that subclasses `Trainer` and overrides `model_backprop` (a
   training and reflection padding.
 - `trainer_cpmgem.py`: CPMGEM diffusion model (continuous-time sub-VP SDE).
 - `trainer_resdiff.py`: residual diffusion (ResDiff) on top of a pretrained regressor.
-- `trainer_gnn4cd.py`: GNN4CD graph neural network (PyTorch Geometric).

@@ -67,7 +67,7 @@ project/                          # working directory, output_dir: .
     ├── inference.yaml
     └── outputs/
         ├── models/               # checkpoints (.pt, metadata embedded)
-        ├── aux_files/            # caches (graphs, residuals, Gamma parameters)
+        ├── aux_files/            # caches (residuals, Gamma parameters)
         ├── predictions/          # d4p-downscale output (NetCDF)
         ├── tracker/              # training monitor (CSV and figures)
         ├── xai/                  # d4p-explain output (NetCDF)
@@ -578,7 +578,7 @@ outputs/tracker/
     └── map_tasmax_<YYYY-MM-DD>.png
 ```
 
-Only the minimum, mean and maximum over gridpoints are stored for each metric and epoch, so the folder stays small. The predictions for the diagnostics are made with the base downscaler by default; models with their own downscaler need the `func_module` and `func_name` keys of the tracker block (see the [GNN4CD](gnn4cd.md), [CPMGEM](cpmgem.md) and [ResDiff](resdiff.md) tutorials).
+Only the minimum, mean and maximum over gridpoints are stored for each metric and epoch, so the folder stays small. The predictions for the diagnostics are made with the base downscaler by default; models with their own downscaler need the `func_module` and `func_name` keys of the tracker block (see the [training tracker guide](https://deep4production.readthedocs.io/en/latest/user-guide/tracker/) and the [CPMGEM](cpmgem.md) and [ResDiff](resdiff.md) tutorials).
 
 ## Troubleshooting
 
@@ -598,7 +598,6 @@ Only the minimum, mean and maximum over gridpoints are stored for each metric an
 - [DeepESD with anemoi-datasets](deepesd_anemoi.md): build the Zarr stores with `anemoi-datasets` instead of `d4p-create`.
 - [DeepESD on multiple GPUs](deepesd_multi_gpu.md): train the same recipe with DistributedDataParallel under SLURM.
 - [DeepESD explainability](deepesd_explainability.md): compute gradient attributions of the trained model with `d4p-explain`.
-- [GNN4CD](gnn4cd.md): graph neural network downscaling.
 - [CPMGEM](cpmgem.md): score-based diffusion for precipitation.
 - [ResDiff](resdiff.md): regression plus residual diffusion.
 - Documentation: <https://deep4production.readthedocs.io/en/latest/>. Ready-to-copy recipes for every model are in the `recipes/` folder of the repository.

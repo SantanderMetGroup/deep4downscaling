@@ -147,6 +147,21 @@ class EMA:
                         self.decay * self.shadow[name] + (1 - self.decay) * param
                     )
 
+    def load_shadow(self, state_dict: dict) -> None:
+        """
+        Set the shadow weights from a state dict, e.g. when resuming training.
+
+        Parameters
+        ----------
+        state_dict : dict
+            Tensors by parameter name, such as the ``model_state_dict`` of a
+            checkpoint saved with the EMA weights applied. Only the names
+            tracked by the EMA are read, and each tensor is copied to the
+            device of its shadow weight.
+        """
+        for name, shadow in list(self.shadow.items()):
+            self.shadow[name] = state_dict[name].detach().to(shadow.device, copy=True)
+
     def apply_shadow(self) -> None:
         """
         Copy the shadow weights into the model, backing up the current weights.
@@ -227,15 +242,16 @@ def save_model(
         default None.
 
     extra : dict or None, optional
-        Additional top-level entries (the trainer adds ``best_val_loss`` and
-        ``metrics_history``). They overwrite the keys above if they collide. By
-        default None.
+        Additional top-level entries (the trainer adds ``best_val_loss``,
+        ``metrics_history`` and ``resume_state``). They overwrite the keys above
+        if they collide. By default None.
 
     Notes
     -----
     Checkpoints written before the full history was saved keep only the last
     100 losses; the trainer pads them when resuming (see
-    ``Trainer._resume_from_checkpoint``).
+    ``Trainer._resume_from_checkpoint``). The ``resume_state`` entry is only
+    read when resuming training; :func:`load_model` ignores it.
     """
     checkpoint = {
         "epoch": epoch,

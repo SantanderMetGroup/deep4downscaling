@@ -55,8 +55,8 @@ class Explainer(Downscaler):
 
     **kwargs : Any
         Forwarded to ``downscaler.__init__`` (``model_file``, ``saving_info``,
-        ``ensemble_size``, ``graph``, ``forcing_data``, ...). When
-        ``saving_info`` is given it must contain a ``file`` key.
+        ``ensemble_size``, ``forcing_data``, ...). When ``saving_info`` is
+        given it must contain a ``file`` key.
     """
 
     def __init__(self, id_dir: str, input_data: dict, **kwargs: Any) -> None:
@@ -78,7 +78,7 @@ class Explainer(Downscaler):
         self.id_dir = id_dir
         # Write to the run's outputs/xai/ dir instead of predictions/.
         if self.saving_info is not None:
-            self.output_path = f"{xai_dir(id_dir)}/{self.saving_info['file']}"
+            self.output_path = os.path.join(xai_dir(id_dir), self.saving_info["file"])
             logger.info("Attribution maps will be saved at: %s", self.output_path)
         logger.info("Gradient explainer ready")
 
@@ -302,10 +302,6 @@ class Explainer(Downscaler):
         )
         if self.forcing_data is not None and self.norm_f is not None:
             f = self.norm_f(f)
-        if self.graph is not None:
-            return self.graph_predict(
-                x=inp_norm, edge_index=self.edge_index, model=self.model, f=f
-            )
         return self.model(inp_norm, f)
 
     def _check_explain_args(

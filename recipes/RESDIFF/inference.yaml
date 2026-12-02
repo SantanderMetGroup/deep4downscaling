@@ -22,9 +22,6 @@ input_data:
 # noise, so ensemble_size > 1 produces independent realisations.
 ensemble_size: 6
 
-graph:
-
-
 # --- Model checkpoint ---
 # The checkpoint metadata holds:
 #   model_params.name   = build_edm_model
