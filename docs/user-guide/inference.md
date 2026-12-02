@@ -50,7 +50,6 @@ inference_params:                   # optional
 | `forcing_data` | no | none | Forcings, needed when the model was trained with `data.forcings` |
 | `graph` | no | none | Graph of graph models: `path` (file in `outputs/aux_files/`) or `module` + `name` + `kwargs` of a builder |
 | `physical_bounds` | no | none | Per-variable clamp in physical units |
-| `unit_conversion` | no | none | Per-variable unit conversion of the written values |
 | `normalizer_x`, `normalizer_y`, `normalizer_f` | no | checkpoint values | Replace the stored normalizers |
 | `d4p_downscaler` | no | base `Downscaler` | Downscaler class (`module`, `name`, `kwargs`) |
 | `inference_params` | no | `{}` | Keyword arguments of `downscale()` |
@@ -143,9 +142,9 @@ Each batch goes through these steps, in order:
 4. **Physical bounds**: `physical_bounds: {hurs: [0, 100], pr: [0, null]}` clamps each
    variable; `null` leaves one side open. Variables that are not predictands are skipped
    with a warning. A summary of the clamped cells is logged per variable.
-5. **Unit conversion**: `unit_conversion: {pr: {name: mm_day_to_flux}}` converts the values
-   with a method of `UnitConverter` (see the table in [Datasets](datasets.md#unit-conversions))
-   and writes the new units to the `units` attribute.
+
+The predictions are in the units of the predictand store the model was trained on: units are
+never converted (see [Units](../getting-started/data-conventions.md#units)).
 
 ### Stochastic losses
 

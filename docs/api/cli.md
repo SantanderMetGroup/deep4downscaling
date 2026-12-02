@@ -16,7 +16,7 @@ The console commands are registered in `pyproject.toml` and each one calls the `
 | --- | --- | --- |
 | `d4p-create` | `date_init`, `date_end`, `freq`, `data` | `output_path` (default `./`), `overwrite` (default false) |
 | `d4p-train` | `run_ID`, `output_dir`, `data`, `dataloader`, `model_info` | `overwrite`, `d4p_trainer`, `d4p_pydataset`, `graph`, `tracker`, `hardware` |
-| `d4p-downscale` | `run_ID`, `output_dir`, `input_data`, `ensemble_size`, `model_file`, `saving_info` | `d4p_downscaler`, `inference_params`, `graph`, `forcing_data`, `physical_bounds`, `unit_conversion`, `normalizer_x`, `normalizer_y`, `normalizer_f` |
+| `d4p-downscale` | `run_ID`, `output_dir`, `input_data`, `ensemble_size`, `model_file`, `saving_info` | `d4p_downscaler`, `inference_params`, `graph`, `forcing_data`, `physical_bounds`, `normalizer_x`, `normalizer_y`, `normalizer_f` |
 | `d4p-explain` | `run_ID`, `output_dir`, `input_data`, `model_file`, `saving_info` | `d4p_explainer`, `explain_params`, `ensemble_size` (default 1), `graph`, `forcing_data` |
 
 `d4p_trainer`, `d4p_pydataset`, `d4p_downscaler` and `d4p_explainer` select a class by `module` and `name`, with optional `kwargs`. Without them the base classes `Trainer`, `PyDataset`, `Downscaler` and `Explainer` are used. A training recipe with an `Mlflow` block is rejected; use the `tracker` block.

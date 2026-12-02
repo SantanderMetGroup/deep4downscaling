@@ -30,7 +30,7 @@ ______________________________________________________________________
 
 ### Core (`core/`)
 
-- `datasets/`: conversion of NetCDF climate data into d4p Zarr v2 stores.
+- `datasets/`: conversion of NetCDF climate data into d4p Zarr stores (Zarr format 2).
 - `pydatasets/`: PyTorch datasets that read the stores and serve training samples (base, ResDiff residuals, multi-source pooling).
 - `trainers/`: the base training loop and model-specific trainers (DeepESD, GNN4CD, CPMGEM, ResDiff, deterministic SongUNet).
 - `downscalers/`: inference with a trained model, with model-specific downscalers (GNN4CD, CPMGEM, ResDiff, deterministic SongUNet).
@@ -53,7 +53,7 @@ ______________________________________________________________________
 
 ### Utilities (`utils/`)
 
-Helper modules for diagnostics, training metrics, the file-based tracker, xarray transformations, unit conversions, operators, imputers, forcings, dates, Zarr I/O, distributed training, run-directory paths and logging configuration.
+Helper modules for diagnostics, training metrics, the file-based tracker, xarray transformations, operators, imputers, dates, Zarr I/O and the store format, distributed training, run-directory paths and logging configuration.
 
 ______________________________________________________________________
 

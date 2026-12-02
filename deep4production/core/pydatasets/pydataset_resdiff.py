@@ -5,7 +5,7 @@ PyTorch dataset for residual diffusion models (ResDiff / CorrDiff style).
 
 ``ResDiffPyDataset`` extends ``PyDataset``: a frozen deterministic regressor is
 run once over every target date, and the residuals ``y - regressor(x)`` and the
-regressor predictions (both in normalized space) are cached in a d4p Zarr v2
+regressor predictions (both in normalized space) are cached in a d4p Zarr
 store. Samples are then served as ``(residual, c_low, c_high)`` tuples for the
 training of the diffusion model.
 
@@ -16,7 +16,6 @@ import logging
 import os
 import time
 
-import numcodecs
 import numpy as np
 import torch
 import torch.nn.functional as F
@@ -31,6 +30,14 @@ from deep4production.deep.models.diffusion.patching import (
 from deep4production.deep.models.unet.padding import build_padder
 from deep4production.deep.utils import load_model
 from deep4production.utils.distributed import barrier, is_main_process
+from deep4production.utils.zarr import (
+    FORMAT_VERSION,
+    MISSING_UNITS,
+    STATISTICS,
+    create_data_array,
+    read_statistics,
+    write_array,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -444,10 +451,12 @@ class ResDiffPyDataset(PyDataset):
         else:
             self.data["r"] = [r["data"] for r in r_zarr]
 
-        # The store statistics cover 2C channels; the first C are the residuals.
-        n_y = len(self.vars_y)
-        self.residual_mean_raw = np.asarray(r_zarr[0]["mean"], dtype=np.float64)[:n_y]
-        self.residual_std_raw = np.asarray(r_zarr[0]["std"], dtype=np.float64)[:n_y]
+        # The store has 2C channels; only the C residual channels are used here.
+        residual_stats = [
+            read_statistics(r_zarr[0], f"{var}_residual") for var in self.vars_y
+        ]
+        self.residual_mean_raw = np.array([s["mean"] for s in residual_stats])
+        self.residual_std_raw = np.array([s["std"] for s in residual_stats])
         self.residual_count = len(self.target_dates) * self.G_y
         self.set_residual_norm(self.residual_mean_raw, self.residual_std_raw)
 
@@ -464,17 +473,18 @@ class ResDiffPyDataset(PyDataset):
         Returns
         -------
         bool
-            True if the store is a Zarr group with ``data`` and ``mean`` arrays
-            (``mean`` is written after all the data by ``_write_residuals_zarr``).
+            True if the store is a Zarr group with the ``data`` array and all
+            the statistics arrays (written after all the data by
+            ``_write_residuals_zarr``).
         """
         if not os.path.exists(path):
             return False
         try:
             store = zarr.open(path, mode="r")
             return (
-                isinstance(store, zarr.hierarchy.Group)
+                isinstance(store, zarr.Group)
                 and "data" in store
-                and "mean" in store
+                and all(name in store for name in STATISTICS)
             )
         except Exception:
             return False
@@ -484,7 +494,8 @@ class ResDiffPyDataset(PyDataset):
     ) -> None:
         """
         Run the regressor over all target dates in batches and write the
-        residuals and normalized predictions to a d4p Zarr v2 store.
+        residuals and normalized predictions to a d4p Zarr store (Zarr
+        format 2).
 
         Parameters
         ----------
@@ -504,7 +515,6 @@ class ResDiffPyDataset(PyDataset):
         ``norm_y(y) - regressor(x)`` followed by the regressor predictions. The
         per-channel population statistics are accumulated during the write.
         """
-        blk = numcodecs.Blosc(cname="zstd", clevel=5)
         device = next(self.regressor_model.parameters()).device
         num_y = len(self.vars_y)
         T = len(self.target_dates)
@@ -518,15 +528,8 @@ class ResDiffPyDataset(PyDataset):
         )
 
         zarr_group = zarr.open_group(path, mode="w")
-        data_arr = zarr_group.create_dataset(
-            "data",
-            shape=(T, 2 * num_y, G),
-            chunks=(1, 2 * num_y, G),
-            dtype="float32",
-            compressor=blk,
-            fill_value=np.nan,
-        )
-        self._write_residuals_coordinates(zarr_group, blk)
+        data_arr = create_data_array(zarr_group, (T, 2 * num_y, G))
+        self._write_residuals_coordinates(zarr_group)
         self._write_residuals_attributes(zarr_group, variables_residuals)
 
         n_ch = 2 * num_y
@@ -571,13 +574,11 @@ class ResDiffPyDataset(PyDataset):
             logger.info("Residuals: %d / %d dates.", min(start + batch_size, T), T)
 
         self._write_residuals_statistics(
-            zarr_group, blk, sum1, sum2, min_vals, max_vals, T * G
+            zarr_group, sum1, sum2, min_vals, max_vals, T * G
         )
         logger.info("Saved residuals store at %s", path)
 
-    def _write_residuals_coordinates(
-        self, zarr_group: zarr.Group, compressor: numcodecs.Blosc
-    ) -> None:
+    def _write_residuals_coordinates(self, zarr_group: zarr.Group) -> None:
         """
         Write the ``dates``, ``latitudes`` and ``longitudes`` arrays of the
         residuals store, taking the coordinates from the predictand store.
@@ -586,43 +587,21 @@ class ResDiffPyDataset(PyDataset):
         ----------
         zarr_group : zarr.Group
             Residuals store being written, modified in place.
-
-        compressor : numcodecs.Blosc
-            Compressor of the arrays.
         """
-        T = len(self.target_dates)
-        lats = self.y[0]["latitudes"][:].astype(np.float32)
-        lons = self.y[0]["longitudes"][:].astype(np.float32)
-        dates_dt = np.array(self.target_dates, dtype="datetime64[ns]").astype(
+        lats = np.asarray(self.y[0]["latitudes"][:], dtype=np.float64)
+        lons = np.asarray(self.y[0]["longitudes"][:], dtype=np.float64)
+        dates = np.array(self.target_dates, dtype="datetime64[ns]").astype(
             "datetime64[s]"
         )
-        zarr_group.create_dataset(
-            "dates",
-            data=dates_dt,
-            chunks=(T,),
-            dtype="datetime64[s]",
-            compressor=compressor,
-        )
-        zarr_group.create_dataset(
-            "latitudes",
-            data=lats,
-            chunks=(len(lats),),
-            dtype="float32",
-            compressor=compressor,
-        )
-        zarr_group.create_dataset(
-            "longitudes",
-            data=lons,
-            chunks=(len(lons),),
-            dtype="float32",
-            compressor=compressor,
-        )
+        write_array(zarr_group, "dates", dates, "time")
+        write_array(zarr_group, "latitudes", lats, "gridpoint")
+        write_array(zarr_group, "longitudes", lons, "gridpoint")
 
     def _write_residuals_attributes(
         self, zarr_group: zarr.Group, variables_residuals: list
     ) -> None:
         """
-        Write the d4p v2 group attributes of the residuals store.
+        Write the d4p group attributes of the residuals store.
 
         Parameters
         ----------
@@ -636,7 +615,7 @@ class ResDiffPyDataset(PyDataset):
         num_y = len(self.vars_y)
         G = self.G_y
         freq = self.x[0].attrs.get("frequency")
-        zarr_group.attrs["format_version"] = 2
+        zarr_group.attrs["format_version"] = FORMAT_VERSION
         zarr_group.attrs["date_init_yaml"] = str(self.target_dates[0])
         zarr_group.attrs["date_end_yaml"] = str(self.target_dates[-1])
         zarr_group.attrs["num_samples"] = T
@@ -650,7 +629,7 @@ class ResDiffPyDataset(PyDataset):
         zarr_group.attrs["is_regular"] = True
         zarr_group.attrs["H"] = self.H_y
         zarr_group.attrs["W"] = self.W_y
-        zarr_group.attrs["units"] = {v: "N/A" for v in variables_residuals}
+        zarr_group.attrs["units"] = {v: MISSING_UNITS for v in variables_residuals}
         zarr_group.attrs["variables_metadata"] = {
             v: {"constant_in_time": False}
             for v in variables_residuals
@@ -810,7 +789,6 @@ class ResDiffPyDataset(PyDataset):
     def _write_residuals_statistics(
         self,
         zarr_group: zarr.Group,
-        compressor: numcodecs.Blosc,
         sum1: np.ndarray,
         sum2: np.ndarray,
         min_vals: np.ndarray,
@@ -818,16 +796,13 @@ class ResDiffPyDataset(PyDataset):
         N: int,
     ) -> None:
         """
-        Write the per-channel ``mean``, ``std``, ``min`` and ``max`` arrays of
-        the residuals store from the accumulated sums.
+        Write the per-channel ``mean``, ``std``, ``min`` and ``max`` arrays
+        (float64) of the residuals store from the accumulated sums.
 
         Parameters
         ----------
         zarr_group : zarr.Group
             Residuals store being written, modified in place.
-
-        compressor : numcodecs.Blosc
-            Compressor of the arrays.
 
         sum1 : np.ndarray
             Per-channel sum of the values, float64 of shape (2 C_y,).
@@ -847,27 +822,14 @@ class ResDiffPyDataset(PyDataset):
         Notes
         -----
         The std is the population std (no Bessel correction). These arrays are
-        written after all the data, so ``_residuals_zarr_valid`` uses the
-        presence of ``mean`` as completion marker.
+        written after all the data, so ``_residuals_zarr_valid`` uses their
+        presence as completion marker.
         """
-        n_ch = len(sum1)
-        mean_arr = (sum1 / N).astype(np.float32)
-        std_arr = np.sqrt(np.maximum(sum2 / N - (sum1 / N) ** 2, 0)).astype(np.float32)
-        min_arr = min_vals.astype(np.float32)
-        max_arr = max_vals.astype(np.float32)
-        for name, values in (
-            ("mean", mean_arr),
-            ("std", std_arr),
-            ("min", min_arr),
-            ("max", max_arr),
-        ):
-            zarr_group.create_dataset(
-                name,
-                data=values,
-                chunks=(n_ch,),
-                dtype="float32",
-                compressor=compressor,
-            )
+        mean = sum1 / N
+        std = np.sqrt(np.maximum(sum2 / N - mean**2, 0))
+        statistics = (mean, std, min_vals, max_vals)
+        for name, values in zip(STATISTICS, statistics):
+            write_array(zarr_group, name, values.astype(np.float64), "variable")
 
 
 def pool_residual_norm(

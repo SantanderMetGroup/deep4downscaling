@@ -50,13 +50,12 @@ freq: 1D
 data:
   paths: [path/to/your/predictands/tasmax_*.nc]
   vars: [tasmax]
-  unit_conversion:               # optional, applied before the statistics
-    tasmax:
-      name: kelvin_to_celsius
 
 output_path: path/to/your/y.zarr
 overwrite: false
 ```
+
+Values and units are stored as they are in the NetCDF files, and the predictions are in the same units. To use other units (e.g. degrees Celsius instead of kelvin), convert the files before `d4p-create` (see [Units](data-conventions.md#units)).
 
 ```bash
 d4p-create create_y.yaml

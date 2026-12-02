@@ -1,12 +1,12 @@
 # SPDX-License-Identifier: MIT
 
 """
-Conversion of NetCDF climate data into the d4p Zarr v2 store.
+Conversion of NetCDF climate data into the d4p Zarr store.
 
-The ``dataset`` class selects the requested variables and dates from one or more
-NetCDF files, counts and optionally imputes NaNs, and writes the data together
-with its per-channel statistics to a Zarr v2 store read by the rest of the
-library.
+The ``DatasetWriter`` class selects the requested variables and dates from one
+or more NetCDF files, counts and optionally imputes NaNs, and writes the data
+together with its per-channel statistics to a Zarr store (Zarr format 2) read
+by the rest of the library.
 
 Author: Jorge Baño-Medina
 """
@@ -16,7 +16,6 @@ import logging
 import os
 
 import cftime
-import numcodecs
 import numpy as np
 import pandas as pd
 import xarray as xr
@@ -26,14 +25,23 @@ from torch.utils.data import Dataset
 from deep4production.utils.general import is_grid_regular
 from deep4production.utils.imputers import Imputers
 from deep4production.utils.trans import xarray_to_numpy
-from deep4production.utils.units import UnitConverter
+from deep4production.utils.zarr import (
+    FORMAT_VERSION,
+    MISSING_UNITS,
+    STATISTICS,
+    create_data_array,
+    write_array,
+)
 
 logger = logging.getLogger(__name__)
+
+# Keys allowed in the ``data`` block of a ``d4p-create`` recipe.
+_DATA_KEYS = ("vars", "paths", "imputer")
 
 
 class DatasetWriter(Dataset):
     """
-    Converter of NetCDF climate data into a d4p Zarr v2 store.
+    Converter of NetCDF climate data into a d4p Zarr store.
 
     Selects the requested variables and dates from the source NetCDF files,
     counts and optionally imputes NaNs and computes per-channel statistics. The
@@ -52,16 +60,19 @@ class DatasetWriter(Dataset):
         ``pd.date_range`` (e.g. ``"D"``).
 
     data : dict
-        Dataset configuration. Keys read: ``vars`` (list of variable names, in
-        channel order), ``paths`` (list of NetCDF paths or glob patterns),
+        Dataset configuration. Keys: ``vars`` (list of variable names, in
+        channel order), ``paths`` (list of NetCDF paths or glob patterns) and
         ``imputer`` (optional, per-variable imputer configuration with a
-        ``default`` entry) and ``unit_conversion`` (optional, per-variable unit
-        conversion configuration).
+        ``default`` entry).
 
     Raises
     ------
     ValueError
-        If a variable of ``vars`` is not found in any source file.
+        If ``data`` has a key other than ``vars``, ``paths`` and ``imputer``,
+        if no source file is found, if no requested date is in the source
+        files, or if a variable of ``vars`` is in no source file, is not on
+        the store grid, has a time dimension of length 1 or has no date in
+        the requested period.
 
     Notes
     -----
@@ -70,20 +81,22 @@ class DatasetWriter(Dataset):
     """
 
     def __init__(self, date_init: str, date_end: str, freq: str, data: dict) -> None:
+        self._check_data_keys(data)
         self.data = data
         self.variables = data["vars"]
         self.num_vars = len(self.variables)
 
         self.source_files = self._find_source_files(self.data["paths"])
         self.num_sources = len(self.source_files)
+        if self.num_sources == 0:
+            raise ValueError(f"No source file found for data.paths {data['paths']}.")
         logger.info("Found %d source NetCDF files.", self.num_sources)
-        self._check_variables_in_sources()
 
         self._set_temporal_info(date_init, date_end, freq)
         self._set_spatial_info()
+        self._check_variables_in_sources()
 
         self.imputer = data.get("imputer", None)
-        self.unit_conversion = data.get("unit_conversion", None)
 
     def get_spatial_dims(self, dataset: xr.Dataset) -> tuple[list[str], bool]:
         """
@@ -116,7 +129,9 @@ class DatasetWriter(Dataset):
         """
         Collect the dates available in a set of NetCDF files.
 
-        Files that cannot be read are skipped with a warning.
+        Files without a ``time`` dimension (constant fields such as
+        orography) are skipped. Files that cannot be read are skipped with a
+        warning.
 
         Parameters
         ----------
@@ -132,11 +147,16 @@ class DatasetWriter(Dataset):
         for p in paths:
             try:
                 with xr.open_dataset(p) as ds:
+                    if "time" not in ds.dims:
+                        logger.debug("No time dimension in %s, skipping.", p)
+                        continue
                     times = ds["time"].values
                     times_str = [str(t) for t in times]
                     available_dates.append(times_str)
             except Exception as e:
                 logger.warning("Could not read %s: %s", p, e)
+        if not available_dates:
+            return np.array([], dtype="datetime64[ns]")
         return np.array(np.concatenate(available_dates), dtype="datetime64[ns]")
 
     def compute_stats_per_channel(
@@ -149,21 +169,23 @@ class DatasetWriter(Dataset):
         Parameters
         ----------
         zarr_group : zarr.Group
-            Opened Zarr v2 group holding a ``data`` array of shape (T, C, G).
+            Opened Zarr group holding a ``data`` array of shape (T, C, G).
 
         Returns
         -------
         np.ndarray
-            Per-channel mean, float32 of shape (C,).
+            Per-channel mean, float64 of shape (C,).
 
         np.ndarray
-            Per-channel standard deviation (Bessel-corrected), float32 of shape (C,).
+            Per-channel standard deviation (Bessel-corrected), float64 of shape (C,).
 
         np.ndarray
-            Per-channel minimum, float32 of shape (C,).
+            Per-channel minimum (the float32 extreme of the data), float64 of
+            shape (C,).
 
         np.ndarray
-            Per-channel maximum, float32 of shape (C,).
+            Per-channel maximum (the float32 extreme of the data), float64 of
+            shape (C,).
 
         Notes
         -----
@@ -192,7 +214,7 @@ class DatasetWriter(Dataset):
         mean = sum1 / n_safe
         var = (sum2 - n * mean**2) / np.maximum(n - 1, 1)
         std = np.sqrt(np.maximum(var, 0.0))
-        return mean.astype(np.float32), std.astype(np.float32), min_vals, max_vals
+        return mean, std, min_vals.astype(np.float64), max_vals.astype(np.float64)
 
     def count_nans(self, zarr_group: zarr.Group) -> tuple[dict, dict]:
         """
@@ -201,7 +223,7 @@ class DatasetWriter(Dataset):
         Parameters
         ----------
         zarr_group : zarr.Group
-            Opened Zarr v2 group holding a ``data`` array of shape (T, C, G).
+            Opened Zarr group holding a ``data`` array of shape (T, C, G).
 
         Returns
         -------
@@ -252,7 +274,7 @@ class DatasetWriter(Dataset):
         Parameters
         ----------
         zarr_group : zarr.Group
-            Opened Zarr v2 group, modified in place.
+            Opened Zarr group, modified in place.
 
         zarr_attrs : dict
             Dynamic NaN indices, ``{variable: [[time_idx, gridpoint_idx], ...]}``.
@@ -327,64 +349,22 @@ class DatasetWriter(Dataset):
         Returns
         -------
         str
-            Units of the variable, or ``"N/A"`` (with a warning) when the
-            attribute is missing.
+            Units of the variable, or ``MISSING_UNITS`` (``"NaN"``, with a
+            warning) when the attribute is missing or empty.
         """
-        units = ds[var].attrs.get("units", "N/A")
-        if units == "N/A":
-            logger.warning("No units attribute found for variable '%s'", var)
+        units = ds[var].attrs.get("units")
+        if not units:
+            logger.warning(
+                "No units attribute found for variable '%s'; storing '%s'.",
+                var,
+                MISSING_UNITS,
+            )
+            return MISSING_UNITS
         return units
-
-    def convert_units(
-        self, var: str, xdata: np.ndarray, source_units: str
-    ) -> tuple[np.ndarray, str]:
-        """
-        Apply the unit conversion configured for a variable.
-
-        Conversions are configured per variable under ``data["unit_conversion"]``
-        and resolved against ``deep4production.utils.units.UnitConverter``. They are
-        applied when the store is created, before the statistics are computed,
-        and the returned units are recorded in the store's ``units`` attribute.
-
-        Parameters
-        ----------
-        var : str
-            Variable name.
-
-        xdata : np.ndarray
-            Raw values of the variable read from NetCDF.
-
-        source_units : str
-            Units found in the source NetCDF.
-
-        Returns
-        -------
-        np.ndarray
-            Converted values as float32, or ``xdata`` unchanged when no
-            conversion is configured for ``var``.
-
-        str
-            Target units, or ``source_units`` when no conversion is configured.
-        """
-        if self.unit_conversion is None or var not in self.unit_conversion:
-            return xdata, source_units
-
-        conv = self.unit_conversion[var]
-        conv_name = conv["name"]
-        kwargs_conv = {k: v for k, v in conv.items() if k != "name"}
-        converted, target_units = getattr(UnitConverter(xdata), conv_name)(**kwargs_conv)
-        logger.info(
-            "[%s] Unit conversion '%s': %s -> %s",
-            var,
-            conv_name,
-            source_units,
-            target_units,
-        )
-        return converted.astype(np.float32), target_units
 
     def to_disk(self, zarr_path: str) -> str:
         """
-        Write the dataset to disk as a Zarr v2 store.
+        Write the dataset to disk as a Zarr store (Zarr format 2).
 
         Parameters
         ----------
@@ -398,49 +378,69 @@ class DatasetWriter(Dataset):
 
         Notes
         -----
-        Store layout::
+        Store layout (arrays compressed with Blosc zstd, level 5)::
 
-            data/        (T, C, G) float32, chunks (1, C, G)
+            data/        (T, C, G) float32, chunks (1, C, G), fill value NaN
             dates/       (T,)      datetime64[s]
-            latitudes/   (G,)      float32
-            longitudes/  (G,)      float32
-            mean/        (C,)      float32, per-channel NaN-aware statistics
-            std/         (C,)      float32
-            min/         (C,)      float32
-            max/         (C,)      float32
+            latitudes/   (G,)      float64
+            longitudes/  (G,)      float64
+            mean/        (C,)      float64, per-channel NaN-aware statistics
+            std/         (C,)      float64
+            min/         (C,)      float64
+            max/         (C,)      float64
 
-        Group attributes: ``format_version`` (2), ``variables`` ({name: idx}),
-        ``units``, ``frequency``, ``shape`` ([T, C, G]), ``is_regular``, ``H``
-        and ``W`` (regular grids only), ``constant_fields``,
-        ``variables_metadata``, ``idx_fixed_nan``, ``idx_dynamic_nan``,
-        ``date_init_yaml``, ``date_end_yaml``, ``num_samples``,
-        ``num_samples_yaml`` and ``name_dims``.
+        The dimension names of the arrays are ``time``, ``variable`` and
+        ``gridpoint``.
+
+        Group attributes: ``format_version`` (3), ``variables`` ({name: idx}),
+        ``units`` (the ``units`` attribute of each source variable,
+        ``MISSING_UNITS`` when it has none), ``frequency``, ``shape``
+        ([T, C, G]), ``is_regular``, ``H`` and ``W`` (regular grids only),
+        ``constant_fields``, ``variables_metadata``, ``idx_fixed_nan``,
+        ``idx_dynamic_nan``, ``date_init_yaml``, ``date_end_yaml``,
+        ``num_samples``, ``num_samples_yaml`` and ``name_dims``.
         """
-        blk = numcodecs.Blosc(cname="zstd", clevel=5)
-
         zarr_group = zarr.open_group(zarr_path, mode="w")
-        data_arr = zarr_group.create_dataset(
-            "data",
-            shape=(self.num_samples, self.num_vars, self.number_gridpoints),
-            chunks=(1, self.num_vars, self.number_gridpoints),
-            dtype="float32",
-            compressor=blk,
-            fill_value=np.nan,
+        data_arr = create_data_array(
+            zarr_group, (self.num_samples, self.num_vars, self.number_gridpoints)
         )
 
         self._write_group_attributes(zarr_group)
-        self._write_coordinates(zarr_group, blk)
+        self._write_coordinates(zarr_group)
 
-        constant_vars, units_dict = self._write_source_variables(zarr_group, data_arr)
-        zarr_group.attrs["units"] = units_dict
+        constant_vars, units = self._write_source_variables(zarr_group, data_arr)
+        zarr_group.attrs["units"] = units
 
         self._write_variables_metadata(zarr_group, constant_vars)
 
         self._write_nan_indices(zarr_group)
-        self._write_statistics(zarr_group, blk)
+        self._write_statistics(zarr_group)
 
         logger.info("Saved store at %s", zarr_path)
         return zarr_path
+
+    @staticmethod
+    def _check_data_keys(data: dict) -> None:
+        """
+        Check that the ``data`` block of the recipe only has known keys.
+
+        Parameters
+        ----------
+        data : dict
+            Dataset configuration.
+
+        Raises
+        ------
+        ValueError
+            If ``data`` has a key other than ``vars``, ``paths`` and
+            ``imputer``.
+        """
+        unknown = [key for key in data if key not in _DATA_KEYS]
+        if unknown:
+            raise ValueError(
+                f"Unknown keys {unknown} in data; allowed keys are "
+                f"{list(_DATA_KEYS)}."
+            )
 
     def _find_source_files(self, raw_sources: list[str]) -> list[str]:
         """
@@ -472,23 +472,97 @@ class DatasetWriter(Dataset):
 
     def _check_variables_in_sources(self) -> None:
         """
-        Check that every requested variable is present in a source file.
+        Check, before anything is written, that every requested variable can
+        be written from the source files.
 
         Raises
         ------
         ValueError
-            If a variable of ``vars`` is not found in any source file; it would
-            otherwise be written as an all-NaN channel.
+            If a variable of ``vars`` is not found in any source file, is not on
+            the store grid, has a time dimension of length 1 (a static field
+            must have none) or has no date in the requested period. Such a
+            variable would otherwise be written wrongly or not at all.
         """
         found = set()
+        with_data = set()
         for source in self.source_files:
             with xr.open_dataset(source) as ds:
-                found.update(ds.data_vars)
+                for var in self.variables:
+                    if var not in ds.data_vars:
+                        continue
+                    found.add(var)
+                    self._check_number_gridpoints(ds[var], var, source)
+                    if ds[var].sizes.get("time") == 1 and self.num_samples > 1:
+                        raise ValueError(
+                            f"Variable '{var}' in {source} has a time dimension "
+                            f"of length 1; remove it to use the variable as a "
+                            f"constant field."
+                        )
+                    if "time" not in ds[var].dims or self._has_requested_dates(ds):
+                        with_data.add(var)
+
         missing = [var for var in self.variables if var not in found]
         if missing:
             raise ValueError(
                 f"Variables {missing} of data.vars are not in any source file."
             )
+        without_data = [var for var in self.variables if var not in with_data]
+        if without_data:
+            raise ValueError(
+                f"No values can be written for variables {without_data}: none of "
+                f"their source files has a date in the requested period "
+                f"({self.date_init} to {self.date_end})."
+            )
+
+    def _check_number_gridpoints(
+        self, variable: xr.DataArray, var: str, source: str
+    ) -> None:
+        """
+        Check that a variable is on the store grid.
+
+        Parameters
+        ----------
+        variable : xr.DataArray
+            Variable read from ``source``.
+
+        var : str
+            Variable name.
+
+        source : str
+            Path of the source file.
+
+        Raises
+        ------
+        ValueError
+            If the number of gridpoints of ``variable`` differs from that of
+            the store grid, taken from the first source file.
+        """
+        num_gridpoints = int(
+            np.prod([size for dim, size in variable.sizes.items() if dim != "time"])
+        )
+        if num_gridpoints != self.number_gridpoints:
+            raise ValueError(
+                f"Variable '{var}' in {source} has {num_gridpoints} gridpoints, "
+                f"but the store grid (from {self.source_files[0]}) has "
+                f"{self.number_gridpoints}."
+            )
+
+    def _has_requested_dates(self, ds: xr.Dataset) -> bool:
+        """
+        Whether a source file holds any of the dates to write.
+
+        Parameters
+        ----------
+        ds : xr.Dataset
+            Source dataset with a ``time`` coordinate.
+
+        Returns
+        -------
+        bool
+            True if a date of ``ds`` is in ``self.dates``.
+        """
+        times = np.array([str(t) for t in ds["time"].values], dtype="datetime64[ns]")
+        return bool(np.isin(times, self.dates).any())
 
     def _set_temporal_info(self, date_init: str, date_end: str, freq: str) -> None:
         """
@@ -518,6 +592,11 @@ class DatasetWriter(Dataset):
         available_dates = self.get_available_dates_in_sources(self.source_files)
         self.dates = np.array([d for d in dates_yaml if d in available_dates])
         self.num_samples = len(self.dates)
+        if self.num_samples == 0:
+            raise ValueError(
+                f"None of the {self.num_samples_yaml} requested dates "
+                f"({self.date_init} to {self.date_end}) is in the source files."
+            )
         msg = (
             "Found %d of %d requested samples from the YAML period in the source "
             "NetCDF files."
@@ -556,7 +635,7 @@ class DatasetWriter(Dataset):
         zarr_group : zarr.Group
             Store being written, modified in place.
         """
-        zarr_group.attrs["format_version"] = 2
+        zarr_group.attrs["format_version"] = FORMAT_VERSION
         zarr_group.attrs["date_init_yaml"] = str(self.date_init)
         zarr_group.attrs["date_end_yaml"] = str(self.date_end)
         zarr_group.attrs["num_samples"] = self.num_samples
@@ -576,9 +655,7 @@ class DatasetWriter(Dataset):
             zarr_group.attrs["H"] = self.H
             zarr_group.attrs["W"] = self.W
 
-    def _write_coordinates(
-        self, zarr_group: zarr.Group, compressor: numcodecs.Blosc
-    ) -> None:
+    def _write_coordinates(self, zarr_group: zarr.Group) -> None:
         """
         Write the ``dates``, ``latitudes`` and ``longitudes`` arrays.
 
@@ -586,32 +663,11 @@ class DatasetWriter(Dataset):
         ----------
         zarr_group : zarr.Group
             Store being written, modified in place.
-
-        compressor : numcodecs.Blosc
-            Compressor of the arrays.
         """
-        dates_dt = np.array(self.dates, dtype="datetime64[s]")
-        zarr_group.create_dataset(
-            "dates",
-            data=dates_dt,
-            chunks=(len(dates_dt),),
-            dtype="datetime64[s]",
-            compressor=compressor,
-        )
-        zarr_group.create_dataset(
-            "latitudes",
-            data=self.lat.astype(np.float32),
-            chunks=(len(self.lat),),
-            dtype="float32",
-            compressor=compressor,
-        )
-        zarr_group.create_dataset(
-            "longitudes",
-            data=self.lon.astype(np.float32),
-            chunks=(len(self.lon),),
-            dtype="float32",
-            compressor=compressor,
-        )
+        dates = np.array(self.dates, dtype="datetime64[s]")
+        write_array(zarr_group, "dates", dates, "time")
+        write_array(zarr_group, "latitudes", self.lat.astype(np.float64), "gridpoint")
+        write_array(zarr_group, "longitudes", self.lon.astype(np.float64), "gridpoint")
 
     def _write_source_variables(
         self, zarr_group: zarr.Group, data_arr: zarr.Array
@@ -633,10 +689,10 @@ class DatasetWriter(Dataset):
             Variables without a time dimension (e.g. orography).
 
         dict
-            Units of each written variable, after unit conversion.
+            Units of each variable, read from the first source file holding it.
         """
         constant_vars = set()
-        units_dict = {}
+        units = {}
 
         for source in self.source_files:
             x = xr.open_dataset(source)
@@ -654,22 +710,19 @@ class DatasetWriter(Dataset):
                 )
                 idx_var = zarr_group.attrs["variables"][var]
                 x_ = x[[var]]
-                units_dict[var] = self.get_units(ds=x_, var=var)
+                if var not in units:
+                    units[var] = self.get_units(ds=x_, var=var)
 
                 if "time" in x_.dims:
-                    units_dict[var] = self._write_time_variable(
-                        x_, var, idx_var, source, data_arr, units_dict[var]
-                    )
+                    self._write_time_variable(x_, var, idx_var, source, data_arr)
                 else:
+                    self._write_constant_variable(x_, var, idx_var, data_arr)
                     constant_vars.add(var)
-                    units_dict[var] = self._write_constant_variable(
-                        x_, var, idx_var, data_arr, units_dict[var]
-                    )
 
             x.close()
             del x
 
-        return constant_vars, units_dict
+        return constant_vars, units
 
     def _write_time_variable(
         self,
@@ -678,8 +731,7 @@ class DatasetWriter(Dataset):
         idx_var: int,
         source: str,
         data_arr: zarr.Array,
-        units: str,
-    ) -> str:
+    ) -> None:
         """
         Write the requested dates of a time-dependent variable into ``data_arr``.
 
@@ -699,16 +751,9 @@ class DatasetWriter(Dataset):
 
         data_arr : zarr.Array
             ``data`` array of the store, written in place.
-
-        units : str
-            Units of ``var`` in the source file.
-
-        Returns
-        -------
-        str
-            Units of the written values (``units`` when no conversion applies or
-            when no date of ``source`` is requested).
         """
+        if isinstance(x_.time.values[0], cftime.DatetimeNoLeap):
+            x_ = x_.convert_calendar("standard")
         avail_dates = x_.time.values.astype("datetime64[ns]")
         matching_dates = np.intersect1d(self.dates, avail_dates)
         if len(matching_dates) == 0:
@@ -716,20 +761,16 @@ class DatasetWriter(Dataset):
                 "No dates in %s match the requested period; skipping.",
                 source,
             )
-            return units
+            return
         idx_samples = [np.where(self.dates == t)[0][0] for t in matching_dates]
-        if isinstance(x_.time.values[0], cftime.DatetimeNoLeap):
-            x_ = x_.convert_calendar("standard")
         x_ = x_.sel(time=matching_dates)
         if self.is_regular:
             x_ = x_.stack(point=self.spatial_dims)
         xdata = xarray_to_numpy(x_).astype(np.float32)
         x_.close()
         del x_
-        xdata, units = self.convert_units(var, xdata, units)
         for i, t_idx in enumerate(idx_samples):
             data_arr[t_idx, idx_var, :] = xdata[i]
-        return units
 
     def _write_constant_variable(
         self,
@@ -737,8 +778,7 @@ class DatasetWriter(Dataset):
         var: str,
         idx_var: int,
         data_arr: zarr.Array,
-        units: str,
-    ) -> str:
+    ) -> None:
         """
         Write a variable without time dimension, repeated at every time step.
 
@@ -755,23 +795,13 @@ class DatasetWriter(Dataset):
 
         data_arr : zarr.Array
             ``data`` array of the store, written in place.
-
-        units : str
-            Units of ``var`` in the source file.
-
-        Returns
-        -------
-        str
-            Units of the written values.
         """
         if self.is_regular:
             x_ = x_.stack(point=self.spatial_dims)
         xdata = xarray_to_numpy(x_).astype(np.float32)
         x_.close()
         del x_
-        xdata, units = self.convert_units(var, xdata, units)
         data_arr[:, idx_var, :] = np.tile(xdata, (self.num_samples, 1))
-        return units
 
     def _write_variables_metadata(
         self, zarr_group: zarr.Group, constant_vars: set[str]
@@ -822,34 +852,17 @@ class DatasetWriter(Dataset):
                 lons=zarr_group["longitudes"][:],
             )
 
-    def _write_statistics(
-        self, zarr_group: zarr.Group, compressor: numcodecs.Blosc
-    ) -> None:
+    def _write_statistics(self, zarr_group: zarr.Group) -> None:
         """
         Compute the per-channel statistics and write the ``mean``, ``std``,
-        ``min`` and ``max`` arrays.
+        ``min`` and ``max`` arrays (float64).
 
         Parameters
         ----------
         zarr_group : zarr.Group
             Store being written, modified in place.
-
-        compressor : numcodecs.Blosc
-            Compressor of the arrays.
         """
         logger.info("Computing stats.")
-        mean_arr, std_arr, min_arr, max_arr = self.compute_stats_per_channel(zarr_group)
-
-        for name, values in (
-            ("mean", mean_arr),
-            ("std", std_arr),
-            ("min", min_arr),
-            ("max", max_arr),
-        ):
-            zarr_group.create_dataset(
-                name,
-                data=values,
-                chunks=(self.num_vars,),
-                dtype="float32",
-                compressor=compressor,
-            )
+        statistics = self.compute_stats_per_channel(zarr_group)
+        for name, values in zip(STATISTICS, statistics):
+            write_array(zarr_group, name, values, "variable")

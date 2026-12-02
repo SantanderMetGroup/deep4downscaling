@@ -14,6 +14,8 @@ It lives outside the repository, in the sibling folder `d4p-smoke-test`:
 | `plot_maps.py` | Daily maps, time-mean maps and bias, and the loss curve of each run |
 | `compare_runs.py` | Compares two output folders |
 | `check_fixes.py` | Tier 3 checks of library fixes that have no baseline reference |
+| `check_datasets.py` | `datasets` tier: checks of the Zarr stores of `d4p-create` on synthetic data |
+| `benchmark_zarr.py` | Read speed of the `data` array with zarr-python 2 and zarr-python 3 (not part of the normal checks) |
 | `model_fingerprints.py`, `run_fingerprints.sh` | Forward pass of every model on fixed inputs, compared between two code versions |
 | `recipes/data/` | Dataset recipes: training years 1961-1964 and test predictors for 1981 |
 | `recipes/<model>/` | `train.yaml` and `inference.yaml` of each model, in a small configuration |
@@ -35,14 +37,14 @@ D4P_SMOKE_CODE=path/to/frozen/deep4production bash run_smoke.sh baseline
 ```
 
 ```bash
-bash run_smoke.sh <tag> [cpu|gpu] [tier1|tier2|tier3|all]
+bash run_smoke.sh <tag> [cpu|gpu] [datasets|tier1|tier2|tier3|all]
 ```
 
 | Argument | Default | Meaning |
 | --- | --- | --- |
 | `tag` | required | Name of the output folder (`outputs/<tag>/`) |
 | device | `cpu` | `cpu` hides the GPUs and is the reference for exact comparisons; tier 2 models are meant to run with `gpu` |
-| tiers | `tier1` | `tier1` (DeepESD models), `tier2` (the other models), `tier3` (runs and checks with no baseline reference) or `all` |
+| tiers | `tier1` | `tier1` (DeepESD models), `tier2` (the other models), `tier3` (runs and checks with no baseline reference), `datasets` (dataset checks on synthetic data) or `all` (the four) |
 
 | Environment variable | Default | Meaning |
 | --- | --- | --- |
@@ -69,23 +71,36 @@ Use the same device and tiers as the reference.
 
 ## 3. Compare
 
+Run `compare_runs.py`:
+
 ```bash
 python compare_runs.py outputs/baseline outputs/refactored [tolerance]
 ```
 
-`compare_runs.py` checks:
+It compares the Zarr datasets in `data/`, the stage status (a stage that passed in the
+reference must pass in the new run) and, for every run, the checkpoints, the tracker CSV
+files and the NetCDF files of `outputs/predictions/` and `outputs/xai/`. It prints one line
+per artefact with the maximum absolute difference and `PASS` or `FAIL`, and exits with
+status 1 if any check fails. When every member of a reference prediction file is a copy of
+its member 0, only member 0 is compared.
 
-- every array and the attributes of the Zarr datasets in `data/`;
-- the stage status: a stage that passed in the reference must pass in the new run;
-- for every run: the checkpoints in `outputs/models/`, the tracker CSV files and the NetCDF
-  files in `outputs/predictions/` and `outputs/xai/`.
+The tolerance (default 0) applies to the model artefacts only. The datasets are always
+compared exactly (`[exact]` in the report), allowing only for the differences between the
+previous store layout and the current one: the float64 statistics and coordinates of the
+new stores are compared after casting them to the baseline's float32, and missing units
+`"N/A"` match `"NaN"`. The full list is in the `README.md` of `d4p-smoke-test`.
 
-It prints one line per artefact with the maximum absolute difference and `PASS` or `FAIL`
-(`missing` when the new run lacks the file), a summary line, and exits with status 1 if any
-check fails. The default tolerance is 0 (bit-identical results), which CPU runs in the same
-environment are expected to meet. GPU runs usually need a small tolerance. When every member
-of a reference prediction file is a copy of its member 0 (code that replicated one sample
-over the members), only member 0 of the two files is compared.
+Stores rebuilt by the current code hold float64 statistics, while a baseline built by older
+code holds float32 ones. The normalization constants then differ in the 8th significant
+digit, so the model artefacts are not bit-identical to that baseline. To isolate the effect
+of a code change, run the new code on the baseline stores and compare with tolerance 0 (on
+CPU; GPU runs usually need a small tolerance):
+
+```bash
+mkdir -p outputs/refactored && cp -r outputs/baseline/data outputs/refactored/
+D4P_SMOKE_KEEP_DATA=1 bash run_smoke.sh refactored
+python compare_runs.py outputs/baseline outputs/refactored 0
+```
 
 ## 4. Checks without a baseline (tier 3)
 
@@ -125,7 +140,27 @@ exits with status 1 if any fails. Its log is `outputs/<tag>/logs/check_fixes.log
 The checks that train or downscale write their runs to `outputs/<tag>/checks/runs/` and their
 logs to `outputs/<tag>/logs/check_<name>.log`.
 
-## 5. Model fingerprints
+## 5. Dataset checks (`datasets` tier)
+
+The `datasets` tier runs `check_datasets.py`, which builds small stores with `d4p-create`'s
+`DatasetWriter` from synthetic NetCDF files and checks them against values computed with
+NumPy. It needs no real data and takes well under a minute on a CPU:
+
+```bash
+bash run_smoke.sh refactored cpu datasets
+```
+
+It prints one `PASS` or `FAIL` line per check and exits with status 1 if any fails; its log
+is `outputs/<tag>/logs/check_datasets.log`. The full list of checks is in the `README.md`
+of `d4p-smoke-test`.
+
+## 6. Zarr read-speed benchmark
+
+`benchmark_zarr.py` compares how fast zarr-python 2 and zarr-python 3 write and read the
+`data` array of a store. It is not part of the normal checks; how to run it is in the
+`README.md` of `d4p-smoke-test`.
+
+## 7. Model fingerprints
 
 `model_fingerprints.py` builds every model, loads the best checkpoint of the baseline run,
 and stores one forward pass on fixed inputs (evaluation and training mode). Comparing the
@@ -148,6 +183,7 @@ outputs/<tag>/
   data/              Zarr datasets
   runs/<model>/outputs/{models,predictions,tracker,logs}
   checks/runs/       runs of the tier 3 training and downscaling checks
+  check_datasets/<check>/  synthetic NetCDF files and stores of check_datasets.py
   figures/           <model>_<var>_days.png, <model>_<var>_mean.png, <model>_loss.png
   fingerprints/      <model>.npz written by model_fingerprints.py
 ```
@@ -159,7 +195,10 @@ When a stage fails, `run_smoke.sh` prints the last lines of its log; the full lo
 
 - Before opening a pull request that touches `core/`, `deep/` or `utils/`: tier 1 on CPU at
   least, and tier 2 on GPU for changes to the models, trainers or downscalers.
-- After a refactor that should not change results: compare with tolerance 0 on CPU.
+- After a change to dataset creation or Zarr I/O (`core/datasets/`, `utils/zarr.py`): the
+  `datasets` tier.
+- After a refactor that should not change results: run the new code on the baseline stores
+  and compare with tolerance 0 on CPU (see [Compare](#3-compare)).
 
 ## Related
 

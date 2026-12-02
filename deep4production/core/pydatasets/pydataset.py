@@ -4,7 +4,7 @@
 PyTorch dataset over d4p Zarr stores, used for training.
 
 ``PyDataset`` reads predictors (x), predictands (y) and, optionally, forcings (f)
-from d4p Zarr v2 stores (or anemoi stores through the d4p adapter), aligns them
+from d4p Zarr stores (or anemoi stores through the d4p adapter), aligns them
 in time (with optional lagged predictors), applies the per-channel operators and
 returns one (x, y, f) sample per target date. Normalization is normally applied
 by the trainer on the GPU; it is applied here only for multi-source runs.
@@ -30,7 +30,7 @@ from deep4production.utils.temporal import (
     load_dates,
 )
 from deep4production.utils.trans import from_pred_to_xarray
-from deep4production.utils.zarr import open_zarr_store
+from deep4production.utils.zarr import open_zarr_store, read_statistics
 
 logger = logging.getLogger(__name__)
 
@@ -849,12 +849,8 @@ class PyDataset(Dataset):
         zarr_file = open_zarr_store(path_reference, fmt="auto")
         kwargs_per_var = {}
         for var in vars:
-            var_idx = zarr_file.attrs["variables"][var]
             kwargs_per_var[var] = {
-                "mean": float(zarr_file["mean"][var_idx]),
-                "std": float(zarr_file["std"][var_idx]),
-                "min": float(zarr_file["min"][var_idx]),
-                "max": float(zarr_file["max"][var_idx]),
+                **read_statistics(zarr_file, var),
                 "stats_transform": operator_func_per_variable.get(var),
             }
 

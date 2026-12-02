@@ -26,7 +26,7 @@ flowchart LR
 
 `d4p-create` converts NetCDF files into a d4p Zarr store: one `(time, variable, gridpoint)`
 array plus coordinates, per-channel statistics (mean, std, min, max), NaN indices and
-metadata. Unit conversions and NaN imputation are applied here. Predictors and predictands are written to separate stores.
+metadata. NaN imputation is applied here; values and units are copied without conversion. Predictors and predictands are written to separate stores.
 
 See [Datasets](datasets.md).
 

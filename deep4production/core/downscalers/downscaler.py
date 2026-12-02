@@ -40,7 +40,6 @@ from deep4production.utils.temporal import (
     load_dates,
 )
 from deep4production.utils.trans import compute_valid_mask, from_pred_to_xarray
-from deep4production.utils.units import UnitConverter
 from deep4production.utils.zarr import open_zarr_store
 
 logger = logging.getLogger(__name__)
@@ -120,12 +119,6 @@ class Downscaler:
         deoperator), e.g. ``{"hurs": [0, 100]}``. Either bound may be ``None``
         for a one-sided clamp. By default None (no clamp).
 
-    unit_conversion : dict, optional
-        Per-variable unit conversion applied to the predictions at write time,
-        e.g. ``{"pr": {"name": "mm_day_to_flux"}}``, resolved against
-        :class:`deep4production.utils.units.UnitConverter`. The returned units are
-        written to the output ``units`` attribute. By default None.
-
     normalizer_x : dict, optional
         Recipe ``normalizer`` block (``path_reference`` + ``default`` +
         per-variable overrides) that replaces the predictor normalizer stored
@@ -160,7 +153,6 @@ class Downscaler:
         graph: dict | None = None,
         forcing_data: dict | None = None,
         physical_bounds: dict | None = None,
-        unit_conversion: dict | None = None,
         normalizer_x: dict | None = None,
         normalizer_y: dict | None = None,
         normalizer_f: dict | None = None,
@@ -202,12 +194,9 @@ class Downscaler:
         self._ops_x = self._build_operator_pipeline(self.operator_x, self.vars_x)
         self._ops_y = self._build_operator_pipeline(self.operator_y, self.vars_y)
 
-        # Applied at the end of _postprocess_numpy, in this order: physical
-        # bounds (after the deoperator), then unit conversion.
+        # Applied at the end of _postprocess_numpy, after the deoperator.
         self._bounds_y = self._resolve_physical_bounds(physical_bounds)
         self._clip_stats = {}
-        self._units_y = self._resolve_unit_conversion(unit_conversion)
-        self._out_units = {}
 
         if forcing_data is not None:
             self._ops_f = self._build_operator_pipeline(self.operator_f, self.vars_f)
@@ -482,9 +471,8 @@ class Downscaler:
         """
         Postprocess a model output and convert it to an ``xarray.Dataset``.
 
-        Applies :meth:`_postprocess_numpy` (post function, deoperator, physical
-        bounds and unit conversion) and builds the Dataset for one date and
-        member.
+        Applies :meth:`_postprocess_numpy` (post function, deoperator and
+        physical bounds) and builds the Dataset for one date and member.
 
         Parameters
         ----------
@@ -569,7 +557,7 @@ class Downscaler:
 
         return_pred : bool, optional
             If True, return the predictions as a single formatted Dataset
-            (without unit stamping) instead of writing them. By default False.
+            instead of writing them. By default False.
 
         verbose : bool, optional
             Whether to log the start and every batch. By default True.
@@ -625,7 +613,6 @@ class Downscaler:
             ds = self._build_dataset(preds, stamps)
 
             if return_pred:
-                # The returned Dataset is formatted but not unit-stamped.
                 ds_pred = self._apply_formatting(ds)
             else:
                 self._write_chunk(ds, label)
@@ -1387,8 +1374,8 @@ class Downscaler:
         are sampled from the same parameters with their own generators (see
         :meth:`_member_generators`), each from a fresh copy of the parameters
         taken before member 0 is postprocessed. Every sample then goes through
-        the same postprocessing (denormalization, deoperator, physical bounds
-        and unit conversion).
+        the same postprocessing (denormalization, deoperator and physical
+        bounds).
         """
         rngs = self._member_generators()
         if self._cuda:
@@ -1474,8 +1461,8 @@ class Downscaler:
         self, data: np.ndarray, rng: np.random.Generator | None = None
     ) -> np.ndarray:
         """
-        Apply the post function, the deoperator, the physical bounds and the
-        unit conversion to a batch of predictions.
+        Apply the post function, the deoperator and the physical bounds to a
+        batch of predictions.
 
         Parameters
         ----------
@@ -1503,8 +1490,8 @@ class Downscaler:
 
         Notes
         -----
-        A deterministic prediction is modified in place by the deoperator, the
-        physical bounds and the unit conversion. The parameters of a
+        A deterministic prediction is modified in place by the deoperator and
+        the physical bounds. The parameters of a
         distributional model are only read: those steps act on the sample.
         """
         if rng is not None and not self._distributional:
@@ -1528,9 +1515,6 @@ class Downscaler:
                     data[:, c, :] = fn(data[:, c, :], back=True)
         if self._bounds_y is not None:
             self._apply_physical_bounds(data)
-        # Unit conversion goes last, so the clamp acts in the model's units.
-        if self._units_y is not None:
-            self._apply_unit_conversion(data)
         return data
 
     def _resolve_physical_bounds(
@@ -1619,80 +1603,6 @@ class Downscaler:
                     st["max"],
                 )
         self._clip_stats = {}
-
-    def _resolve_unit_conversion(
-        self, unit_conversion: dict | None
-    ) -> dict[int, tuple[str, dict, str]] | None:
-        """
-        Resolve a ``{var: {name: ..., **kwargs}}`` config against
-        ``self.vars_y``. Variables not in ``vars_y`` are skipped with a warning.
-
-        Parameters
-        ----------
-        unit_conversion : dict or None
-            Conversion per variable.
-
-        Returns
-        -------
-        dict or None
-            ``{channel: (conv_name, kwargs, var)}``, or None when nothing
-            usable is configured (the conversion is then a no-op).
-        """
-        if not unit_conversion:
-            return None
-        resolved = {}
-        for var, conv in unit_conversion.items():
-            if var not in self.vars_y:
-                logger.warning(
-                    "unit_conversion: '%s' is not an output variable (vars_y=%s); "
-                    "skipping.",
-                    var,
-                    self.vars_y,
-                )
-                continue
-            conv_name = conv["name"]
-            kwargs_conv = {k: v for k, v in conv.items() if k != "name"}
-            c = self.vars_y.index(var)
-            resolved[c] = (conv_name, kwargs_conv, var)
-            logger.info("unit_conversion: '%s' via '%s'.", var, conv_name)
-        return resolved or None
-
-    def _apply_unit_conversion(self, data: np.ndarray) -> None:
-        """
-        Apply the per-channel unit conversion to ``data`` in place and record
-        the target units of each converted variable in ``self._out_units``.
-
-        Parameters
-        ----------
-        data : np.ndarray
-            ``(B, C, G)`` prediction in physical space, modified in place.
-        """
-        for c, (conv_name, kwargs_conv, var) in self._units_y.items():
-            converted, target_units = getattr(UnitConverter(data[:, c, :]), conv_name)(
-                **kwargs_conv
-            )
-            data[:, c, :] = converted
-            self._out_units[var] = target_units
-
-    def _stamp_units(self, ds: xr.Dataset) -> xr.Dataset:
-        """
-        Write the units recorded during unit conversion to the ``units``
-        attribute of the matching output variables (no-op without conversion).
-
-        Parameters
-        ----------
-        ds : xr.Dataset
-            Output Dataset, modified in place.
-
-        Returns
-        -------
-        xr.Dataset
-            The same Dataset.
-        """
-        for var, units in self._out_units.items():
-            if var in ds.data_vars:
-                ds[var].attrs["units"] = units
-        return ds
 
     @staticmethod
     def _resolve_split(saving_info: dict) -> dict | None:
@@ -2070,7 +1980,7 @@ class Downscaler:
 
     def _write_chunk(self, ds: xr.Dataset, label: str | None = None) -> None:
         """
-        Format, stamp units and write one chunk to disk.
+        Format and write one chunk to disk.
 
         Writes a single file in the legacy layout, or one file per variable in
         the split layout, where fields are stored as deflated float32 (CORDEX).
@@ -2085,7 +1995,6 @@ class Downscaler:
             Time label of the chunk (split layout only). By default None.
         """
         ds = self._apply_formatting(ds)
-        ds = self._stamp_units(ds)
         os.makedirs(self.predictions_dir, exist_ok=True)
         for path, ds_out in self._chunk_paths(ds, label):
             encoding = (

@@ -55,7 +55,7 @@ directory with its own `run_ID` and its own recipes (e.g. `RESDIFF_v2/`).
 
 Before training, raw NetCDF files are converted to the Zarr format of `deep4production` with
 `d4p-create`. The template in `create_datasets/template.yaml` sets the input files,
-variables, time range, unit conversions and NaN imputation. Run `d4p-inspect` on the
+variables, time range and NaN imputation. Run `d4p-inspect` on the
 resulting Zarr store to check its variables and shapes (the `x_shape`, `y_shape` and channel
 numbers of the model recipes come from there).
 
@@ -76,10 +76,9 @@ environment variable.
   their distributions on raw precipitation, so those recipes have no predictand normalizer
   or operator.
 - **Inference post-processing** (all `inference.yaml`): `physical_bounds` clamps variables in
-  physical units (e.g. `pr: [0, null]`, `hurs: [0, 100]`), `unit_conversion` converts at
-  write time (e.g. `pr: {name: mm_day_to_flux}`), and `normalizer_x` / `normalizer_y` /
-  `normalizer_f` replace the statistics stored in the checkpoint (needed for runs trained on
-  several `sources`).
+  physical units (e.g. `pr: [0, null]`, `hurs: [0, 100]`), and `normalizer_x` /
+  `normalizer_y` / `normalizer_f` replace the statistics stored in the checkpoint (needed
+  for runs trained on several `sources`).
 - **Missing dates.** Dates a store declares in `missing_dates` (e.g. 29 February from
   noleap sources in anemoi stores) are dropped from training and inference automatically.
 - **Custom classes.** Model-specific behaviour is selected with the `d4p_trainer`,

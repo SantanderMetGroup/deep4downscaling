@@ -8,6 +8,8 @@ This page lists what changed in the clean-up of `deep4production` and how to upd
 | MLflow removed | Replace the `Mlflow:` block with a `tracker:` block |
 | Licence changed from GPL-3.0 to MIT | None |
 | Checkpoints | None: checkpoints written before the rename still load |
+| Unit conversion removed | Remove `data.unit_conversion` from dataset recipes and `unit_conversion` from inference recipes; convert the source files instead (see [Unit conversion](#unit-conversion)) |
+| Store layout version 3 (float64 statistics and coordinates, `NaN` units), still Zarr format 2 | None: existing stores still load |
 | Training, inference, dataset and dependency behaviour | See [Behaviour changes](#behaviour-changes); the computed variables (`sin_lat`, ...) were removed from `d4p-create` |
 
 ## Renamed names
@@ -34,7 +36,6 @@ Recipe **keys** do not change (`run_ID`, `output_dir`, `d4p_trainer`, `d4p_pydat
 | U-Net model | `deep.models.unet.abad_unet` : `abad_unet` | `deep.models.unet.unet` : `UNet` |
 | GNN4CD model and graph | `deep.models.gnn.GNN4CD` : `GNN4CD`, `build_graph` | `deep.models.gnn.gnn4cd` : `GNN4CD`, `build_graph` |
 | Imputers class | `utils.imputers` : `d4dimputers` | same module : `Imputers` |
-| Unit conversion class | `utils.units` : `d4dunits` | same module : `UnitConverter` |
 | Downscaler method | `graphPredict` | `graph_predict` |
 
 All module paths start with `deep4production.`.
@@ -49,7 +50,6 @@ All module paths start with `deep4production.`.
 | Diagnostics and indices | `rmse`, `bias`, `relbias`, `Mean`, `P98`, `R01`, `SDII`, ... |
 | Operators | `log1p`, `cubic`, `sqrt` |
 | Imputers | `nearest_spatial`, `constant` |
-| Unit conversions | `flux_to_mm_day`, `kelvin_to_celsius`, `mm_day_to_flux`, ... |
 | Normalizer methods | `none`, `mean_std`, `std`, `max`, `minmax_neg1_1` |
 | Console commands | `d4p-create`, `d4p-inspect`, `d4p-train`, `d4p-downscale`, `d4p-explain` |
 
@@ -118,6 +118,31 @@ from deep4production.deep.models.cnn.deepesd import DeepESD
 ```
 
 Subclasses of a downscaler that override `graphPredict` must rename the method to `graph_predict`.
+
+### Unit conversion
+
+The library no longer converts units. Remove the `unit_conversion` block from the `data` block of dataset recipes (it now raises `ValueError`) and from inference recipes (it is no longer read).
+
+Before:
+
+```yaml
+data:
+  paths: [path/to/tasmax_*.nc]
+  vars: [tasmax]
+  unit_conversion:
+    tasmax:
+      name: kelvin_to_celsius
+```
+
+After:
+
+```yaml
+data:
+  paths: [path/to/tasmax_degC_*.nc]   # files already converted to the wanted units
+  vars: [tasmax]
+```
+
+Convert the source files before `d4p-create` (for example with CDO or xarray, see [Units](getting-started/data-conventions.md#units)). The predictions of `d4p-downscale` are in the units of the predictand store the model was trained on; convert them afterwards if you need other units.
 
 ## MLflow removal
 
@@ -188,3 +213,8 @@ Checkpoints written before the rename still load: the old module paths stored in
 | **`nearest_spatial` imputer.** It now aggregates the `num_nearest_neighbours` closest valid gridpoints (it skipped the closest one), and raises `ValueError` if there is no valid neighbour | Datasets created with this imputer | Imputed values of rebuilt stores differ slightly from old ones. Rebuild the stores if you need the corrected values |
 | **Lagged predictors in `d4p-explain`.** Any model with lagged predictors (`num_lagged_x > 0`) is rejected with `NotImplementedError` | Explanation recipes for models trained with `num_lagged` | None: such models cannot be explained |
 | **Dependencies.** The pixi files were removed. `anemoi-datasets` is an optional extra (`pip install ".[anemoi]"`). `torchvision` and `h5py` are no longer dependencies | Environments built with pixi; users of anemoi-datasets stores; code that imported `torchvision` or `h5py` through this package's environment | Install with `pip`. Add the `anemoi` extra to read anemoi-datasets stores. Install `torchvision` or `h5py` yourself if your own code needs them |
+| **Store layout version 3.** `d4p-create` and the ResDiff residual cache write stores with `format_version` 3, the layout version of the d4p store: statistics and coordinates in float64 and units `"NaN"` when missing (see the next rows). The stores are still in Zarr format 2, written with zarr-python 2. Stores written before (`format_version` 2) and anemoi-datasets stores are still read (see [Zarr format and older stores](getting-started/data-conventions.md#zarr-format-and-older-stores)) | Code that reads `format_version` | None. Existing stores do not need to be rebuilt |
+| **Statistics and coordinates in float64.** `mean`, `std`, `min`, `max`, `latitudes` and `longitudes` of new stores are float64 (they were float32); `data` stays float32. The normalization constants taken from a rebuilt store differ from those of the old store in about the 8th significant digit, so a model retrained on rebuilt stores is not bit-identical to one trained on the old stores | Users who rebuild stores and compare with earlier runs; code that expects float32 statistics | None. Read the statistics of a variable with `deep4production.utils.zarr.read_statistics` |
+| **Unit conversion removed.** `data.unit_conversion` of `d4p-create`, `unit_conversion` of `d4p-downscale` (and the argument of the downscaler classes) and the `deep4production.utils.units` module (`UnitConverter`) are gone. Stores hold the values and the `units` attribute of the source files, and predictions are in the units of the predictand store the model was trained on | Recipes with a `unit_conversion` block; code that imports `deep4production.utils.units` or passes `unit_conversion` to a downscaler | Remove the blocks (see [Unit conversion](#unit-conversion)). Convert the source files before `d4p-create`, and the predictions after `d4p-downscale` if you need other units. Stores created with a conversion keep their converted values and units |
+| **Missing units shown as `NaN`.** A variable with a missing or empty `units` attribute is stored with units `"NaN"` (`deep4production.utils.zarr.MISSING_UNITS`; it was `"N/A"`), with one warning. `d4p-inspect` shows `NaN` for it, also in older stores that hold `"N/A"` | Code that tests the `units` attribute for `"N/A"` | Compare with `MISSING_UNITS`, and also with `"N/A"` for older stores |
+| **New `d4p-create` errors.** `d4p-create` checks the recipe and the sources before anything is written, and raises `ValueError` when: `data` has a key other than `vars`, `paths` and `imputer`; no source file is found for `data.paths` (it used to fail with an `IndexError`); none of the requested dates is in the source files; a variable of `data.vars` is in no source file (it used to be an all-NaN channel); a variable has a number of gridpoints different from the first source file (it used to fail with a NumPy broadcasting error); a variable has a `time` dimension of length 1 (a static field must have no `time` dimension; it used to be written at that one date only); or none of the files holding a variable has a date in the requested period (it used to be an all-NaN channel). Files without a `time` dimension no longer log a "Could not read" warning | Dataset recipes with other keys in `data`, static fields stored with a `time` dimension, sources on different grids | See [Errors](user-guide/datasets.md#errors) in the Datasets guide |

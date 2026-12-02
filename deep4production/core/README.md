@@ -6,7 +6,7 @@ their predictions.
 
 ## Organization
 
-- `datasets/`: conversion of NetCDF climate data into d4p Zarr v2 stores
+- `datasets/`: conversion of NetCDF climate data into d4p Zarr stores
   (`dataset`).
 - `pydatasets/`: PyTorch datasets that read the stores and serve training
   samples (`pydataset`, the residual dataset of ResDiff and the multi-source
