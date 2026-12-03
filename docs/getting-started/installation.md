@@ -2,10 +2,10 @@
 
 ## Requirements
 
-- Python 3.12 or later
+- Python 3.12 or later (the smoke test runs on Python 3.13)
 - A working PyTorch installation (CPU or CUDA)
 
-The library depends on common scientific Python packages: `torch`, `numpy`, `xarray`, `pandas`, `zarr` (zarr-python 2, `<=2.18.7`; zarr-python 3 is not supported), `numcodecs` (`<0.16`), `netcdf4`, `cftime`, `scipy`, `matplotlib`, `cartopy` and `pyyaml`. See `pyproject.toml` for the version ranges.
+The library depends on common scientific Python packages: `torch`, `numpy`, `xarray`, `pandas`, `zarr` (zarr-python 2 only; zarr-python 3 is not supported), `numcodecs`, `netcdf4`, `cftime`, `scipy`, `matplotlib`, `cartopy` and `pyyaml`. The version ranges are in `pyproject.toml` and in [Tested versions](#tested-versions).
 
 | Name | Value |
 | --- | --- |
@@ -42,7 +42,26 @@ pip install .
 
 ## Tested versions
 
-`requirements.txt` pins the direct dependencies to the versions verified by the smoke test, among them `zarr==2.18.7` and `numcodecs==0.15.2`. To reproduce that environment, install them before the library:
+`pip install .` only accepts versions inside the ranges of `pyproject.toml`. Each range starts at the oldest version verified by the smoke test and stops before the next release line that has not been tested.
+
+| Package | Oldest tested | Newest tested | Range in `pyproject.toml` |
+| --- | --- | --- | --- |
+| `torch` | 2.7.1 | 2.15.0 | `>=2.7.1,<3` |
+| `numpy` | 2.1.2 | 2.5.5 | `>=2.1.2,<3` |
+| `xarray` | 2025.6.1 | 2026.9.0 | `>=2025.6.1,<2027` |
+| `pandas` | 2.3.0 | 2.3.3 | `>=2.3.0,<3` |
+| `zarr` | 2.18.7 | 2.18.7 | `>=2.18.7,<3` |
+| `numcodecs` | 0.15.2 | 0.15.2 | `>=0.15.2,<0.16` |
+| `netcdf4` | 1.7.2 | 1.7.5.1 | `>=1.7.2,<2` |
+| `cftime` | 1.6.4 | 1.6.6.1 | `>=1.6.4,<2` |
+| `scipy` | 1.16.0 | 1.18.1 | `>=1.16.0,<2` |
+| `matplotlib` | 3.10.3 | 3.11.2 | `>=3.10.3,<4` |
+| `cartopy` | 0.24.0 | 0.26.0 | `>=0.24.0,<0.27` |
+| `pyyaml` | 6.0.2 | 6.0.4 | `>=6.0.2,<7` |
+
+Both sets were tested on Python 3.13. The oldest set passed the full smoke test on CPU and GPU. The newest set passed the dataset checks, the training checks and DeepESD on real data on CPU, with results identical to the oldest set. Versions between the two are expected to work but were not tested one by one.
+
+`requirements.txt` pins the direct dependencies to the oldest tested set. To reproduce that environment, install them before the library:
 
 ```bash
 pip install -r requirements.txt
