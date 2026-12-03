@@ -1080,11 +1080,10 @@ def normalized_rank(target: xr.Dataset, pred: xr.Dataset,
     var_target : str
         Target variable.
 
-    max_pooling : int
-        The maximum pooling to perform over the data before computing
-        the CRPS (e.g., 4). If left empty no maximum pooling is applied.
-        Max pooling is applied to compute the CRPS following
-        (Harris, L. et al., 2022)
+    threshold : int
+        If provided, the rank is only computed for the values of the
+        target above this threshold. If left empty no threshold is
+        applied.
 
         Harris, L., McRae, A. T., Chantry, M., Dueben, P. D., & Palmer,
         T. N. (2022). A generative deep learning approach to stochastic

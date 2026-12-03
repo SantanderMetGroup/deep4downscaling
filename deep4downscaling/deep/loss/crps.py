@@ -27,14 +27,6 @@ class CRPSLoss(nn.Module):
 
     beta : int
         Power parameter for the absolute differences in the CRPS computation.
-
-    target : torch.Tensor
-        Target/ground-truth data
-
-    output : list of torch.Tensor or torch.Tensor
-        List of predicted data (model's outputs) for ensemble predictions,
-        or a single tensor (which will be wrapped in a list automatically).
-        For proper CRPS computation, at least 2 ensemble members are required.
     """
 
     def __init__(self, ignore_nans: bool, beta: int = 1) -> None:
@@ -43,6 +35,20 @@ class CRPSLoss(nn.Module):
         self.beta = beta
 
     def forward(self, target: torch.Tensor, output) -> torch.Tensor:
+
+        """
+        Compute the loss function for the target and output data
+
+        Parameters
+        ----------
+        target : torch.Tensor
+            Target/ground-truth data
+
+        output : list of torch.Tensor or torch.Tensor
+            List of predicted data (model's outputs) for ensemble predictions,
+            or a single tensor (which will be wrapped in a list automatically).
+            For proper CRPS computation, at least 2 ensemble members are required.
+        """
 
         if isinstance(output, torch.Tensor):
             output = [output]
@@ -120,14 +126,6 @@ class CRPSSpectralLoss(nn.Module):
         low-pass filter is applied in the spectral CRPS branch to remove
         frequencies beyond the Nyquist limit k_N = 2*pi/(2*spatial_resolution).
         If None, no spectral filtering is applied.
-
-    target : torch.Tensor
-        Target/ground-truth data
-
-    output : list of torch.Tensor or torch.Tensor
-        List of predicted data (model's outputs) for ensemble predictions,
-        or a single tensor (which will be wrapped in a list automatically).
-        For proper CRPS computation, at least 2 ensemble members are required.
     """
 
     def __init__(self, ignore_nans: bool,
@@ -208,6 +206,20 @@ class CRPSSpectralLoss(nn.Module):
         return data
         
     def forward(self, target: torch.Tensor, output) -> torch.Tensor:
+
+        """
+        Compute the loss function for the target and output data
+
+        Parameters
+        ----------
+        target : torch.Tensor
+            Target/ground-truth data
+
+        output : list of torch.Tensor or torch.Tensor
+            List of predicted data (model's outputs) for ensemble predictions,
+            or a single tensor (which will be wrapped in a list automatically).
+            For proper CRPS computation, at least 2 ensemble members are required.
+        """
 
         if isinstance(output, torch.Tensor):
             output = [output]

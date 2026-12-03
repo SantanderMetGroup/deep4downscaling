@@ -28,14 +28,6 @@ class NLLGaussianLoss(nn.Module):
     ignore_nans : bool
         Whether to allow the loss function to ignore nans in the
         target domain.
-
-    target : torch.Tensor
-        Target/ground-truth data
-
-    output : torch.Tensor
-        Predicted data (model's output). This vector must be composed
-        by the concatenation of the predicted mean and logarithm of the
-        variance.
     """
 
     def __init__(self, ignore_nans: bool) -> None:
@@ -43,6 +35,20 @@ class NLLGaussianLoss(nn.Module):
         self.ignore_nans = ignore_nans
 
     def forward(self, target: torch.Tensor, output: torch.Tensor) -> torch.Tensor:
+
+        """
+        Compute the loss function for the target and output data
+
+        Parameters
+        ----------
+        target : torch.Tensor
+            Target/ground-truth data
+
+        output : torch.Tensor
+            Predicted data (model's output). This vector must be composed
+            by the concatenation of the predicted mean and logarithm of the
+            variance.
+        """
 
         dim_target = target.shape[1]
 
@@ -77,13 +83,6 @@ class NLLBerGammaLoss(nn.Module):
     ignore_nans : bool
         Whether to allow the loss function to ignore nans in the
         target domain.
-
-    target : torch.Tensor
-        Target/ground-truth data
-
-    output : torch.Tensor
-        Predicted data (model's output). This vector must be composed
-        by the concatenation of the predicted p, shape and scale.
     """
 
     def __init__(self, ignore_nans: bool) -> None:
@@ -91,6 +90,19 @@ class NLLBerGammaLoss(nn.Module):
         self.ignore_nans = ignore_nans
 
     def forward(self, target: torch.Tensor, output: torch.Tensor) -> torch.Tensor:
+
+        """
+        Compute the loss function for the target and output data
+
+        Parameters
+        ----------
+        target : torch.Tensor
+            Target/ground-truth data
+
+        output : torch.Tensor
+            Predicted data (model's output). This vector must be composed
+            by the concatenation of the predicted p, shape and scale.
+        """
 
         dim_target = target.shape[1]
 

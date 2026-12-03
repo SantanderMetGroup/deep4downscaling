@@ -57,14 +57,6 @@ class Asym(nn.Module):
         String to add to the files generated/loaded for this loss function.
         (e.g., appendix=test1 -> scale_test1.npy). If not provided no appendix
         will be added.
-
-    target : torch.Tensor
-        Target/ground-truth data
-
-    output : torch.Tensor
-        Predicted data (model's output). This vector must be composed
-        by the concatenation of the predicted mean and logarithm of the
-        variance.
     """
 
     def __init__(self, ignore_nans: bool, asym_path: str,
@@ -305,6 +297,14 @@ class Asym(nn.Module):
 
         """
         Compute the loss function for the target and output data
+
+        Parameters
+        ----------
+        target : torch.Tensor
+            Target/ground-truth data
+
+        output : torch.Tensor
+            Predicted data (model's output)
         """
 
         cdfs = self.compute_cdf(data=target)

@@ -22,12 +22,6 @@ class MaeLoss(nn.Module):
     ignore_nans : bool
         Whether to allow the loss function to ignore nans in the
         target domain.
-
-    target : torch.Tensor
-        Target/ground-truth data
-
-    output : torch.Tensor
-        Predicted data (model's output)
     """
 
     def __init__(self, ignore_nans: bool) -> None:
@@ -35,6 +29,18 @@ class MaeLoss(nn.Module):
         self.ignore_nans = ignore_nans
 
     def forward(self, target: torch.Tensor, output: torch.Tensor) -> torch.Tensor:
+
+        """
+        Compute the loss function for the target and output data
+
+        Parameters
+        ----------
+        target : torch.Tensor
+            Target/ground-truth data
+
+        output : torch.Tensor
+            Predicted data (model's output)
+        """
 
         if self.ignore_nans:
             nans_idx = torch.isnan(target)
@@ -56,12 +62,6 @@ class MseLoss(nn.Module):
     ignore_nans : bool
         Whether to allow the loss function to ignore nans in the
         target domain.
-
-    target : torch.Tensor
-        Target/ground-truth data
-
-    output : torch.Tensor
-        Predicted data (model's output)
     """
 
     def __init__(self, ignore_nans: bool) -> None:
@@ -69,6 +69,18 @@ class MseLoss(nn.Module):
         self.ignore_nans = ignore_nans
 
     def forward(self, target: torch.Tensor, output: torch.Tensor) -> torch.Tensor:
+
+        """
+        Compute the loss function for the target and output data
+
+        Parameters
+        ----------
+        target : torch.Tensor
+            Target/ground-truth data
+
+        output : torch.Tensor
+            Predicted data (model's output)
+        """
 
         if self.ignore_nans:
             nans_idx = torch.isnan(target)
