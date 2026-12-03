@@ -2,7 +2,7 @@
 
 """
 General-purpose helpers: dynamic imports from strings, YAML reading, checks of
-removed recipe keys, grid regularity detection and coordinate conversions.
+removed recipe keys and grid regularity detection.
 
 Author: Jorge Baño-Medina
 """
@@ -11,7 +11,6 @@ import importlib
 import warnings
 from typing import Any
 
-import numpy as np
 import xarray as xr
 import yaml
 
@@ -199,29 +198,3 @@ def is_grid_regular(ds: xr.Dataset) -> bool:
         if spatial_count >= 2:
             return True
     return False
-
-
-def latlon_to_xyz(lat: np.ndarray, lon: np.ndarray) -> np.ndarray:
-    """
-    Convert latitude/longitude in degrees to unit-sphere Cartesian coordinates.
-
-    Parameters
-    ----------
-    lat : np.ndarray
-        Latitudes in degrees.
-
-    lon : np.ndarray
-        Longitudes in degrees, same shape as ``lat``.
-
-    Returns
-    -------
-    np.ndarray
-        Array of shape ``(*lat.shape, 3)`` with the ``x``, ``y``, ``z``
-        coordinates on the last axis.
-    """
-    lat = np.deg2rad(lat)
-    lon = np.deg2rad(lon)
-    x = np.cos(lat) * np.cos(lon)
-    y = np.cos(lat) * np.sin(lon)
-    z = np.sin(lat)
-    return np.stack([x, y, z], axis=-1)

@@ -35,6 +35,7 @@ Recipe **keys** do not change (`run_ID`, `output_dir`, `d4p_trainer`, `d4p_pydat
 | U-Net model | `deep.models.unet.abad_unet` : `abad_unet` | `deep.models.unet.unet` : `UNet` |
 | Imputers class | `utils.imputers` : `d4dimputers` | same module : `Imputers` |
 | GNN4CD trainer, downscaler, model and graph builder, `graphPredict` (`graph_predict`), SMHI CNN | `core.trainers.trainer_gnn4cd`, `core.downscalers.downscaler_gnn4cd`, `deep.models.gnn`, `deep.models.cnn.smhi_cnn` | Removed, no replacement. See [Behaviour changes](#behaviour-changes) |
+| Coordinate conversion helper | `utils.general` : `latlon_to_xyz` | Removed, no replacement: nothing in the library used it |
 
 All module paths start with `deep4production.`.
 
