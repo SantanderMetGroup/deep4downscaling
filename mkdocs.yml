@@ -1,12 +1,14 @@
-site_name: deep4downscaling
-site_description: A Python library for deep learning statistical downscaling
-site_url: https://deep4downscaling.readthedocs.io/en/latest/
-repo_url: https://github.com/SantanderMetGroup/deep4downscaling
-repo_name: SantanderMetGroup/deep4downscaling
-edit_uri: edit/main/docs/
+site_name: deep4production
+site_description: Dataset creation, training and inference of deep learning models for statistical downscaling, driven by YAML recipes
+site_url: https://deep4production.readthedocs.io/en/latest/
+repo_url: https://github.com/SantanderMetGroup/deep4production
+repo_name: SantanderMetGroup/deep4production
+edit_uri: edit/devel/docs/
 
 theme:
   name: material
+  logo: logo-dark.svg
+  favicon: logo-light.svg
   palette:
     - scheme: default
       primary: indigo
@@ -46,7 +48,11 @@ plugins:
 markdown_extensions:
   - admonition
   - pymdownx.details
-  - pymdownx.superfences
+  - pymdownx.superfences:
+      custom_fences:
+        - name: mermaid
+          class: mermaid
+          format: !!python/name:pymdownx.superfences.fence_code_format
   - pymdownx.highlight
   - pymdownx.inlinehilite
   - pymdownx.tabbed:
@@ -63,36 +69,37 @@ nav:
       - Data conventions: getting-started/data-conventions.md
   - User guide:
       - Workflow: user-guide/workflow.md
-      - Preprocessing: user-guide/preprocessing.md
-      - Models:
-          - Overview: user-guide/models/overview.md
-          - DeepESD: user-guide/models/deepesd.md
-          - U-Nets: user-guide/models/unets.md
-          - Vision Transformers: user-guide/models/vit.md
-          - Conditional GANs: user-guide/models/cgan.md
+      - Datasets: user-guide/datasets.md
+      - Training: user-guide/training.md
+      - Inference: user-guide/inference.md
+      - Explainability (XAI): user-guide/explainability.md
+      - Models: user-guide/models.md
       - Loss functions: user-guide/losses.md
-      - Evaluation metrics: user-guide/metrics.md
-      - Projections & CCS: user-guide/projections.md
-      - Explainability (XAI): user-guide/xai.md
+      - Training tracker: user-guide/tracker.md
+      - Logging: user-guide/logging.md
+      - Distributed training: user-guide/distributed.md
   - Tutorials: tutorials/index.md
   - How-to guides:
       - Overview: how-to/index.md
-      - CORDEXBench workflow: how-to/cordexbench.md
-      - Canary Islands domain: how-to/canary-islands.md
+      - Run the smoke test: how-to/smoke-test.md
+      - Add a model: how-to/add-a-model.md
+      - Train on several GPUs: how-to/multi-gpu.md
       - Resume training: how-to/resume-training.md
-      - Add a custom loss: how-to/custom-loss.md
   - API reference:
       - Overview: api/index.md
-      - Preprocessing (trans): api/trans.md
-      - Visualization (viz): api/viz.md
-      - Metrics: api/metrics.md
-      - Climate change signals: api/metrics_ccs.md
+      - Command-line interface: api/cli.md
+      - Core:
+          - Datasets: api/core/datasets.md
+          - PyTorch datasets: api/core/pydatasets.md
+          - Trainers: api/core/trainers.md
+          - Downscalers: api/core/downscalers.md
+          - Explainers: api/core/explainers.md
       - Deep learning:
-          - Training: api/deep/train.md
-          - Prediction: api/deep/pred.md
           - Models: api/deep/models.md
           - Losses: api/deep/loss.md
-          - XAI: api/deep/xai.md
+          - Preprocessing: api/deep/preprocessing.md
           - Utilities: api/deep/utils.md
-          - Training tracker: api/deep/tracker.md
+      - Utilities: api/utils.md
+      - Visualization: api/viz.md
+  - Migration guide: migration.md
   - Contributing: contributing.md

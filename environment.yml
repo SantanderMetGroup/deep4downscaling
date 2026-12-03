@@ -1,0 +1,17 @@
+# Minimal conda environment for deep4production.
+#
+#   conda env create -f environment.yml
+#   conda activate d4p
+#   pip install .
+#
+# cartopy and cftime come from conda-forge because they have compiled dependencies
+# (GEOS, PROJ, C extensions) that can fail to build with pip on HPC systems.
+# The other dependencies are installed by pip from pyproject.toml.
+name: d4p
+channels:
+  - conda-forge
+dependencies:
+  - python=3.13
+  - pip
+  - cartopy
+  - cftime

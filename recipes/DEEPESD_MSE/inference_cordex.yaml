@@ -1,0 +1,54 @@
+# DeepESD inference with CORDEX-style output files.
+#
+# Same run directory as training: id_dir = output_dir/run_ID. Both keys are
+# required and must match this variant's train.yaml.
+#
+# The only difference from inference.yaml is the `saving_info` block: instead of
+# one single .nc file, predictions are written the way the CORDEX archive stores
+# them: one file per variable, in aligned multi-year chunks. Each chunk is
+# written and freed as soon as its dates are done, so peak memory is one chunk
+# rather than the whole run (useful for long multi-member jobs).
+run_ID: DEEPESD_MSE
+output_dir: path/to/your/project        # parent folder of the run directory
+
+input_data:
+  paths:
+  - path_to_your_x_file_1.zarr
+  - path_to_your_x_file_2.zarr
+  - '...'
+  years: [1980, 1981, 1982, 1983, 1984, 1985, 1986]
+  load_in_memory: true
+
+ensemble_size: 1
+
+model_file: DeepESD_Mse_best.pt # model read from id_dir/outputs/models/
+
+saving_info:
+  # `prefix` replaces `file` when `split` is present. Output names are
+  # <var>_<prefix>_<freq>_<StartTime>-<EndTime>.nc, variable first so that a
+  # `pr_*.nc` glob selects the whole time series of one variable.
+  prefix: DeepESD
+  split:
+    by_variable: true     # one file per predictand (CORDEX requires this)
+    years_per_file: 5     # daily: 5 (CORDEX limit); monthly: 10; sub-daily: 1
+  template: path_to_your_template.nc # optional; without it the output has dims (time, point)
+  # formatting:
+  #   name: null # e.g., cordex_ml
+  #   kwargs:
+  #     attributes_dict:
+  #       project_id: ...
+
+# Chunk boundaries follow the CORDEX calendar rather than a fixed 5-year stride:
+# files start on a year ending in '1' or '6' and end on one ending in '5' or
+# '0', so incomplete chunks appear only at the ends of the requested period.
+# The years above therefore produce:
+#
+#   pr_DeepESD_day_19800101-19801231.nc   <- incomplete: 1980 cannot start a chunk
+#   pr_DeepESD_day_19810101-19851231.nc   <- aligned
+#   pr_DeepESD_day_19860101-19861231.nc   <- incomplete: end of the request
+#
+# Reassemble with:
+#   xr.open_mfdataset("pr_DeepESD_day_*.nc", combine="by_coords")
+#
+# Omit the `split` block (and keep `file:`) to write a single output file,
+# as in inference.yaml.

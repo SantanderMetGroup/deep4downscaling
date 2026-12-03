@@ -1,0 +1,147 @@
+# --- General ---
+# id_dir = output_dir/run_ID is this run's directory (it holds this recipe).
+# d4p-train writes every output under id_dir/outputs/. Both keys are required.
+run_ID: DEEPESD_MSE
+output_dir: path/to/your/project        # parent folder of the run directory
+overwrite: true # train from scratch even if a model already exists in the run directory
+
+
+# --- Training data (pre-computed Zarr stores) ---
+data:
+  load_in_memory: true # load all data in memory (faster training if enough RAM is available)
+  training_period: [1961, 1962, 1963, 1964, 1965, 1966, 1968, 1969, 1970, 1971, 1972, 1973, 1974, 1976, 1977, 1978, 1979, 2080, 2081, 2082, 2083, 2084, 2085, 2086, 2088, 2089, 2090, 2091, 2092, 2093, 2094, 2096, 2097, 2098, 2099]
+  validation_period: [1967, 1975, 2087, 2095]
+
+  predictors:
+    paths:
+    - path_to_your_x_file_1.zarr
+    - path_to_your_x_file_2.zarr
+    - '...'
+    variables:       # if null, uses all variables available in the Zarr stores
+    normalizer:
+      path_reference: path_to_your_x_file_1.zarr
+      default: mean_std # standardization applied to every predictor variable
+    transform_to_2D: true
+
+  predictands:
+    paths:
+    - path_to_your_y_file_1.zarr
+    - path_to_your_y_file_2.zarr
+    - '...'
+    variables:
+    - tasmax
+    # mean_std for temperature-like targets; use std (no mean removal) for pr.
+    normalizer:
+      path_reference: path_to_your_y_file_1.zarr
+      default: mean_std
+      # pr: std
+    transform_to_2D: true
+
+
+# --- Data loader ---
+dataloader:
+  batch_size: 64
+  shuffle: true
+  num_workers: 0
+
+
+# --- Hardware / data-parallel training (optional) ---
+# Omit this block (or keep num_nodes=1 and gpus_per_node=1) for plain
+# single-GPU or CPU training.
+# When num_nodes * gpus_per_node > 1, the trainer wraps the model in
+# DistributedDataParallel and shards the data loader with DistributedSampler.
+# Launch the training with SLURM, e.g.:
+#   srun --nodes=2 --ntasks-per-node=4 --gres=gpu:4 d4p-train recipe.yaml
+# (or recipes/launch_ddp.sbatch). batch_size above is the per-GPU batch size,
+# so the global batch size is batch_size * num_nodes * gpus_per_node.
+hardware:
+  num_nodes: 1
+  gpus_per_node: 1
+  # master_port: 29500  # optional; only used under SLURM if MASTER_PORT is unset
+
+
+# --- Model, loss and training ---
+model_info:
+  saving_params:
+    model_save_name: DeepESD_Mse
+  loss_params:
+    name: MseLoss
+    module: deep4production.deep.loss
+    # keyword arguments of the loss function
+    kwargs:
+      ignore_nans: true
+  model_params:
+    name: DeepESD
+    module: deep4production.deep.models.cnn.deepesd
+    # keyword arguments of the model
+    kwargs:
+      x_shape: [15, 16, 16] # (C, H, W). Use `d4p-inspect your_zarr_file` to get this value
+      y_shape: [1, 128, 128] # (C, H, W). Use `d4p-inspect your_zarr_file` to get this value
+      filters: [50, 25, 10]
+      kernel_size: 3
+  training_params:
+    num_epochs: 1000
+    patience_early_stopping: 30
+    optimizer_params:
+      lr: 0.0001
+
+
+# --- Monitoring: training tracker ---
+# The built-in tracker writes figures and CSV files to
+# <output_dir>/<run_ID>/outputs/tracker/ on the local filesystem; no server is
+# needed. Omit the block to train without monitoring.
+#
+# It writes:
+#   * losses.csv: train/validation loss per epoch, refreshed every epoch
+#   * metric_<name>_<var>.csv: per-gridpoint min/mean/max of each metric, one
+#       row per diagnostics epoch (only 3 numbers per epoch, never the fields)
+#   * epoch_XXXX/ (one folder per diagnostics epoch) with loss_curve.png,
+#       evolution_<name>_<var>.png (min->max line with a mean marker per epoch)
+#       and map_<var>_<date>.png (ground truth vs prediction for a few random
+#       validation dates, the same ones every epoch)
+tracker:
+  # How often (in epochs) to compute the metrics and maps. The loss curve is
+  # refreshed every epoch (it is cheap).
+  compute_diagnostics_every_n_epochs: 10
+
+  # Per-gridpoint metric evolution (min/mean/max markers).
+  # Each entry is one of:
+  #   * a diagnostic name from deep4production.utils.diagnostics, called with
+  #     spatial=True            ->  e.g.  rmse
+  #   * an [index, diagnostic] pair, where `index` summarises the field first
+  #                             ->  e.g.  [Mean, bias]  (bias of the time mean)
+  #   * a dict, the only form exposing `abs` and a `name` override
+  #                             ->  {diagnostic: bias, index: Mean, abs: true}
+  # `abs: true` takes |field| per gridpoint BEFORE the min/mean/max reduction,
+  # so the mean marker is the mean absolute error rather than the mean signed
+  # error (where positive and negative biases would cancel). `default` applies
+  # to every predictand; add a per-variable key (e.g. `tasmax:`) to extend it.
+  #
+  # Two extra dict-only options:
+  #   * `space: model`: compute the diagnostic on the model's normalized
+  #     fields instead of physical units, so per-variable errors are
+  #     dimensionless and comparable across variables. The threshold
+  #     indices in mm (R01/SDII/Rx1day/R20/P98Wet) are not valid there and
+  #     are skipped; relbias is not meaningful there either, so avoid it. File names are tagged `model_` so they never
+  #     collide.
+  #   * `group: true`: replace the per-variable panels with ONE combined panel
+  #     (`group_<name>.png`) overlaying the spatial-mean line of every
+  #     variable, with the variable name in the legend. Only meaningful with
+  #     `space: model` (a shared, dimensionless scale).
+  metrics:
+    default:
+      - [Mean, bias]                              # signed bias of the time mean
+      - {diagnostic: bias, index: Mean, abs: true}  # mean |bias| (no cancelling)
+      - [Mean, relbias]                           # relative bias (%) of the mean
+      - rmse                                      # per-gridpoint RMSE
+      # Cross-variable comparison in normalized space, one combined panel:
+      - {diagnostic: bias, index: Mean, abs: true, space: model, group: true}
+    # tasmax:
+    #   - [P98, bias]     # bias of the 98th percentile, per gridpoint
+
+  # Ground truth vs prediction maps for random validation dates.
+  maps:
+    num_dates: 3          # how many validation dates to plot
+    seed: 42              # fixed seed: same dates every epoch (comparable)
+    diff: true            # add a (prediction - ground truth) difference panel
+    cmap: YlGnBu

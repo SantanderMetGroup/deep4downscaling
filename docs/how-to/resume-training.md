@@ -1,54 +1,120 @@
 # Resume training
 
-Training loops in `deep4downscaling.deep.train` support resuming from a saved checkpoint.
+`d4p-train` can continue a training run from one of its checkpoints, for example after a
+job hit its time limit.
 
-## Standard training loop
+## 1. Write periodic checkpoints
 
-Pass the checkpoint path to `resume_checkpoint` in `standard_training_loop`:
+The best checkpoint (`<model_save_name>_best.pt`) is only written when the validation loss
+improves, and only with a `validation_period`. For long runs, also write periodic checkpoints:
 
-```python
-from deep4downscaling.deep.train import standard_training_loop
-
-history = standard_training_loop(
-    model=model,
-    model_name="deepesd_tas",
-    model_path="./models",
-    loss_function=loss_fn,
-    optimizer=optimizer,
-    num_epochs=100,
-    device="cuda",
-    train_data=train_loader,
-    valid_data=valid_loader,
-    resume_checkpoint="./models/deepesd_tas_checkpoint.pt",
-    patience_early_stopping=10,
-)
+```yaml
+model_info:
+  saving_params:
+    model_save_name: DeepESD_BerGamma
+    save_every_n_epochs: 2      # writes DeepESD_BerGamma_epoch<n>.pt
+    save_every_n_steps: 300     # writes DeepESD_BerGamma_step<n>.pt
 ```
 
-The loop restores model weights, optimizer state, and epoch counter from the checkpoint file.
+- `_epoch<n>.pt` is written when `save_every_n_epochs` epochs have passed since the last one;
+  `n` is the 0-based epoch index.
+- `_step<n>.pt` is written at the end of an epoch when at least `save_every_n_steps`
+  optimizer steps have passed since the last one; `n` is the global step.
+- Files are not deleted; every periodic checkpoint is kept.
+- Without a `validation_period`, at least one of the two keys is required.
 
-## Checkpoint saving
+## 2. Resume
 
-Checkpoints are saved automatically when using early stopping. You can also save at regular intervals:
+Point `resume_checkpoint` to a file in `id_dir/outputs/models/` and run the same recipe
+again. `overwrite: true` is not needed: with `resume_checkpoint` set, `d4p-train` trains even
+though the models folder already holds checkpoints of the model.
 
-```python
-history = standard_training_loop(
-    ...,
-    save_checkpoint_every=5,   # save every 5 epochs
-    save_versions_every=10,    # keep versioned snapshots
-)
+```yaml
+run_ID: DEEPESD_BG
+output_dir: path/to/your/project
+
+model_info:
+  saving_params:
+    model_save_name: DeepESD_BerGamma
+    save_every_n_epochs: 2
+    resume_checkpoint: DeepESD_BerGamma_epoch6.pt
 ```
 
-## Adversarial and CGAN loops
+```bash
+d4p-train train.yaml
+```
 
-`adversarial_training_loop` and `standard_cgan_training_loop` follow the same checkpoint conventions. See the [training API](../api/deep/train.md) for model-specific arguments.
+The trainer builds the model, optimizer and scheduler from the recipe and then restores
+from the checkpoint:
+
+| Restored | From |
+| --- | --- |
+| Model weights (without `ema_decay`) | `model_state_dict` |
+| With `ema_decay`: EMA weights | `model_state_dict` |
+| With `ema_decay`: raw training weights | `resume_state` |
+| Optimizer state (Adam moments, learning rate) | `optimizer_state_dict` |
+| Scheduler state | `scheduler_state_dict`, when the recipe has a scheduler |
+| `GradScaler` state (float16 `amp`) | `resume_state` |
+| State of losses that change during training (`DWAWeightedMseLoss`) | `resume_state` |
+| First epoch (`epoch + 1`) and global step | `epoch` and `global_step` |
+| Loss history and best validation loss | `train_losses`, `valid_losses` (every epoch) and `best_val_loss` |
+| Early-stopping and constraint counters, checkpoint cadence, logged learning rate | `resume_state` |
+| Metrics history and best epoch of training-time metrics | `metrics_history` and `metadata["selection"]` |
+| Python, NumPy, PyTorch and CUDA random states | `resume_state` |
+
+Checkpoints are written at the end of an epoch, so the stored `epoch` was fully trained and
+the loop continues at the next one (epoch 7 for `DeepESD_BerGamma_epoch6.pt`). If the
+checkpoint already reached `num_epochs`, nothing is trained and the log says so. If the file
+does not exist, a warning is logged and training starts from scratch.
+
+## 3. Exact or not
+
+A resumed run gives exactly the same checkpoints and losses as a run that never stopped when
+it runs in a single process with `dataloader.num_workers: 0` (or
+`dataloader.persistent_workers: false`). It is a valid continuation, but not bit-identical:
+
+- with persistent data loader workers (the default when `num_workers > 0`);
+- with several GPUs: only the random states of rank 0 are stored;
+- on GPU with non-deterministic kernels;
+- when the number of CUDA devices differs from the run that wrote the checkpoint: the CUDA
+  random states are not restored and a warning says so.
+
+## 4. Older checkpoints
+
+Checkpoints written by earlier versions have no `resume_state`. They still resume as before,
+with one warning that lists what cannot be restored: the counters are derived from the loss
+history, the random states are not restored and, with `ema_decay`, training continues from
+the EMA weights.
+
+Even older checkpoints kept only the losses of the last 100 epochs and no `best_val_loss`.
+When such a checkpoint has fewer stored losses than completed epochs, the missing early
+epochs are restored as NaN and a warning is logged; the best validation loss is then the
+lowest stored one.
 
 ## Tips
 
-- Use the same `model_name` and `model_path` as the original run
-- Ensure the model architecture matches the checkpoint (same `x_shape`, `y_shape`, and stochastic settings)
-- If you change the optimizer or learning rate, verify that restored optimizer state is still appropriate
+- Keep the model, loss and data blocks unchanged: the weights are loaded into the model
+  built from the current recipe, so its architecture must match the checkpoint.
+- If you change `optimizer_params` or the scheduler, the restored optimizer and scheduler
+  states still carry the old values (for example the learning rate).
+- Loss settings (for example the weights of `WeightedMseLoss`) are taken from the recipe,
+  not from the checkpoint. Only losses whose state changes during training
+  (`DWAWeightedMseLoss`) are restored from the checkpoint.
+- With `ema_decay`, the top-level weights of a checkpoint are the EMA weights and training
+  resumes from the raw training weights stored in `resume_state`. Each checkpoint is larger
+  by one copy of the model weights.
+- Checkpoints of multi-GPU runs resume on any number of GPUs; under DDP every rank loads the
+  file.
+- The tracker rewrites `losses.csv` from the restored history; `train.log` is appended to.
+- At the start of training the tracker removes, for the epochs greater than or equal to the
+  first epoch to train, the rows of its metric files (`metric_<name>_<var>.csv`) and the
+  `epoch_XXXX/` folders. A resumed run keeps the records up to the checkpoint epoch, so no
+  epoch appears twice, and computes the diagnostics on the same epochs as an uninterrupted
+  run. `losses.csv` has no duplicates.
+- `num_epochs` is the total number of epochs, not the number of additional ones.
 
 ## Related
 
-- [Training API](../api/deep/train.md)
+- [Training](../user-guide/training.md#files-written)
+- [Trainers API](../api/core/trainers.md)
 - [Workflow](../user-guide/workflow.md)

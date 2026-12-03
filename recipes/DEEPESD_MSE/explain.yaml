@@ -1,0 +1,50 @@
+# Gradient input attribution (XAI) for a deterministic DeepESD (MSE) checkpoint.
+# Run with:  d4p-explain ./explain.yaml   (from this DEEPESD_MSE run directory)
+# Attribution targets the model's direct output channel for `target_var`, so it
+# is only valid for DETERMINISTIC (MSE / Asym) regressors, NOT for Bernoulli-Gamma
+# or Gaussian NLL checkpoints (the explainer refuses those).
+#
+# Same run directory as training: id_dir = output_dir/run_ID. The checkpoint is
+# read from id_dir/outputs/models/ and maps are written to id_dir/outputs/xai/.
+# Both keys are required.
+run_ID: DEEPESD_MSE
+output_dir: path/to/your/project        # parent folder of the run directory
+
+input_data:
+  paths:
+  - path_to_your_x_file.zarr     # perfect (upscaled RCM) or imperfect (GCM) predictors
+  years: [1980]
+  load_in_memory: true
+
+ensemble_size: 1
+
+model_file: DeepESD_Mse_best.pt  # model read from id_dir/outputs/models/
+
+saving_info:
+  file: xai_1980.nc              # saved at id_dir/outputs/xai/
+  template: path_to_your_template.nc   # optional; lets the explainer mask NaN gridpoints
+
+# The DeepESD forward is model(x, f), so the base Explainer handles it.
+d4p_explainer:
+  name: Explainer
+  module: deep4production.core.explainers.explainer
+
+# Passed as keyword arguments to Explainer.explain().
+explain_params:
+  method: gradient               # gradient | integrated-gradients (not implemented)
+  target_var: tasmax             # predictand whose response is differentiated (train.yaml predicts tasmax)
+  reduction: mean                # mean | sum  over the target region
+  input_space: normalized        # normalized (comparable across channels) | raw (physical predictor units)
+  target_space: physical         # physical (denormalized, comparable across models) | model
+  percent: true                  # also write saliency_percent / channel_contribution_percent
+  batch_size: 8
+  # Predictand box or gridpoint the gradient is computed over. Choose ONE style:
+  #   whole valid domain:   {type: all}
+  #   index box:            {type: box, i: [40, 88], j: [40, 88]}   (half-open, numpy-style)
+  #   single gridpoint:     {type: point, i: 64, j: 64}
+  #   geographic box:       {type: box, lat: [44, 48], lon: [5, 15]}  (needs 1D lats_y/lons_y)
+  #   geographic point:     {type: point, lat: 46.0, lon: 10.0}
+  target_region:
+    type: box
+    i: [40, 88]
+    j: [40, 88]

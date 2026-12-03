@@ -1,82 +1,101 @@
 # Workflow
 
-An end-to-end `deep4downscaling` project typically follows six stages. Each stage maps to a module in the library.
+A `deep4production` project is driven by YAML recipes and five console commands. Each
+command reads one recipe, builds the classes named in it and writes its results to disk,
+so the stages can run on different machines (for example, dataset creation on a CPU node
+and training on a GPU node).
 
 ```mermaid
 flowchart LR
-    A[Load data] --> B[Preprocess]
-    B --> C[Train model]
-    C --> D[Evaluate]
-    D --> E[Project future]
-    E --> F[Assess CCS / XAI]
+    A[NetCDF files] -->|d4p-create| B[d4p Zarr stores]
+    B -->|d4p-inspect| B
+    B -->|d4p-train| C[Checkpoint .pt]
+    C -->|d4p-downscale| D[Predictions NetCDF]
+    C -->|d4p-explain| E[Attribution maps NetCDF]
 ```
 
-## 1. Load data
+| Stage | Command | Recipe | Main class |
+| --- | --- | --- | --- |
+| 1. Create | `d4p-create recipe.yaml` | `recipes/create_datasets/template.yaml` | `deep4production.core.datasets.dataset.DatasetWriter` |
+| 2. Inspect | `d4p-inspect store.zarr` | none | `deep4production.utils.zarr.zarr_inspect` |
+| 3. Train | `d4p-train train.yaml` | `recipes/<MODEL>/train.yaml` | `deep4production.core.trainers.trainer.Trainer` (or a subclass) |
+| 4. Downscale | `d4p-downscale inference.yaml` | `recipes/<MODEL>/inference.yaml` | `deep4production.core.downscalers.downscaler.Downscaler` (or a subclass) |
+| 5. Explain | `d4p-explain explain.yaml` | `recipes/<MODEL>/explain.yaml` | `deep4production.core.explainers.explainer.Explainer` |
 
-Import GCM/reanalysis predictors and observational predictands as `xarray.Dataset` objects from NetCDF (or other xarray-compatible sources).
+## 1. Create
 
-## 2. Preprocess
+`d4p-create` converts NetCDF files into a d4p Zarr store: one `(time, variable, gridpoint)`
+array plus coordinates, per-channel statistics (mean, std, min, max), NaN indices and
+metadata. NaN imputation is applied here; values and units are copied without conversion. Predictors and predictands are written to separate stores.
 
-Use [`deep4downscaling.trans`](../api/trans.md) to:
+See [Datasets](datasets.md).
 
-- Remove incomplete time steps (`remove_days_with_nans`)
-- Align temporal coordinates (`align_datasets`)
-- Standardize to a reference climatology (`standardize`)
-- Split into train/validation/test (`split_data`)
-- Convert to numpy for PyTorch (`xarray_to_numpy`)
+## 2. Inspect
 
-See [Preprocessing](preprocessing.md) and [Data conventions](../getting-started/data-conventions.md).
+`d4p-inspect` prints the period, grid, shape and a per-variable table of a store. Use it to
+check a store and to read the values that the model recipes need (`x_shape`, `y_shape`,
+number of channels). It also reads anemoi-datasets stores.
+
+See [Datasets](datasets.md#d4p-inspect).
 
 ## 3. Train
 
-Choose a model from [`deep4downscaling.deep.models`](../api/deep/models.md) and a compatible loss from [`deep4downscaling.deep.loss`](../api/deep/loss.md).
+`d4p-train` builds the training dataset (`PyDataset`), the model, the loss and the input
+normalizers from the training recipe and runs the training loop. Model-specific behaviour
+(diffusion, ensembles) is selected with the `d4p_trainer` and `d4p_pydataset`
+blocks. Checkpoints carry all the metadata that inference needs.
 
-Training loops in [`deep4downscaling.deep.train`](../api/deep/train.md) cover:
+See [Training](training.md), [Models](models.md), [Losses](losses.md),
+[Training tracker](tracker.md), [Logging](logging.md) and
+[Distributed training](distributed.md).
 
-| Loop | Use case |
-| --- | --- |
-| `standard_training_loop` | Supervised deterministic or stochastic models |
-| `adversarial_training_loop` | DeepESD with adversarial discriminator |
-| `standard_cgan_training_loop` | Pix2Pix-style conditional GAN |
+## 4. Downscale
 
-Optional: attach a [`TrainingTracker`](../api/deep/tracker.md) to log and visualize training progress.
+`d4p-downscale` loads a checkpoint, reads new predictors, applies the stored normalizers
+and operators, runs the model and writes NetCDF predictions. Stochastic models produce one
+member per sampling chain. The downscaler class is selected with `d4p_downscaler`.
 
-## 4. Evaluate (historical period)
+See [Inference](inference.md).
 
-Run inference with [`deep4downscaling.deep.pred`](../api/deep/pred.md), then score with [`deep4downscaling.metrics`](../api/metrics.md).
+## 5. Explain
 
-Choose metrics appropriate to your variable:
+`d4p-explain` computes gradient-based saliency maps of a deterministic model: the gradient
+of a predictand, reduced over a region, with respect to every predictor channel.
 
-- **Temperature** — bias, RMSE, correlation, diurnal temperature range
-- **Precipitation** — wet-day frequency (R01), SDII, Rx1day, relative biases
-- **Probabilistic models** — CRPS, normalized rank
+See [Explainability](explainability.md).
 
-See [Evaluation metrics](metrics.md) for guidance.
+## Run directory
 
-## 5. Project future conditions
+Training, inference and explanation recipes of one experiment share `output_dir` and
+`run_ID`. Together they define the run directory `id_dir = output_dir/run_ID`; both keys are
+required and there is no other way to set it. Everything a run generates goes under
+`id_dir/outputs/`:
 
-Apply the trained model to future GCM outputs. Post-process with:
+```
+<output_dir>/
+  <run_ID>/                  # id_dir
+    train.yaml               # recipes (by convention, kept next to the outputs)
+    inference.yaml
+    explain.yaml
+    outputs/
+      models/                # checkpoints (.pt) and <model>_metrics.csv
+      aux_files/             # caches: Asym Gamma parameters, residuals
+      predictions/           # d4p-downscale output
+      tracker/               # training tracker CSV files and figures
+      xai/                   # d4p-explain output
+      logs/
+        train.log            # log of d4p-train
+```
 
-- `trans.undo_standardization` to recover physical units
-- `trans.scaling_delta_correction` for bias-aware delta scaling when needed
-- `trans.replicate_across_time` to broadcast static fields across time
+`model_file` (inference, explanation) is a file name inside `outputs/models/`, and
+`saving_info.file` is resolved under `outputs/predictions/` (or `outputs/xai/` for
+`d4p-explain`) unless it is an absolute path. To try a variant, create a sibling run
+directory with its own `run_ID`.
 
-Write results to NetCDF for downstream climate analysis.
+The layout is defined in `deep4production.utils.paths` (see the
+[utilities API](../api/utils.md)).
 
-## 6. Assess climate change signals and explainability
+## Tutorials
 
-- **CCS** — compare historical vs. future projections with [`metrics_ccs`](../api/metrics_ccs.md)
-- **XAI** — interpret model behaviour with [`deep4downscaling.deep.xai`](../api/deep/xai.md)
-
-## Mapping notebooks to workflow stages
-
-| Notebook | Stages covered |
-| --- | --- |
-| `downscaling_deepesd.ipynb` | 1–5 (deterministic) |
-| `downscaling_stochastic_deepesd.ipynb` | 1–5 (probabilistic) |
-| `downscaling_vit.ipynb` | 1–5 (ViT + CRPS) |
-| `downscaling_cgan.ipynb` | 1–5 (adversarial) |
-| `cordexbench_downscaling_deepesd.ipynb` | 1–5 (benchmark dataset) |
-| `explainability_deepesd.ipynb` | 6 (XAI) |
-
-See the [Tutorials](../tutorials/index.md) page for links.
+The [tutorials](../tutorials/index.md) run the whole workflow on the CORDEX-BENCH Alps
+domain for each model family.

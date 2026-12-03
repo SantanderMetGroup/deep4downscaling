@@ -1,0 +1,62 @@
+# --- General ---
+# Same run directory as training: id_dir = output_dir/run_ID. Under
+# id_dir/outputs/ the downscaler reads and writes:
+#   models/      SongUNet_det_asym_best.pt (and optional epoch checkpoints)
+#   predictions/ output NetCDF files
+#   aux_files/   cached Gamma parameters (shape.npy, scale.npy, loc.npy)
+# run_ID and output_dir must match the train.yaml of this run. Both keys are
+# required.
+run_ID: SONG_UNET_DET_ASYM
+output_dir: path/to/your/project        # parent folder of the run directory
+
+
+# --- Input data ---
+input_data:
+  paths:
+  - path_to_your_x_file_1.zarr
+  - path_to_your_x_file_2.zarr
+    # Must match the Zarr stores used for training (same variables and order)
+  years: [1980, 1981]   # years to downscale
+  load_in_memory: true
+
+
+# --- Ensemble size ---
+# The deterministic SongUNet produces a single output per date.
+# ensemble_size > 1 repeats the same forward pass (all members are
+# identical), which is only useful for debugging. Keep it at 1.
+ensemble_size: 1
+
+# --- Physical bounds (optional) ---
+# Per-variable clamp applied in physical units at the end of postprocessing
+# (after the inverse operator), for variables with hard physical limits that
+# the model can exceed. Each entry is [min, max]; use null on either side for
+# a one-sided clamp. Variable names must match the predictands. The number of
+# clamped cells (and the raw min/max) is logged per file. Omit the block to
+# disable it.
+# physical_bounds:
+#   hurs: [0, 100]        # relative humidity (%)
+#   sfcWind: [0, null]    # wind speed: non-negative, no upper bound
+
+
+# --- Model checkpoint ---
+model_file: SongUNet_det_asym_best.pt   # relative to id_dir/outputs/models/
+
+
+# --- Downscaler class ---
+# Subclass that calls the SongUNet as model(x_in=0, t=0, cond_low=x)
+# instead of the default model(x, f) used by CNN downscalers.
+d4p_downscaler:
+  name: SongUNetDetDownscaler
+  module: deep4production.core.downscalers.downscaler_song_unet_det
+
+
+# --- Output ---
+saving_info:
+  file: SongUNet_det_asym_1980-1981.nc   # saved at id_dir/outputs/predictions/
+  template:       # optional NetCDF template for the output coordinates;
+                  # if null, lats/lons are taken from the checkpoint metadata
+  # formatting:
+  #   name: cordex_ml   # uncomment to apply CORDEX-ML output conventions
+  #   kwargs:
+  #     attributes_dict:
+  #       project_id: CORDEX-ML

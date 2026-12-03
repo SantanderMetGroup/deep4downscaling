@@ -1,34 +1,40 @@
 # models
 
-::: deep4downscaling.deep.models.deepesd.deepesd
+## Convolutional networks
+
+::: deep4production.deep.models.cnn.deepesd
     options:
       members:
         - DeepESD
-        - DeepESDtas
-        - DeepESDpr
 
-::: deep4downscaling.deep.models.deepesd.noisy
+## U-Nets
+
+::: deep4production.deep.models.unet.unet
     options:
       members:
-        - NoisyDeepESD
+        - UNet
 
-::: deep4downscaling.deep.models.deepesd.discriminator
+::: deep4production.deep.models.unet.song_unet
     options:
       members:
-        - DeepESD_Discriminator
+        - SongUNet
 
-::: deep4downscaling.deep.models.unets.unet
+::: deep4production.deep.models.unet.padding
     options:
       members:
-        - UnetTas
-        - UnetPr
+        - ReflectPadder
+        - build_padder
 
-::: deep4downscaling.deep.models.vit.vit
+## Diffusion models
+
+::: deep4production.deep.models.diffusion.edm_precond
     options:
       members:
-        - ViT
+        - EDMPrecond
+        - build_edm_model
 
-::: deep4downscaling.deep.models.vit.noisy
-    options:
-      members:
-        - NoisyViT
+::: deep4production.deep.models.diffusion.patching
+
+## Shared building blocks
+
+::: deep4production.deep.models.blocks

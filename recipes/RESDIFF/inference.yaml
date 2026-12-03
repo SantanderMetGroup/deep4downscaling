@@ -1,0 +1,109 @@
+# --- General ---
+# Same run directory as training: id_dir = output_dir/run_ID. The checkpoint is
+# read from id_dir/outputs/models/ and predictions are written to
+# id_dir/outputs/predictions/. run_ID and output_dir must match the train.yaml
+# of this run. Both keys are required.
+run_ID: RESDIFF
+output_dir: path/to/your/project        # parent folder of the run directory
+
+
+# --- Input data ---
+input_data:
+  paths:
+  - path_to_your_x_file_1.zarr
+  - path_to_your_x_file_2.zarr
+  - '...'
+  years: [1981, 1982, 1983]
+  load_in_memory: true
+
+
+# --- Ensemble size ---
+# ResDiff is stochastic: each reverse-diffusion trajectory draws new Gaussian
+# noise, so ensemble_size > 1 produces independent realisations.
+ensemble_size: 6
+
+# --- Model checkpoint ---
+# The checkpoint metadata holds:
+#   model_params.name   = build_edm_model
+#   model_params.module = deep4production.deep.models.diffusion.edm_precond
+#   model_params.kwargs = { sigma_data, backbone: { module, name, kwargs } }
+# Loading the checkpoint calls the factory again, so the preconditioner and
+# backbone are rebuilt identically at inference with no extra settings here.
+model_file: ResDiff_best.pt
+
+
+# --- Downscaler class ---
+# ResDiff-specific downscaler:
+#   1. Loads the regressor (from `path_regressor`, stored in the training
+#      metadata by the ResDiff trainer, or from the optional override below).
+#   2. For each date: runs regressor(x) -> y_hat, then draws r_hat with the
+#      EDM Heun sampler (Karras et al. 2022) on the EDM-preconditioned
+#      SongUNet.
+#   3. Returns y_hat + r_hat as the downscaled prediction; it is denormalized
+#      on the GPU and then the inverse operator is applied.
+# sigma_min / sigma_max default to the values stored in the training metadata.
+d4p_downscaler:
+  name: ResDiffDownscaler
+  module: deep4production.core.downscalers.downscaler_resdiff
+  kwargs:
+    # Optional: override the regressor path stored in the training metadata
+    # (useful if the checkpoint was moved after training).
+    # path_regressor: path/to/your/regressor_best.pt
+    sampling_params:
+      # EDM Heun sampler (Karras et al. 2022).
+      num_steps: 18              # CorrDiff paper default
+      # sigma_min / sigma_max are read from the training metadata;
+      # override them here only if you have a specific reason to.
+      # sigma_min: 0.002
+      # sigma_max: 80.0
+      rho: 7.0                   # curvature of the EDM noise schedule
+      # Stochastic churn parameters (Algorithm 2 in Karras et al.).
+      # S_churn=0 gives the deterministic Heun sampler (recommended baseline).
+      S_churn: 0.0
+      S_min: 0.0
+      S_max: .inf
+      S_noise: 1.0
+
+
+# --- Physical bounds (optional) ---
+# Per-variable clamp in physical units after denormalization; null = one-sided.
+physical_bounds:
+  pr: [0, null]
+  # hurs: [0, 100]
+
+
+# --- Output ---
+saving_info:
+  file: ResDiff_1981-1983.nc     # saved at id_dir/outputs/predictions/
+  template:
+  # formatting:
+  #   name: null
+  #   kwargs:
+  #     attributes_dict:
+  #       project_id: ...
+
+
+# --- Inference runtime ---
+# Passed as keyword arguments to the downscale() method of the downscaler.
+#   batch_size : number of dates whose Heun sampling chains run in parallel
+#                on the GPU (all chains share the same num_steps iterations).
+#                Increase for higher throughput; limited by GPU memory. For a
+#                patch-trained run each step also runs one forward per patch
+#                of the full domain, so the GPU work per step is
+#                batch_size x number of patches; lower batch_size accordingly.
+#   amp_dtype  : 'bfloat16' (recommended on Ampere or newer) / 'float16' / null.
+#                Mixed-precision autocast for the score-network forward inside
+#                each Heun step. Leave null to disable.
+#   compile    : true wraps the EDM model with torch.compile(dynamic=True,
+#                mode="reduce-overhead"); the regressor is NOT compiled (it
+#                runs once, not worth the warm-up cost). The 18 Heun steps pay
+#                back the compile cost for each batch of dates.
+#
+# Patching: if the run was trained with a `patching:` block, the diffusion is
+# tiled and fused at every sampler step and (if the regressor was also patched)
+# the regressor mean is tiled too. All geometry is read from the training
+# metadata; there are NO patching keys to set here.
+inference_params:
+  batch_size: 4
+  amp_dtype:
+  compile: false

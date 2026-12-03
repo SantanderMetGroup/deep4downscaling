@@ -1,109 +1,187 @@
 # Quickstart
 
-This page shows the core steps of a deterministic downscaling workflow. For a complete, runnable example with real data preparation, see the [DeepESD tutorial notebook](../tutorials/index.md#deterministic-deepesd).
+This page runs the smallest end-to-end workflow: a deterministic DeepESD model trained with the MSE loss to downscale daily maximum temperature (`tasmax`). It uses four short recipes and the console commands, without writing any Python. The complete recipes are in `recipes/create_datasets/` and `recipes/DEEPESD_MSE/` of the repository.
 
-## 1. Prepare the data
+| Step | Command | Recipe |
+| --- | --- | --- |
+| 1. Create the predictor store | `d4p-create create_x.yaml` | `create_x.yaml` |
+| 2. Create the predictand store | `d4p-create create_y.yaml` | `create_y.yaml` |
+| 3. Inspect the stores | `d4p-inspect path/to/your/x.zarr` | none |
+| 4. Train | `d4p-train train.yaml` | `train.yaml` |
+| 5. Downscale | `d4p-downscale inference.yaml` | `inference.yaml` |
 
-Load predictor (GCM/reanalysis) and predictand (observations) as `xarray.Dataset` objects, then apply standard preprocessing:
+You need two sets of daily NetCDF files over the same period: low-resolution predictors (e.g. reanalysis or GCM fields) and high-resolution predictands (e.g. observations or a regional model). See [Data conventions](data-conventions.md) for their requirements.
 
-```python
-import xarray as xr
-import deep4downscaling.trans as trans
+## 1. Create the predictor store
 
-# Load your NetCDF files (paths are examples)
-x_data = xr.open_dataset("predictors.nc")
-y_data = xr.open_dataset("predictand.nc")
+`create_x.yaml`:
 
-# Remove days with missing spatial values
-x_data = trans.remove_days_with_nans(x_data)
-y_data = trans.remove_days_with_nans(y_data)
+```yaml
+date_init: 1961-01-01 12:00:00   # must match the time stamps of the NetCDF files
+date_end: 1980-12-31 12:00:00
+freq: 1D                         # only daily data is supported
 
-# Align time coordinates
-x_data, y_data = trans.align_datasets(x_data, y_data, coord="time")
+data:
+  paths: [path/to/your/predictors/*.nc]   # files or glob patterns
+  vars: [z500, t850, q700]                # channel order of the store
+  imputer:                                # optional: fill NaNs that vary in time
+    default:
+      name: nearest_spatial
+      num_nearest_neighbours: 4
+      aggr_function: mean
 
-# Standardize predictors and predictand using a reference period
-x_data = trans.standardize(x_data_ref, x_data)
-y_data = trans.standardize(y_data_ref, y_data)
-
-# Convert to numpy arrays for PyTorch
-x_np = trans.xarray_to_numpy(x_data)
-y_np = trans.xarray_to_numpy(y_data)
+output_path: path/to/your/x.zarr
+overwrite: false                 # an existing, non-empty store is kept
 ```
 
-See [Data conventions](data-conventions.md) for the expected array shapes and dimension ordering.
-
-## 2. Build a DataLoader
-
-```python
-import torch
-from torch.utils.data import DataLoader, TensorDataset
-
-train_dataset = TensorDataset(
-    torch.tensor(x_np, dtype=torch.float32),
-    torch.tensor(y_np, dtype=torch.float32),
-)
-train_loader = DataLoader(train_dataset, batch_size=32, shuffle=True)
+```bash
+d4p-create create_x.yaml
 ```
 
-For multivariate or custom sampling logic, use `deep4downscaling.deep.utils.StandardDataset`.
+## 2. Create the predictand store
 
-## 3. Instantiate a model
+`create_y.yaml`:
 
-```python
-from deep4downscaling.deep.models import DeepESDtas
+```yaml
+date_init: 1961-01-01 12:00:00
+date_end: 1980-12-31 12:00:00
+freq: 1D
 
-# x_shape: (time, channels, lat, lon) — channels set at batch dim 1
-# y_shape: (time, gridpoints)
-model = DeepESDtas(
-    x_shape=(None, x_np.shape[1], x_np.shape[2], x_np.shape[3]),
-    y_shape=(None, y_np.shape[1]),
-    filters_last_conv=25,
-    stochastic=False,
-)
+data:
+  paths: [path/to/your/predictands/tasmax_*.nc]
+  vars: [tasmax]
+
+output_path: path/to/your/y.zarr
+overwrite: false
 ```
+
+Values and units are stored as they are in the NetCDF files, and the predictions are in the same units. To use other units (e.g. degrees Celsius instead of kelvin), convert the files before `d4p-create` (see [Units](data-conventions.md#units)).
+
+```bash
+d4p-create create_y.yaml
+```
+
+## 3. Inspect the stores
+
+```bash
+d4p-inspect path/to/your/x.zarr
+d4p-inspect path/to/your/y.zarr
+```
+
+The report lists the period, the number of samples found, the grid, the shape `[T, C, G]` and, per variable, the statistics, NaN counts and units. Use it to check the number of channels `C` of each store. For a regular grid, `G = H * W`, where `H` and `W` are the sizes of the two spatial dimensions of the source NetCDF; the model needs `(C, H, W)`.
 
 ## 4. Train
 
-```python
-from deep4downscaling.deep.loss import MseLoss
-from deep4downscaling.deep.train import standard_training_loop
+Copy the recipe into a run directory named after `run_ID`, e.g. `path/to/your/project/DEEPESD_MSE/train.yaml`.
 
-loss_fn = MseLoss()
-optimizer = torch.optim.Adam(model.parameters(), lr=1e-4)
+```yaml
+run_ID: DEEPESD_MSE
+output_dir: path/to/your/project   # run directory = output_dir/run_ID
 
-history = standard_training_loop(
-    model=model,
-    model_name="deepesd_tas",
-    model_path="./models",
-    loss_function=loss_fn,
-    optimizer=optimizer,
-    num_epochs=50,
-    device="cuda",
-    train_data=train_loader,
-    valid_data=valid_loader,
-    patience_early_stopping=10,
-)
+data:
+  load_in_memory: true
+  training_period: [1961, 1962, 1963, 1964, 1965, 1966, 1967, 1968, 1969, 1970, 1971, 1972, 1973, 1974, 1975]
+  validation_period: [1976, 1977, 1978]
+  predictors:
+    paths: [path/to/your/x.zarr]
+    variables:                      # empty: all variables of the store
+    normalizer:
+      path_reference: path/to/your/x.zarr
+      default: mean_std
+    transform_to_2D: true           # serve (C, H, W) fields to the CNN
+  predictands:
+    paths: [path/to/your/y.zarr]
+    variables: [tasmax]
+    normalizer:
+      path_reference: path/to/your/y.zarr
+      default: mean_std             # use std for precipitation
+    transform_to_2D: true
+
+dataloader:
+  batch_size: 64
+  shuffle: true
+  num_workers: 0
+
+model_info:
+  saving_params:
+    model_save_name: DeepESD_Mse
+  loss_params:
+    name: MseLoss
+    module: deep4production.deep.loss
+    kwargs:
+      ignore_nans: true
+  model_params:
+    name: DeepESD
+    module: deep4production.deep.models.cnn.deepesd
+    kwargs:
+      x_shape: [3, 16, 16]          # (C, H, W) of the predictors
+      y_shape: [1, 128, 128]        # (C, H, W) of the predictands
+      filters: [50, 25, 10]
+      kernel_size: 3
+  training_params:
+    num_epochs: 1000
+    patience_early_stopping: 30     # stop after 30 epochs without improvement
+    optimizer_params:
+      lr: 0.0001
+
+tracker:                            # optional, file-based monitoring
+  compute_diagnostics_every_n_epochs: 10
+  metrics:
+    default:
+      - rmse
+      - [Mean, bias]
+  maps:
+    num_dates: 3
+    seed: 42
 ```
 
-## 5. Predict and evaluate
-
-```python
-from deep4downscaling.deep.pred import compute_preds_standard
-import deep4downscaling.metrics as metrics
-
-preds = compute_preds_standard(
-    x_data=x_test,
-    model=model,
-    device="cuda",
-    var_to_pred="tas",
-)
-
-score = metrics.rmse(target=y_test, pred=preds, var_target="tas")
+```bash
+cd path/to/your/project/DEEPESD_MSE
+d4p-train train.yaml
 ```
+
+Without a `d4p_trainer` block the base trainer `deep4production.core.trainers.trainer.Trainer` is used. The run writes:
+
+| Path under `<output_dir>/<run_ID>/outputs/` | Content |
+| --- | --- |
+| `models/DeepESD_Mse_best.pt` | Checkpoint of the epoch with the lowest validation loss, with its metadata |
+| `tracker/` | Loss history (`losses.csv`), metric CSVs and per-epoch figures |
+| `logs/train.log` | Training log |
+
+!!! note
+    The best checkpoint is written whenever the validation loss improves, so it needs a `validation_period`; `patience_early_stopping` only decides when training stops. Without validation data, set `save_every_n_epochs` or `save_every_n_steps` in `saving_params`.
+
+## 5. Downscale
+
+`inference.yaml`, in the same run directory:
+
+```yaml
+run_ID: DEEPESD_MSE
+output_dir: path/to/your/project   # same run directory as training
+
+input_data:
+  paths: [path/to/your/x.zarr]
+  years: [1979, 1980]
+  load_in_memory: true
+
+ensemble_size: 1
+model_file: DeepESD_Mse_best.pt    # read from outputs/models/
+
+saving_info:
+  file: tasmax_1979-1980.nc        # written to outputs/predictions/
+  # template: path/to/your/template.nc   # optional: output grid and NaN mask
+```
+
+```bash
+d4p-downscale inference.yaml
+```
+
+Without a `d4p_downscaler` block the base `deep4production.core.downscalers.downscaler.Downscaler` is used. It normalizes the inputs with the statistics stored in the checkpoint, runs the model, undoes the normalization and writes `outputs/predictions/tasmax_1979-1980.nc`. Without `template`, the output has the dimensions `time` and `point`, with the coordinates taken from the checkpoint metadata.
 
 ## Next steps
 
-- [Workflow overview](../user-guide/workflow.md) — full pipeline from preprocessing to projections
-- [Model selection](../user-guide/models/overview.md) — choose between DeepESD, U-Net, ViT, or CGAN
-- [Evaluation metrics](../user-guide/metrics.md) — which metric to report for your variable
-- [Tutorials](../tutorials/index.md) — complete notebook examples
+- [Workflow](../user-guide/workflow.md): the full pipeline and the role of each recipe block
+- [Models](../user-guide/models.md): choose between DeepESD, U-Nets and diffusion models
+- [Training tracker](../user-guide/tracker.md): metrics and maps written during training
+- [Explainability](../user-guide/explainability.md): attribution maps with `d4p-explain`
+- [Tutorials](../tutorials/index.md): complete notebook examples

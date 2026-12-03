@@ -2,6 +2,7 @@
 *.pt
 *.nc4
 *.npy
+*.grib
 *.ckpt
 *.out
 *.err
@@ -11,7 +12,15 @@ __pycache__/
 *.py[cod]
 *$py.class
 .ipynb_checkpoints/
-.out
-.err
-.slurm
+._*
+*.egg-info
 *.egg-info/
+dist/
+build/
+.claude/settings.local.json
+*.zarr
+*.pth
+mlruns/
+outputs/
+site/
+.claude/
