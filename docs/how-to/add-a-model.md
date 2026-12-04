@@ -1,14 +1,14 @@
 # Add a model
 
-This guide adds a new architecture to `deep4production` and, when its forward signature or
+This guide adds a new architecture to `deep4downscaling` and, when its forward signature or
 training objective differs from the default, the trainer and downscaler that go with it.
 
 ## 1. Write the model
 
-Put the model in the family folder of `deep4production/deep/models/` (`cnn/`, `unet/`,
+Put the model in the family folder of `deep4downscaling/deep/models/` (`cnn/`, `unet/`,
 `diffusion/`), in a module named after it in lower case, for example
-`deep4production/deep/models/cnn/mycnn.py`. Reuse the blocks of
-`deep4production/deep/models/blocks.py` (for example `build_output_activations` and
+`deep4downscaling/deep/models/cnn/mycnn.py`. Reuse the blocks of
+`deep4downscaling/deep/models/blocks.py` (for example `build_output_activations` and
 `apply_output_activations` for per-variable output activations).
 
 Follow the PyTorch style of the library (CONTRIBUTING, section 9):
@@ -83,7 +83,7 @@ is no registry to update.
 model_info:
   model_params:
     name: MyCNN
-    module: deep4production.deep.models.cnn.mycnn
+    module: deep4downscaling.deep.models.cnn.mycnn
     kwargs:
       x_shape: [15, 16, 16]
       y_shape: [1, 128, 128]
@@ -91,7 +91,7 @@ model_info:
 ```
 
 Always write `kwargs`: inference rebuilds the model from `model_params.kwargs` stored in
-the checkpoint (`deep4production.deep.utils.load_model`). The module path is part of every
+the checkpoint (`deep4downscaling.deep.utils.load_model`). The module path is part of every
 checkpoint, so do not rename a module once checkpoints exist without mapping the old path.
 
 ## 3. Add a trainer and downscaler, if needed
@@ -100,20 +100,20 @@ A model-specific trainer is needed when the model is not called as `model(x, f)`
 loss `loss_function(target=y, output=prediction)`: another signature (SongUNet:
 `model(x, t, cond_low, cond_high)`), a training objective (diffusion noise, ensembles) or
 extra loss arguments. Subclass the base classes in new modules
-`deep4production/core/trainers/trainer_<model>.py` and
-`deep4production/core/downscalers/downscaler_<model>.py`.
+`deep4downscaling/core/trainers/trainer_<model>.py` and
+`deep4downscaling/core/downscalers/downscaler_<model>.py`.
 
-### Trainer (`deep4production.core.trainers.trainer.Trainer`)
+### Trainer (`deep4downscaling.core.trainers.trainer.Trainer`)
 
 | Method | Override when | Contract |
 | --- | --- | --- |
 | `model_backprop(model, data, optimizer, loss_function, device, is_this_training=True, **kwargs)` | Always, in a custom trainer | Prepare the batch (`self._prepare_batch` or `self._prepare_batch_with_cond_high`: device and normalization), `optimizer.zero_grad`, forward inside `self._amp_ctx()`, loss, `self._backward(loss)` when training; return the detached loss. The optimizer step is done by the loop. `**kwargs` receives `training_params.kwargs` |
-| `predict_batch(model, data, device)` | When `model_backprop` is overridden and training-time metrics should work | Return `(prediction, target)` in normalized space, without backpropagation. For a distributional head, return the expected value (the base class uses `deep4production.deep.postprocessors.expected_value`) |
+| `predict_batch(model, data, device)` | When `model_backprop` is overridden and training-time metrics should work | Return `(prediction, target)` in normalized space, without backpropagation. For a distributional head, return the expected value (the base class uses `deep4downscaling.deep.postprocessors.expected_value`) |
 | `get_pydatasets()` | When the dataset needs extra arguments (see `ResDiffTrainer`) | Return `(train_dataset, valid_dataset)` and call `self.cont_metadata(train_dataset)` |
 | `__init__` | To read model-specific recipe keys | Call `super().__init__(...)` first; add anything inference needs to `self.metadata_dict` |
 
 ```python
-from deep4production.core.trainers.trainer import Trainer
+from deep4downscaling.core.trainers.trainer import Trainer
 
 
 class MyModelTrainer(Trainer):
@@ -135,7 +135,7 @@ class MyModelTrainer(Trainer):
         return prediction, y
 ```
 
-### Downscaler (`deep4production.core.downscalers.downscaler.Downscaler`)
+### Downscaler (`deep4downscaling.core.downscalers.downscaler.Downscaler`)
 
 | Method | Override when | Contract |
 | --- | --- | --- |
@@ -149,13 +149,13 @@ training tracker, point `tracker.func_module` / `tracker.func_name` to the new d
 Recipes select the classes like the model:
 
 ```yaml
-d4p_trainer:                 # train.yaml
+d4d_trainer:                 # train.yaml
   name: MyModelTrainer
-  module: deep4production.core.trainers.trainer_mymodel
+  module: deep4downscaling.core.trainers.trainer_mymodel
 
-d4p_downscaler:              # inference.yaml
+d4d_downscaler:              # inference.yaml
   name: MyModelDownscaler
-  module: deep4production.core.downscalers.downscaler_mymodel
+  module: deep4downscaling.core.downscalers.downscaler_mymodel
 ```
 
 ## 4. Recipes, documentation and tests

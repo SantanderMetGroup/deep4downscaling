@@ -1,6 +1,6 @@
 # --- General ---
 # run_ID is this run's directory name and output_dir is its parent, so
-# id_dir = output_dir/run_ID is the directory holding this recipe. d4p-train
+# id_dir = output_dir/run_ID is the directory holding this recipe. d4d-train
 # writes every output under id_dir/outputs/ (models/, aux_files/,
 # predictions/, tracker/, logs/). Both keys are required.
 run_ID: SONG_UNET_DET_ASYM
@@ -11,9 +11,9 @@ overwrite: true
 # --- Trainer ---
 # Deterministic SongUNet trainer: bypasses diffusion by setting x_in=0, t=0
 # and conditioning the U-Net only through cond_low (the low-res predictors).
-d4p_trainer:
+d4d_trainer:
   name: SongUNetDetTrainer
-  module: deep4production.core.trainers.trainer_song_unet_det
+  module: deep4downscaling.core.trainers.trainer_song_unet_det
 
 
 # --- Training data (pre-computed Zarr stores) ---
@@ -48,7 +48,7 @@ data:
     transform_to_2D: true  # reshape to (1, H_y, W_y); required by SongUNet
 
   # Optional: pooling several simulations (multi GCM-RCM training).
-  # Uncomment to train on several independent simulations at once. d4p then
+  # Uncomment to train on several independent simulations at once. d4d then
   # builds one dataset per source and CONCATENATES the samples, so N simulations
   # covering the same years give N times the samples.
   #
@@ -61,7 +61,7 @@ data:
   # normalizer's `path_reference`. Everything that must be identical for the
   # samples to be batched together (`variables` and their ORDER, `operator`,
   # `transform_to_2D`, `num_lagged`, and the normalizer's `default` plus its
-  # per-variable methods) stays in the shared blocks above, and d4p raises an
+  # per-variable methods) stays in the shared blocks above, and d4d raises an
   # error if two sources disagree on grid, channels or lags.
   #
   # A source may also override `training_period` / `validation_period`. That is
@@ -119,7 +119,7 @@ model_info:
   #                 training record is long)
   loss_params:
     name: Asym
-    module: deep4production.deep.loss
+    module: deep4downscaling.deep.loss
     kwargs:
       ref_path: path_to_your_y_file.zarr   # same Zarr store as the predictands
       var: pr
@@ -138,7 +138,7 @@ model_info:
   #
   #   in_channels        : must equal C_y (number of predictand variables = 1)
   #   cond_low_channels  : total number of predictor channels across all Zarr
-  #                        stores; run `d4p-inspect your_x.zarr` to get it
+  #                        stores; run `d4d-inspect your_x.zarr` to get it
   #   nf                 : base channel width; 64 is lighter than the diffusion
   #                        setting (128) and enough for deterministic tasks
   #   ch_mult            : 4-level encoder; H_y and W_y must be divisible by 8
@@ -148,10 +148,10 @@ model_info:
   #                        set to 0 to disable
   model_params:
     name: SongUNet
-    module: deep4production.deep.models.unet.song_unet
+    module: deep4downscaling.deep.models.unet.song_unet
     kwargs:
       in_channels: 1             # C_y: number of predictand variables
-      cond_low_channels: 15      # C_x: total predictor channels (d4p-inspect)
+      cond_low_channels: 15      # C_x: total predictor channels (d4d-inspect)
       cond_high_channels: 0      # no high-res conditioning in the deterministic setup
       widen_in_downsample: false
       nf: 64                     # base channel width

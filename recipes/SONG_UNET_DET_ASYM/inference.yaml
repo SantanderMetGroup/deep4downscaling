@@ -45,9 +45,9 @@ model_file: SongUNet_det_asym_best.pt   # relative to id_dir/outputs/models/
 # --- Downscaler class ---
 # Subclass that calls the SongUNet as model(x_in=0, t=0, cond_low=x)
 # instead of the default model(x, f) used by CNN downscalers.
-d4p_downscaler:
+d4d_downscaler:
   name: SongUNetDetDownscaler
-  module: deep4production.core.downscalers.downscaler_song_unet_det
+  module: deep4downscaling.core.downscalers.downscaler_song_unet_det
 
 
 # --- Output ---

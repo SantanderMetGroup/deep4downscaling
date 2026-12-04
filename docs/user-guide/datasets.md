@@ -1,19 +1,19 @@
 # Datasets
 
-Training and inference read data from d4p Zarr stores, not from NetCDF directly. A store is
-built once with `d4p-create` and checked with `d4p-inspect`. Predictors and predictands go to
+Training and inference read data from d4d Zarr stores, not from NetCDF directly. A store is
+built once with `d4d-create` and checked with `d4d-inspect`. Predictors and predictands go to
 separate stores; forcings (e.g. orography) are read from the predictand stores.
 
 What the source files must look like and what a store contains (arrays, dtypes, attributes,
 statistics, units) is described in [Data conventions](../getting-started/data-conventions.md).
 
-## `d4p-create`
+## `d4d-create`
 
 ```bash
-d4p-create recipe.yaml
+d4d-create recipe.yaml
 ```
 
-The command builds a `deep4production.core.datasets.dataset.DatasetWriter` from the recipe
+The command builds a `deep4downscaling.core.datasets.dataset.DatasetWriter` from the recipe
 and writes the store with its `to_disk` method. A template is in
 `recipes/create_datasets/template.yaml`.
 
@@ -74,11 +74,11 @@ store is built when `output_path` does not exist or is an empty folder, or when
    channel, after imputation. The normalizers of training and inference use them.
 
 The result is a store in Zarr format 2, described in
-[Data conventions](../getting-started/data-conventions.md#d4p-zarr-store).
+[Data conventions](../getting-started/data-conventions.md#d4d-zarr-store).
 
 ### Imputers
 
-Imputers are methods of `deep4production.utils.imputers.Imputers`. Each one returns the
+Imputers are methods of `deep4downscaling.utils.imputers.Imputers`. Each one returns the
 value of one NaN gridpoint at one date.
 
 | Name | Arguments | Value assigned |
@@ -105,10 +105,10 @@ written, so an existing store at `output_path` is left as it is.
 | `No values can be written for variables [...]: none of their source files has a date in the requested period (...).` | No date of the files holding the variable is requested: wrong period or time of day | Check `date_init`, `date_end` and their time of day |
 | `Cannot impute gridpoint ... with 'nearest_spatial': ...` | A dynamic NaN has no non-NaN gridpoint to take values from. Raised while the store is written | Use the `constant` imputer for that variable |
 
-## `d4p-inspect`
+## `d4d-inspect`
 
 ```bash
-d4p-inspect path/to/store.zarr [--format auto|d4p|anemoi]
+d4d-inspect path/to/store.zarr [--format auto|d4d|anemoi]
 ```
 
 Prints a report with two sections. `--format` forces the store format; by default it is
@@ -141,7 +141,7 @@ Every place that opens a store also accepts read-only anemoi-datasets stores (se
 ## Limits
 
 - **Daily data only.** Training and inference build the dates from whole years and only
-  support the frequency `1D` (`deep4production.utils.temporal`). Other frequencies raise
+  support the frequency `1D` (`deep4downscaling.utils.temporal`). Other frequencies raise
   `ValueError("Temporal frequency different from daily not implemented.")`.
 - **One grid per store.** The grid is read from the first source file.
 - **Same variable order across stores.** When a block lists several stores, the channel

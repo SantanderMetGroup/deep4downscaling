@@ -1,13 +1,13 @@
 # Training tracker
 
 Training is monitored with the file-based tracker of the library
-(`deep4production.utils.tracker`, driven by `deep4production.utils.monitors`). It only
+(`deep4downscaling.utils.tracker`, driven by `deep4downscaling.utils.monitors`). It only
 writes CSV files and PNG figures to `id_dir/outputs/tracker/`, so runs can be inspected and
 compared without any server. It is configured with the `tracker` block of the training
 recipe; without the block nothing is monitored.
 
 MLflow is not supported any more: a recipe with an `Mlflow` block is rejected by
-`d4p-train`.
+`d4d-train`.
 
 ## Configuration
 
@@ -38,7 +38,7 @@ tracker:
 | `compute_diagnostics_every_n_epochs` | none | Compute metrics and maps every n epochs (first at epoch n). Without it, only the losses are written |
 | `metrics` | none | Per-gridpoint diagnostics, see below |
 | `maps` | none | Ground truth vs prediction maps, see below |
-| `func_module`, `func_name` | `deep4production.core.downscalers.downscaler`, `Downscaler` | Downscaler used to predict the validation period |
+| `func_module`, `func_name` | `deep4downscaling.core.downscalers.downscaler`, `Downscaler` | Downscaler used to predict the validation period |
 
 The losses are written every epoch. Metrics and maps need a `validation_period`, an explicit
 `data.load_in_memory` key, and a prediction of the whole validation period with the
@@ -48,7 +48,7 @@ current weights; the tracker builds a downscaler for it (from a placeholder chec
 
 ```yaml
 tracker:
-  func_module: deep4production.core.downscalers.downscaler_song_unet_det
+  func_module: deep4downscaling.core.downscalers.downscaler_song_unet_det
   func_name: SongUNetDetDownscaler
 ```
 
@@ -82,7 +82,7 @@ mean and maximum over gridpoints. Fields are never stored.
 
 ### Available diagnostics and indices
 
-Diagnostics and indices are functions of `deep4production.utils.diagnostics`.
+Diagnostics and indices are functions of `deep4downscaling.utils.diagnostics`.
 
 | Diagnostic | Formula | Needs an index |
 | --- | --- | --- |

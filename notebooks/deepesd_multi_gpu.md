@@ -4,14 +4,14 @@ This tutorial trains the DeepESD recipe of the [DeepESD tutorial](deepesd.md) on
 
 ## What you will learn
 
-- How DDP training works in `deep4production` and how it changes the effective batch size.
+- How DDP training works in `deep4downscaling` and how it changes the effective batch size.
 - How to configure the `hardware` block of a training recipe.
 - How to launch the training with SLURM using the provided `sbatch` script, or with `torchrun`.
 - How to check that a multi-GPU run behaves as expected, and how to resume it.
 
 ## Requirements
 
-- **Installation.** `deep4production` installed as described in the [installation guide](https://deep4production.readthedocs.io/en/latest/getting-started/installation/), with a CUDA build of PyTorch that matches the cluster drivers.
+- **Installation.** `deep4downscaling` installed as described in the [installation guide](https://deep4downscaling.readthedocs.io/en/latest/getting-started/installation/), with a CUDA build of PyTorch that matches the cluster drivers.
 - **Data.** The CORDEX-ML-Bench Alps domain and the Zarr stores of the [DeepESD tutorial](deepesd.md#1-create-the-datasets).
 - **Hardware.** A SLURM cluster with at least two CUDA GPUs; the NCCL backend is used. DDP is not available on CPU.
 
@@ -19,7 +19,7 @@ This tutorial trains the DeepESD recipe of the [DeepESD tutorial](deepesd.md) on
 
 The data, periods and Zarr stores are those of the [DeepESD tutorial](deepesd.md#data): predictors `datasets/predictors_1961-1980.zarr` (15 variables, 16 x 16), predictands `datasets/predictands_1961-1980.zarr` (`tasmax` and `pr`, 128 x 128) and test predictors `datasets/predictors_1981-2000.zarr`. Training covers 1961-1979 except 1967 and 1975, validation 1967 and 1975, and test 1981.
 
-### How DDP works in deep4production
+### How DDP works in deep4downscaling
 
 - Each GPU runs a process with an identical copy of the model and its own optimizer.
 - A `DistributedSampler` splits the training set across processes, so each GPU sees a different part of the data at every epoch. The order is reshuffled every epoch when `shuffle: true`.
@@ -40,9 +40,9 @@ Because the effective batch grows with the number of processes, a common startin
 Create the three Zarr stores as in [step 1 of the DeepESD tutorial](deepesd.md#1-create-the-datasets). Dataset creation runs on a single process; do it once before submitting the training job.
 
 ```bash
-d4p-create datasets/predictors_1961-1980.yaml
-d4p-create datasets/predictands_1961-1980.yaml
-d4p-create datasets/predictors_1981-2000.yaml
+d4d-create datasets/predictors_1961-1980.yaml
+d4d-create datasets/predictands_1961-1980.yaml
+d4d-create datasets/predictors_1981-2000.yaml
 ```
 
 **Expected output.** The three stores in `datasets/`.
@@ -50,8 +50,8 @@ d4p-create datasets/predictors_1981-2000.yaml
 ## 2. Inspect the datasets
 
 ```bash
-d4p-inspect datasets/predictors_1961-1980.zarr
-d4p-inspect datasets/predictands_1961-1980.zarr
+d4d-inspect datasets/predictors_1961-1980.zarr
+d4d-inspect datasets/predictands_1961-1980.zarr
 ```
 
 **Expected output.** The report described in [step 2 of the DeepESD tutorial](deepesd.md#2-inspect-the-datasets): 15 predictor variables on 256 gridpoints and the predictands on 16384 gridpoints, which give `x_shape: [15, 16, 16]` and `y_shape: [1, 128, 128]`.
@@ -107,12 +107,12 @@ model_info:
     model_save_name: DeepESD_Mse_DDP
   loss_params:
     name: MseLoss
-    module: deep4production.deep.loss
+    module: deep4downscaling.deep.loss
     kwargs:
       ignore_nans: true
   model_params:
     name: DeepESD
-    module: deep4production.deep.models.cnn.deepesd
+    module: deep4downscaling.deep.models.cnn.deepesd
     kwargs:
       x_shape: [15, 16, 16]
       y_shape: [1, 128, 128]
@@ -145,21 +145,21 @@ Important keys:
 The repository provides `recipes/launch_ddp.sbatch`. Its essential lines are:
 
 ```bash
-#SBATCH --job-name=d4p-ddp
+#SBATCH --job-name=d4d-ddp
 #SBATCH --time=24:00:00
 #SBATCH --output=slurm-%j.out
 #SBATCH --error=slurm-%j.err
 
 RECIPE="$1"
 export MASTER_PORT=$((20000 + (SLURM_JOB_ID % 10000)))
-srun --kill-on-bad-exit=1 d4p-train "$RECIPE"
+srun --kill-on-bad-exit=1 d4d-train "$RECIPE"
 ```
 
-`srun` starts one task per GPU, and every task runs `d4p-train`. The port is derived from the job identifier so that concurrent jobs do not collide. Submit it from the project directory, with the allocation matching the `hardware` block:
+`srun` starts one task per GPU, and every task runs `d4d-train`. The port is derived from the job identifier so that concurrent jobs do not collide. Submit it from the project directory, with the allocation matching the `hardware` block:
 
 ```bash
 sbatch --nodes=2 --ntasks-per-node=4 --gres=gpu:4 --cpus-per-task=8 \
-    path/to/deep4production/recipes/launch_ddp.sbatch deepesd_ddp/train.yaml
+    path/to/deep4downscaling/recipes/launch_ddp.sbatch deepesd_ddp/train.yaml
 ```
 
 | `sbatch` option | Meaning | Must match |
@@ -174,7 +174,7 @@ Each task reads its rank from `SLURM_PROCID`, its GPU from `SLURM_LOCALID` and t
 To launch without SLURM on a single node, use `torchrun`; the trainer then reads `RANK`, `LOCAL_RANK` and `WORLD_SIZE`:
 
 ```bash
-torchrun --nproc_per_node=4 --no-python d4p-train deepesd_ddp/train.yaml
+torchrun --nproc_per_node=4 --no-python d4d-train deepesd_ddp/train.yaml
 ```
 
 with `num_nodes: 1` and `gpus_per_node: 4` in the recipe.
@@ -182,13 +182,13 @@ with `num_nodes: 1` and `gpus_per_node: 4` in the recipe.
 **Expected output.** Only rank 0 writes to the log. The form of its first lines follows from the code; values are illustrative:
 
 ```text
-2026-01-01 10:00:00 | INFO     | deep4production.utils.distributed | DDP initialized: backend=nccl world_size=8 (num_nodes=2 x gpus_per_node=4) MASTER_ADDR=node001 MASTER_PORT=21234
-2026-01-01 10:00:00 | INFO     | deep4production.cli.train | d4p train: starting
-2026-01-01 10:00:00 | INFO     | deep4production.cli.train | Distributed training: rank=0/8 local_rank=0 device=cuda:0
+2026-01-01 10:00:00 | INFO     | deep4downscaling.utils.distributed | DDP initialized: backend=nccl world_size=8 (num_nodes=2 x gpus_per_node=4) MASTER_ADDR=node001 MASTER_PORT=21234
+2026-01-01 10:00:00 | INFO     | deep4downscaling.cli.train | d4d train: starting
+2026-01-01 10:00:00 | INFO     | deep4downscaling.cli.train | Distributed training: rank=0/8 local_rank=0 device=cuda:0
 ...
-2026-01-01 10:00:20 | INFO     | deep4production.core.trainers.trainer | Dataloaders ready (DDP: world_size=8)
-2026-01-01 10:00:21 | INFO     | deep4production.core.trainers.trainer | Starting training for 1000 epochs on CUDA:0 (DDP, world_size=8)
-2026-01-01 10:00:25 | INFO     | deep4production.core.trainers.trainer | [10:00:25] Epoch 0000 | Step        114 | Time:  3.90s | LR: 8.00e-04 | Train Loss: 0.41234 | Val Loss: 0.35678 | model saved (best)
+2026-01-01 10:00:20 | INFO     | deep4downscaling.core.trainers.trainer | Dataloaders ready (DDP: world_size=8)
+2026-01-01 10:00:21 | INFO     | deep4downscaling.core.trainers.trainer | Starting training for 1000 epochs on CUDA:0 (DDP, world_size=8)
+2026-01-01 10:00:25 | INFO     | deep4downscaling.core.trainers.trainer | [10:00:25] Epoch 0000 | Step        114 | Time:  3.90s | LR: 8.00e-04 | Train Loss: 0.41234 | Val Loss: 0.35678 | model saved (best)
 ```
 
 `Step` counts optimizer steps, which are fewer per epoch than in a single-GPU run because each step consumes the effective batch. The files under `deepesd_ddp/outputs/` are the same as in a single-GPU run: `models/DeepESD_Mse_DDP_best.pt`, `tracker/` and `logs/train.log`.
@@ -205,7 +205,7 @@ hardware:
 
 ```bash
 sbatch --nodes=1 --ntasks-per-node=2 --gres=gpu:2 \
-    path/to/deep4production/recipes/launch_ddp.sbatch deepesd_ddp/train.yaml
+    path/to/deep4downscaling/recipes/launch_ddp.sbatch deepesd_ddp/train.yaml
 ```
 
 Check that the epoch line appears once per epoch, that the losses are comparable to a single-GPU run with the scaled learning rate, and that the best checkpoint downscales correctly (step 4).
@@ -239,7 +239,7 @@ inference_params:
 ```
 
 ```bash
-d4p-downscale deepesd_ddp/inference.yaml
+d4d-downscale deepesd_ddp/inference.yaml
 ```
 
 **Expected output.** `deepesd_ddp/outputs/predictions/1981.nc`, with dimensions `(member, time, point)`. The keys are explained in [step 4 of the DeepESD tutorial](deepesd.md#4-downscale).
@@ -264,7 +264,7 @@ The `tracker` block is read by rank 0 only; the other processes do not monitor. 
 
 | Symptom | Cause | Fix |
 | --- | --- | --- |
-| `hardware requested N workers ... but no launcher env vars are set` | `d4p-train` was started directly with a `hardware` block asking for more than one process | Launch with `srun` (or the `sbatch` script) or `torchrun`, or set both values to 1 |
+| `hardware requested N workers ... but no launcher env vars are set` | `d4d-train` was started directly with a `hardware` block asking for more than one process | Launch with `srun` (or the `sbatch` script) or `torchrun`, or set both values to 1 |
 | `DDP requires CUDA but torch.cuda.is_available() is False` | The job has no visible GPU, or PyTorch has no CUDA support | Request GPUs with `--gres` and install a CUDA build of PyTorch |
 | `local_rank=X but only Y CUDA devices visible on this node` | `--gres=gpu:N` is smaller than `--ntasks-per-node` | Request as many GPUs per node as tasks per node |
 | Warning `Launcher world_size=... differs from recipe hardware` | The allocation and the `hardware` block disagree | Make them match; the launcher value is used |
@@ -280,7 +280,7 @@ For dataset and recipe errors, see the troubleshooting section of the [DeepESD t
 - [DeepESD](deepesd.md): the single-GPU tutorial and the Bernoulli-gamma variant.
 - [DeepESD with anemoi-datasets](deepesd_anemoi.md) and [DeepESD explainability](deepesd_explainability.md).
 - [CPMGEM](cpmgem.md) and [ResDiff](resdiff.md): larger diffusion models, where several GPUs shorten training most.
-- Documentation: <https://deep4production.readthedocs.io/en/latest/>.
+- Documentation: <https://deep4downscaling.readthedocs.io/en/latest/>.
 
 ## References
 

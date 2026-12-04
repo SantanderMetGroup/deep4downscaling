@@ -1,10 +1,10 @@
-# DeepESD explainability with d4p-explain
+# DeepESD explainability with d4d-explain
 
-This tutorial computes gradient-based input attributions (saliency maps) for the DeepESD model trained in the [DeepESD tutorial](deepesd.md) on the CORDEX-ML-Bench Alps domain. `d4p-explain` differentiates a scalar summary of one predictand, averaged over a region of the high-resolution grid, with respect to every predictor channel and gridpoint, and shows which predictors the model relies on. Typical uses are comparing univariate and multivariate emulators, or perfect (upscaled RCM) and imperfect (GCM) predictors.
+This tutorial computes gradient-based input attributions (saliency maps) for the DeepESD model trained in the [DeepESD tutorial](deepesd.md) on the CORDEX-ML-Bench Alps domain. `d4d-explain` differentiates a scalar summary of one predictand, averaged over a region of the high-resolution grid, with respect to every predictor channel and gridpoint, and shows which predictors the model relies on. Typical uses are comparing univariate and multivariate emulators, or perfect (upscaled RCM) and imperfect (GCM) predictors.
 
 ## What you will learn
 
-- What `d4p-explain` computes and which models it supports.
+- What `d4d-explain` computes and which models it supports.
 - How to write an explanation recipe: target variable, target region, input and target spaces.
 - How to run the attribution and read the output dataset.
 - How to rank predictor channels and map the attribution on the predictor grid.
@@ -12,7 +12,7 @@ This tutorial computes gradient-based input attributions (saliency maps) for the
 
 ## Requirements
 
-- **Installation.** `deep4production` installed as described in the [installation guide](https://deep4production.readthedocs.io/en/latest/getting-started/installation/), plus `matplotlib` for the analysis.
+- **Installation.** `deep4downscaling` installed as described in the [installation guide](https://deep4downscaling.readthedocs.io/en/latest/getting-started/installation/), plus `matplotlib` for the analysis.
 - **Data.** The CORDEX-ML-Bench Alps domain and the Zarr stores of the [DeepESD tutorial](deepesd.md#1-create-the-datasets).
 - **A trained deterministic model.** The `deepesd_mse` run of the DeepESD tutorial (`deepesd_mse/outputs/models/DeepESD_Mse_best.pt`).
 - **Hardware.** A GPU or a CPU. One backward pass per batch of dates is needed, so the cost is similar to downscaling.
@@ -25,7 +25,7 @@ The data and periods are those of the [DeepESD tutorial](deepesd.md#data). The a
 u_850 u_700 u_500  v_850 v_700 v_500  t_850 t_700 t_500  q_850 q_700 q_500  z_850 z_700 z_500
 ```
 
-### What d4p-explain computes
+### What d4d-explain computes
 
 For a predictand `target_var`, the explainer builds a scalar `S` by reducing that variable over a region of the predictand grid (`reduction: mean` or `sum`) and computes the gradient of `S` with respect to the predictor input. It writes:
 
@@ -49,7 +49,7 @@ Use the stores of [step 1 of the DeepESD tutorial](deepesd.md#1-create-the-datas
 ## 2. Inspect the datasets
 
 ```bash
-d4p-inspect datasets/predictors_1981-2000.zarr
+d4d-inspect datasets/predictors_1981-2000.zarr
 ```
 
 **Expected output.** The report of [step 2 of the DeepESD tutorial](deepesd.md#2-inspect-the-datasets). The variables and their order must match the predictors used in training.
@@ -59,7 +59,7 @@ d4p-inspect datasets/predictors_1981-2000.zarr
 Train `deepesd_mse` as in [step 3 of the DeepESD tutorial](deepesd.md#3-train):
 
 ```bash
-d4p-train deepesd_mse/train.yaml
+d4d-train deepesd_mse/train.yaml
 ```
 
 **Expected output.** `deepesd_mse/outputs/models/DeepESD_Mse_best.pt`. The explainer reads the model, the normalization statistics and the grid from this checkpoint.
@@ -69,7 +69,7 @@ d4p-train deepesd_mse/train.yaml
 Downscaling is not required for the attribution, but it is useful to check the model before explaining it:
 
 ```bash
-d4p-downscale deepesd_mse/inference.yaml
+d4d-downscale deepesd_mse/inference.yaml
 ```
 
 **Expected output.** `deepesd_mse/outputs/predictions/1981.nc` (see [step 4 of the DeepESD tutorial](deepesd.md#4-downscale)).
@@ -103,9 +103,9 @@ model_file: DeepESD_Mse_best.pt
 saving_info:
   file: xai_tasmax_1981_perfect.nc
 
-d4p_explainer:
+d4d_explainer:
   name: Explainer
-  module: deep4production.core.explainers.explainer
+  module: deep4downscaling.core.explainers.explainer
 
 explain_params:
   method: gradient
@@ -126,7 +126,7 @@ Important keys:
 - `run_ID`, `output_dir`: the run directory of the trained model. The checkpoint is read from `outputs/models/` and the result is written to `outputs/xai/`.
 - `input_data`: the predictor stores and years to explain, as in an inference recipe.
 - `saving_info.file`: output file name in `outputs/xai/`. An optional `template` (a NetCDF file on the predictand grid) restricts the region to gridpoints that are not missing in the template.
-- `d4p_explainer`: the explainer class. The base `Explainer` calls the model as `model(x, f)`, which suits DeepESD; this block can be omitted because it is the default. For the deterministic SongUNet use `ExplainerSongUNetDet` from `deep4production.core.explainers.explainer_song_unet_det`.
+- `d4d_explainer`: the explainer class. The base `Explainer` calls the model as `model(x, f)`, which suits DeepESD; this block can be omitted because it is the default. For the deterministic SongUNet use `ExplainerSongUNetDet` from `deep4downscaling.core.explainers.explainer_song_unet_det`.
 - `explain_params.method`: `gradient`. Integrated gradients are recognised but not implemented.
 - `explain_params.target_var`: the predictand to explain. It is required when the model has several predictands.
 - `explain_params.target_region`: the predictand gridpoints `S` is computed over:
@@ -140,7 +140,7 @@ Important keys:
 Run:
 
 ```bash
-d4p-explain deepesd_mse/explain.yaml
+d4d-explain deepesd_mse/explain.yaml
 ```
 
 **Expected output.** The log reports the loaded checkpoint, the output path, the explained variable and the number of gridpoints in the region (2304 for the box above), one line per batch, and the file written. The result is `deepesd_mse/outputs/xai/xai_tasmax_1981_perfect.nc`.
@@ -148,7 +148,7 @@ d4p-explain deepesd_mse/explain.yaml
 The explainer can also be used from Python, which is convenient to sweep regions or dates:
 
 ```python
-from deep4production.core.explainers.explainer import Explainer
+from deep4downscaling.core.explainers.explainer import Explainer
 
 explainer = Explainer(
     id_dir="deepesd_mse",
@@ -213,7 +213,7 @@ The signed `saliency` shows the direction of the sensitivity: positive values me
 
 ### Perfect and imperfect predictors
 
-To test how the model reacts to predictors from a different source, create a store from GCM (imperfect) predictors with `d4p-create`, using the same variables in the same order, and rerun the explanation with that store and another output file:
+To test how the model reacts to predictors from a different source, create a store from GCM (imperfect) predictors with `d4d-create`, using the same variables in the same order, and rerun the explanation with that store and another output file:
 
 ```yaml
 input_data:
@@ -237,7 +237,7 @@ The explanation step does not train. The model explained here was trained with t
 - **`target_region selects no valid gridpoints.`** The region is outside the grid, or every gridpoint in it is missing in the template.
 - **Error about geographic `target_region`.** Geographic regions need one-dimensional latitude and longitude axes. Use an index box (`i`, `j`) on the curvilinear Alps grid.
 - **`target_var` error.** The variable must be one of the predictands of the checkpoint.
-- **Variables do not match.** The explained predictor store must contain the training variables; check it with `d4p-inspect`.
+- **Variables do not match.** The explained predictor store must contain the training variables; check it with `d4d-inspect`.
 - **`Both 'output_dir' and 'run_ID' are required in the recipe`.** The explanation recipe needs both keys, with the values of the training recipe.
 
 ## Next steps
@@ -246,7 +246,7 @@ The explanation step does not train. The model explained here was trained with t
 - [ResDiff](resdiff.md): trains the deterministic SongUNet, which you can explain with `ExplainerSongUNetDet` (see `recipes/SONG_UNET_DET_ASYM/explain.yaml`).
 - [DeepESD with anemoi-datasets](deepesd_anemoi.md) and [DeepESD on multiple GPUs](deepesd_multi_gpu.md).
 - [CPMGEM](cpmgem.md): score-based diffusion for precipitation.
-- Documentation: <https://deep4production.readthedocs.io/en/latest/>.
+- Documentation: <https://deep4downscaling.readthedocs.io/en/latest/>.
 
 ## References
 

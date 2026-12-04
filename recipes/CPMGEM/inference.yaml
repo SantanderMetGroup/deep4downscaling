@@ -30,9 +30,9 @@ model_file: CPMGEM_best.pt      # relative to id_dir/outputs/models/
 # --- Downscaler class ---
 # CPMGEM-specific subclass: replaces the deterministic forward pass with a
 # reverse sub-VP SDE sampling chain (Euler-Maruyama, as in the paper).
-d4p_downscaler:
+d4d_downscaler:
   name: CPMGEMDownscaler
-  module: deep4production.core.downscalers.downscaler_cpmgem
+  module: deep4downscaling.core.downscalers.downscaler_cpmgem
   kwargs:
     sampling_params:
       # Number of reverse SDE steps.

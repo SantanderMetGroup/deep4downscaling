@@ -5,9 +5,9 @@ Deterministic SongUNet trained with the asymmetric loss (`Asym`) for precipitati
 
 | File | Command | Purpose |
 | --- | --- | --- |
-| `train.yaml` | `d4p-train train.yaml` | Train the model; also documents pooling several simulations (`sources:`), patch-based training and padding |
-| `inference.yaml` | `d4p-downscale inference.yaml` | Downscale new inputs to NetCDF |
-| `explain.yaml` | `d4p-explain explain.yaml` | Gradient input attribution with `ExplainerSongUNetDet` |
+| `train.yaml` | `d4d-train train.yaml` | Train the model; also documents pooling several simulations (`sources:`), patch-based training and padding |
+| `inference.yaml` | `d4d-downscale inference.yaml` | Downscale new inputs to NetCDF |
+| `explain.yaml` | `d4d-explain explain.yaml` | Gradient input attribution with `ExplainerSongUNetDet` |
 
 Copy this folder into your project as `<output_dir>/SONG_UNET_DET_ASYM/`, set `output_dir`,
 `asym_path` and the data paths, and run the commands from inside it. The same recipe with

@@ -1,11 +1,11 @@
 # Inference
 
 ```bash
-d4p-downscale inference.yaml
+d4d-downscale inference.yaml
 ```
 
-`d4p-downscale` builds the downscaler class named in `d4p_downscaler` (by default
-`deep4production.core.downscalers.downscaler.Downscaler`) and calls its `downscale` method.
+`d4d-downscale` builds the downscaler class named in `d4d_downscaler` (by default
+`deep4downscaling.core.downscalers.downscaler.Downscaler`) and calls its `downscale` method.
 The downscaler loads a checkpoint of the run, reads the predictors, applies the operators
 and normalizers stored in the checkpoint, runs the model in batches of dates, maps the
 output back to physical units and writes NetCDF files to `id_dir/outputs/predictions/`.
@@ -50,7 +50,7 @@ inference_params:                   # optional
 | `forcing_data` | no | none | Forcings, needed when the model was trained with `data.forcings` |
 | `physical_bounds` | no | none | Per-variable clamp in physical units |
 | `normalizer_x`, `normalizer_y`, `normalizer_f` | no | checkpoint values | Replace the stored normalizers |
-| `d4p_downscaler` | no | base `Downscaler` | Downscaler class (`module`, `name`, `kwargs`) |
+| `d4d_downscaler` | no | base `Downscaler` | Downscaler class (`module`, `name`, `kwargs`) |
 | `inference_params` | no | `{}` | Keyword arguments of `downscale()` |
 
 A recipe with a non-empty `graph` key (graph models were removed) or `unit_conversion` key
@@ -64,7 +64,7 @@ A recipe with a non-empty `graph` key (graph models were removed) or `unit_conve
 | `paths` | required | Zarr stores, concatenated along time |
 | `years` | required | Years to downscale; every date of these years found in the stores is predicted |
 | `load_in_memory` | `true` | Load the needed dates into memory (also decides for the forcings) |
-| `format` | `auto` | Store reader: `d4p`, `anemoi` or `auto` |
+| `format` | `auto` | Store reader: `d4d`, `anemoi` or `auto` |
 | `zarr_cache_mb` | none | LRU cache around each store |
 
 `forcing_data` takes `paths`, `years`, `format` and `zarr_cache_mb`. The forcings of each
@@ -101,7 +101,7 @@ saving_info:
 | --- | --- |
 | `file` | Output file: a relative path goes under `id_dir/outputs/predictions/`, an absolute path is used as it is |
 | `template` | Optional NetCDF whose grid and NaN mask are used for the output |
-| `formatting` | Optional function of `deep4production.utils.formatting` (`name`) and its `kwargs`; give `kwargs` whenever `formatting` is set |
+| `formatting` | Optional function of `deep4downscaling.utils.formatting` (`name`) and its `kwargs`; give `kwargs` whenever `formatting` is set |
 
 Without a template, the variables have dimensions `(member, time, point)` with `lat` and
 `lon` coordinates per point, taken from the checkpoint. With a template, they are written on
@@ -161,7 +161,7 @@ never converted (see [Units](../getting-started/data-conventions.md#units)).
 
 ### Stochastic losses
 
-| Training loss | Post-processing (`deep4production.deep.postprocessors`) |
+| Training loss | Post-processing (`deep4downscaling.deep.postprocessors`) |
 | --- | --- |
 | `NLLBerGammaLoss` | `from_bergamma_to_pred`: input `(B, 3, ...)` (`p`, `log_shape`, `log_scale`). Samples occurrence from Bernoulli(`p`) and amount from Gamma(`exp(log_shape)`, `exp(log_scale)`), adds `threshold` (from the loss kwargs, optional: without it the amount is not shifted) to the amount. With a predictand normalizer the threshold is in normalized units and is added in normalized space, as in training; the downscaler logs one INFO line in that case. Returns `(B, 1, ...)` |
 | `NLLGaussianLoss` | `from_gaussian_to_pred`: input `(B, C, 2, ...)` (mean and log-variance on axis 2). Samples Normal(`mean`, `exp(log_var) ** 0.5`). Returns `(B, C, ...)` |
@@ -196,19 +196,19 @@ does not have (for example forcings) is ignored with a warning.
 
 | Class | Module | `kwargs` |
 | --- | --- | --- |
-| `Downscaler` | `deep4production.core.downscalers.downscaler` | none. Calls `model(x, f)` |
-| `SongUNetDetDownscaler` | `deep4production.core.downscalers.downscaler_song_unet_det` | none. Calls `model(x=0, t=0, cond_low=x, cond_high=f)`; patching and padding are read from the checkpoint |
-| `CPMGEMDownscaler` | `deep4production.core.downscalers.downscaler_cpmgem` | `sampling_params` |
-| `ResDiffDownscaler` | `deep4production.core.downscalers.downscaler_resdiff` | `sampling_params`, `path_regressor` |
+| `Downscaler` | `deep4downscaling.core.downscalers.downscaler` | none. Calls `model(x, f)` |
+| `SongUNetDetDownscaler` | `deep4downscaling.core.downscalers.downscaler_song_unet_det` | none. Calls `model(x=0, t=0, cond_low=x, cond_high=f)`; patching and padding are read from the checkpoint |
+| `CPMGEMDownscaler` | `deep4downscaling.core.downscalers.downscaler_cpmgem` | `sampling_params` |
+| `ResDiffDownscaler` | `deep4downscaling.core.downscalers.downscaler_resdiff` | `sampling_params`, `path_regressor` |
 
 ### CPMGEM sampling
 
 Reverse sub-VP SDE (Euler-Maruyama), one chain per member and date.
 
 ```yaml
-d4p_downscaler:
+d4d_downscaler:
   name: CPMGEMDownscaler
-  module: deep4production.core.downscalers.downscaler_cpmgem
+  module: deep4downscaling.core.downscalers.downscaler_cpmgem
   kwargs:
     sampling_params:
       num_steps: 1000
@@ -229,9 +229,9 @@ EDM-preconditioned SongUNet, one chain per member and date; the prediction is me
 residual.
 
 ```yaml
-d4p_downscaler:
+d4d_downscaler:
   name: ResDiffDownscaler
-  module: deep4production.core.downscalers.downscaler_resdiff
+  module: deep4downscaling.core.downscalers.downscaler_resdiff
   kwargs:
     # path_regressor: path/to/regressor_best.pt   # default: path stored at training time
     sampling_params:

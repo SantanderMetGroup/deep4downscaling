@@ -1,13 +1,13 @@
 # Loss functions
 
-Loss functions live in [`deep4production.deep.loss`](../api/deep/loss.md) and are all
-re-exported by the package, so recipes always use `module: deep4production.deep.loss`:
+Loss functions live in [`deep4downscaling.deep.loss`](../api/deep/loss.md) and are all
+re-exported by the package, so recipes always use `module: deep4downscaling.deep.loss`:
 
 ```yaml
 model_info:
   loss_params:
     name: MseLoss
-    module: deep4production.deep.loss
+    module: deep4downscaling.deep.loss
     kwargs:
       ignore_nans: true
 ```
@@ -56,7 +56,7 @@ are left out.
 ```yaml
 loss_params:
   name: MseLoss
-  module: deep4production.deep.loss
+  module: deep4downscaling.deep.loss
   kwargs: {ignore_nans: true}
 ```
 
@@ -67,7 +67,7 @@ Normalize the predictand with `mean_std`.
 ```yaml
 loss_params:
   name: Asym
-  module: deep4production.deep.loss
+  module: deep4downscaling.deep.loss
   kwargs:
     ref_path: path/to/y_1961-1980.zarr
     var: pr
@@ -90,7 +90,7 @@ the full grid and cannot be used with patched training.
 ```yaml
 loss_params:
   name: NLLBerGammaLoss
-  module: deep4production.deep.loss
+  module: deep4downscaling.deep.loss
   kwargs: {threshold: 0.999, ignore_nans: true}
 model_params:
   kwargs:
@@ -106,7 +106,7 @@ The target must have one channel (one predictand); a target with more channels r
 
 `threshold` is in the units of the target the loss receives. With a predictand normalizer it
 is compared with the normalized target, so it is in normalized units, not in physical units;
-`d4p-train` logs one INFO line in that case. Without `threshold` the target is not shifted,
+`d4d-train` logs one INFO line in that case. Without `threshold` the target is not shifted,
 and at inference the sampled amount is not shifted either.
 
 ### Diffusion
@@ -124,7 +124,7 @@ and at inference the sampled amount is not shifted either.
 ## Adding a loss
 
 Write an `nn.Module` whose `forward(target, output)` returns a scalar, export it from
-`deep4production/deep/loss/__init__.py` (import and `__all__`), add it to the table above
+`deep4downscaling/deep/loss/__init__.py` (import and `__all__`), add it to the table above
 and to the [loss API page](../api/deep/loss.md). A loss with an extra argument (like
 `sigma_t`) needs a trainer that passes it, see [Add a model](../how-to/add-a-model.md).
 

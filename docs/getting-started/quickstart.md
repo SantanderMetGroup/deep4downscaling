@@ -4,11 +4,11 @@ This page runs the smallest end-to-end workflow: a deterministic DeepESD model t
 
 | Step | Command | Recipe |
 | --- | --- | --- |
-| 1. Create the predictor store | `d4p-create create_x.yaml` | `create_x.yaml` |
-| 2. Create the predictand store | `d4p-create create_y.yaml` | `create_y.yaml` |
-| 3. Inspect the stores | `d4p-inspect path/to/your/x.zarr` | none |
-| 4. Train | `d4p-train train.yaml` | `train.yaml` |
-| 5. Downscale | `d4p-downscale inference.yaml` | `inference.yaml` |
+| 1. Create the predictor store | `d4d-create create_x.yaml` | `create_x.yaml` |
+| 2. Create the predictand store | `d4d-create create_y.yaml` | `create_y.yaml` |
+| 3. Inspect the stores | `d4d-inspect path/to/your/x.zarr` | none |
+| 4. Train | `d4d-train train.yaml` | `train.yaml` |
+| 5. Downscale | `d4d-downscale inference.yaml` | `inference.yaml` |
 
 You need two sets of daily NetCDF files over the same period: low-resolution predictors (e.g. reanalysis or GCM fields) and high-resolution predictands (e.g. observations or a regional model). See [Data conventions](data-conventions.md) for their requirements.
 
@@ -35,7 +35,7 @@ overwrite: false                 # an existing, non-empty store is kept
 ```
 
 ```bash
-d4p-create create_x.yaml
+d4d-create create_x.yaml
 ```
 
 ## 2. Create the predictand store
@@ -55,17 +55,17 @@ output_path: path/to/your/y.zarr
 overwrite: false
 ```
 
-Values and units are stored as they are in the NetCDF files, and the predictions are in the same units. To use other units (e.g. degrees Celsius instead of kelvin), convert the files before `d4p-create` (see [Units](data-conventions.md#units)).
+Values and units are stored as they are in the NetCDF files, and the predictions are in the same units. To use other units (e.g. degrees Celsius instead of kelvin), convert the files before `d4d-create` (see [Units](data-conventions.md#units)).
 
 ```bash
-d4p-create create_y.yaml
+d4d-create create_y.yaml
 ```
 
 ## 3. Inspect the stores
 
 ```bash
-d4p-inspect path/to/your/x.zarr
-d4p-inspect path/to/your/y.zarr
+d4d-inspect path/to/your/x.zarr
+d4d-inspect path/to/your/y.zarr
 ```
 
 The report lists the period, the number of samples found, the grid, the shape `[T, C, G]` and, per variable, the statistics, NaN counts and units. Use it to check the number of channels `C` of each store. For a regular grid, `G = H * W`, where `H` and `W` are the sizes of the two spatial dimensions of the source NetCDF; the model needs `(C, H, W)`.
@@ -107,12 +107,12 @@ model_info:
     model_save_name: DeepESD_Mse
   loss_params:
     name: MseLoss
-    module: deep4production.deep.loss
+    module: deep4downscaling.deep.loss
     kwargs:
       ignore_nans: true
   model_params:
     name: DeepESD
-    module: deep4production.deep.models.cnn.deepesd
+    module: deep4downscaling.deep.models.cnn.deepesd
     kwargs:
       x_shape: [3, 16, 16]          # (C, H, W) of the predictors
       y_shape: [1, 128, 128]        # (C, H, W) of the predictands
@@ -137,10 +137,10 @@ tracker:                            # optional, file-based monitoring
 
 ```bash
 cd path/to/your/project/DEEPESD_MSE
-d4p-train train.yaml
+d4d-train train.yaml
 ```
 
-Without a `d4p_trainer` block the base trainer `deep4production.core.trainers.trainer.Trainer` is used. The run writes:
+Without a `d4d_trainer` block the base trainer `deep4downscaling.core.trainers.trainer.Trainer` is used. The run writes:
 
 | Path under `<output_dir>/<run_ID>/outputs/` | Content |
 | --- | --- |
@@ -173,15 +173,15 @@ saving_info:
 ```
 
 ```bash
-d4p-downscale inference.yaml
+d4d-downscale inference.yaml
 ```
 
-Without a `d4p_downscaler` block the base `deep4production.core.downscalers.downscaler.Downscaler` is used. It normalizes the inputs with the statistics stored in the checkpoint, runs the model, undoes the normalization and writes `outputs/predictions/tasmax_1979-1980.nc`. Without `template`, the output has the dimensions `time` and `point`, with the coordinates taken from the checkpoint metadata.
+Without a `d4d_downscaler` block the base `deep4downscaling.core.downscalers.downscaler.Downscaler` is used. It normalizes the inputs with the statistics stored in the checkpoint, runs the model, undoes the normalization and writes `outputs/predictions/tasmax_1979-1980.nc`. Without `template`, the output has the dimensions `time` and `point`, with the coordinates taken from the checkpoint metadata.
 
 ## Next steps
 
 - [Workflow](../user-guide/workflow.md): the full pipeline and the role of each recipe block
 - [Models](../user-guide/models.md): choose between DeepESD, U-Nets and diffusion models
 - [Training tracker](../user-guide/tracker.md): metrics and maps written during training
-- [Explainability](../user-guide/explainability.md): attribution maps with `d4p-explain`
+- [Explainability](../user-guide/explainability.md): attribution maps with `d4d-explain`
 - [Tutorials](../tutorials/index.md): complete notebook examples

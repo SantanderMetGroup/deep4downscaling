@@ -1,6 +1,6 @@
 # --- General ---
 # run_ID is this run's directory name and output_dir is its parent, so
-# id_dir = output_dir/run_ID is the directory holding this recipe. d4p-train
+# id_dir = output_dir/run_ID is the directory holding this recipe. d4d-train
 # writes every output under id_dir/outputs/ (models/, aux_files/,
 # predictions/, tracker/, logs/). Both keys are required.
 run_ID: RESDIFF
@@ -12,20 +12,20 @@ overwrite: true
 # EDM residual-diffusion trainer (CorrDiff-style, Mardani et al.).
 # Predicts the residual r = y - mean_pred, where mean_pred is the output of a
 # separately trained deterministic regressor.
-d4p_trainer:
+d4d_trainer:
   name: ResDiffTrainer
-  module: deep4production.core.trainers.trainer_resdiff
+  module: deep4downscaling.core.trainers.trainer_resdiff
 
 
 # --- Training dataset class ---
 # Residual dataset: loads predictors and predictands, runs the deterministic
 # regressor once at start-up, caches residuals and regression means to a Zarr
 # store, and serves (r, c_low, c_high) triples. c_high is the regression mean.
-d4p_pydataset:
+d4d_pydataset:
   name: ResDiffPyDataset
-  module: deep4production.core.pydatasets.pydataset_resdiff
+  module: deep4downscaling.core.pydatasets.pydataset_resdiff
   kwargs:
-    # Deterministic regressor checkpoint (.pt file written by d4p-train) from
+    # Deterministic regressor checkpoint (.pt file written by d4d-train) from
     # the outputs/models/ folder of a separate run, e.g. an MSE SongUNet
     # trained with SongUNetDetTrainer. It gives y_hat = regressor(x); the
     # residual r = y - y_hat is the diffusion target, and y_hat itself is fed
@@ -104,7 +104,7 @@ model_info:
   # preconditioner's value.
   loss_params:
     name: WeightedDenoisingScoreMatchingLoss
-    module: deep4production.deep.loss
+    module: deep4downscaling.deep.loss
     kwargs:
       ignore_nans: false
       sigma_data: 1             # standardized residuals: unit variance
@@ -117,11 +117,11 @@ model_info:
   # so training and inference always use the same architecture.
   model_params:
     name: build_edm_model
-    module: deep4production.deep.models.diffusion.edm_precond
+    module: deep4downscaling.deep.models.diffusion.edm_precond
     kwargs:
       sigma_data: 1               # EDM data sigma (must match loss sigma_data)
       backbone:
-        module: deep4production.deep.models.unet.song_unet
+        module: deep4downscaling.deep.models.unet.song_unet
         name: SongUNet
         kwargs:
           # Whole-domain (default) channel layout.

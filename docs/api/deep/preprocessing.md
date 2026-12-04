@@ -1,3 +1,3 @@
 # preprocessing
 
-::: deep4production.deep.preprocessing.normalizer
+::: deep4downscaling.deep.preprocessing.normalizer

@@ -29,10 +29,10 @@ dependencies = [
 ]
 description = "Dataset creation, training and inference of deep learning models for statistical downscaling, driven by YAML recipes."
 license = "MIT"
-name = "d4p"
+name = "deep4downscaling"
 readme = "README.md"
 requires-python = ">=3.12"
-version = "0.0.1"
+version = "2.0.0"
 
 [project.optional-dependencies]
 anemoi = [
@@ -46,19 +46,19 @@ docs = [
 ]
 
 [project.scripts]
-d4p-create = "deep4production.cli.create:main"
-d4p-downscale = "deep4production.cli.downscale:main"
-d4p-explain = "deep4production.cli.explain:main"
-d4p-inspect = "deep4production.cli.inspect:main"
-d4p-train = "deep4production.cli.train:main"
+d4d-create = "deep4downscaling.cli.create:main"
+d4d-downscale = "deep4downscaling.cli.downscale:main"
+d4d-explain = "deep4downscaling.cli.explain:main"
+d4d-inspect = "deep4downscaling.cli.inspect:main"
+d4d-train = "deep4downscaling.cli.train:main"
 
 [tool.commitizen]
 name = "cz_conventional_commits"
 tag_format = "v$version"
-version = "0.0.1"
+version = "2.0.0"
 version_files = [
   "pyproject.toml:version"
 ]
 
 [tool.setuptools.packages.find]
-include = ["deep4production*"]
+include = ["deep4downscaling*"]

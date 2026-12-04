@@ -1,6 +1,6 @@
 # --- General ---
 # id_dir = output_dir/run_ID is this run's directory (it holds this recipe).
-# d4p-train writes every output under id_dir/outputs/. Both keys are required.
+# d4d-train writes every output under id_dir/outputs/. Both keys are required.
 run_ID: DEEPESD_MSE
 output_dir: path/to/your/project        # parent folder of the run directory
 overwrite: true # train from scratch even if a model already exists in the run directory
@@ -51,7 +51,7 @@ dataloader:
 # When num_nodes * gpus_per_node > 1, the trainer wraps the model in
 # DistributedDataParallel and shards the data loader with DistributedSampler.
 # Launch the training with SLURM, e.g.:
-#   srun --nodes=2 --ntasks-per-node=4 --gres=gpu:4 d4p-train recipe.yaml
+#   srun --nodes=2 --ntasks-per-node=4 --gres=gpu:4 d4d-train recipe.yaml
 # (or recipes/launch_ddp.sbatch). batch_size above is the per-GPU batch size,
 # so the global batch size is batch_size * num_nodes * gpus_per_node.
 hardware:
@@ -66,17 +66,17 @@ model_info:
     model_save_name: DeepESD_Mse
   loss_params:
     name: MseLoss
-    module: deep4production.deep.loss
+    module: deep4downscaling.deep.loss
     # keyword arguments of the loss function
     kwargs:
       ignore_nans: true
   model_params:
     name: DeepESD
-    module: deep4production.deep.models.cnn.deepesd
+    module: deep4downscaling.deep.models.cnn.deepesd
     # keyword arguments of the model
     kwargs:
-      x_shape: [15, 16, 16] # (C, H, W). Use `d4p-inspect your_zarr_file` to get this value
-      y_shape: [1, 128, 128] # (C, H, W). Use `d4p-inspect your_zarr_file` to get this value
+      x_shape: [15, 16, 16] # (C, H, W). Use `d4d-inspect your_zarr_file` to get this value
+      y_shape: [1, 128, 128] # (C, H, W). Use `d4d-inspect your_zarr_file` to get this value
       filters: [50, 25, 10]
       kernel_size: 3
   training_params:
@@ -106,7 +106,7 @@ tracker:
 
   # Per-gridpoint metric evolution (min/mean/max markers).
   # Each entry is one of:
-  #   * a diagnostic name from deep4production.utils.diagnostics, called with
+  #   * a diagnostic name from deep4downscaling.utils.diagnostics, called with
   #     spatial=True            ->  e.g.  rmse
   #   * an [index, diagnostic] pair, where `index` summarises the field first
   #                             ->  e.g.  [Mean, bias]  (bias of the time mean)

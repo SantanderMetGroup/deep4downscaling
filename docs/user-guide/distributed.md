@@ -1,8 +1,8 @@
 # Distributed training
 
-`d4p-train` can train on several GPUs and nodes with PyTorch DistributedDataParallel (DDP).
+`d4d-train` can train on several GPUs and nodes with PyTorch DistributedDataParallel (DDP).
 The recipe only changes in its `hardware` block; the launcher (`srun` or `torchrun`)
-starts one process per GPU. The helpers are in `deep4production.utils.distributed`.
+starts one process per GPU. The helpers are in `deep4downscaling.utils.distributed`.
 
 ## The `hardware` block
 
@@ -21,7 +21,7 @@ hardware:
 
 - With `num_nodes * gpus_per_node <= 1` (or no block) DDP is not started: training runs in a
   single process, on the GPU if available, otherwise on the CPU.
-- With more than one worker, `d4p-train` reads the rank from the launcher environment
+- With more than one worker, `d4d-train` reads the rank from the launcher environment
   (SLURM first: `SLURM_PROCID`, `SLURM_LOCALID`, `SLURM_NTASKS`; then torchrun: `RANK`,
   `LOCAL_RANK`, `WORLD_SIZE`), binds each process to its local GPU and starts an NCCL
   process group. CUDA is required.
@@ -33,21 +33,21 @@ hardware:
 
 ### SLURM
 
-`recipes/launch_ddp.sbatch` runs one `d4p-train` task per GPU with `srun`:
+`recipes/launch_ddp.sbatch` runs one `d4d-train` task per GPU with `srun`:
 
 ```bash
 sbatch --nodes=2 --ntasks-per-node=4 --gres=gpu:4 recipes/launch_ddp.sbatch train.yaml
 ```
 
 The script sets `MASTER_PORT` from the job id (so concurrent jobs do not collide) and runs
-`srun --kill-on-bad-exit=1 d4p-train "$RECIPE"`. The allocation must match the `hardware`
+`srun --kill-on-bad-exit=1 d4d-train "$RECIPE"`. The allocation must match the `hardware`
 block (`--nodes` = `num_nodes`, `--ntasks-per-node` = `gpus_per_node`). Add the account,
 partition and environment activation of your cluster to the script.
 
 An interactive allocation works the same way:
 
 ```bash
-srun --nodes=1 --ntasks-per-node=4 --gres=gpu:4 d4p-train train.yaml
+srun --nodes=1 --ntasks-per-node=4 --gres=gpu:4 d4d-train train.yaml
 ```
 
 ### torchrun
@@ -55,7 +55,7 @@ srun --nodes=1 --ntasks-per-node=4 --gres=gpu:4 d4p-train train.yaml
 On a single machine without SLURM:
 
 ```bash
-torchrun --standalone --nproc_per_node=4 --no-python d4p-train train.yaml
+torchrun --standalone --nproc_per_node=4 --no-python d4d-train train.yaml
 ```
 
 with `hardware: {num_nodes: 1, gpus_per_node: 4}`. If the `hardware` block requests one

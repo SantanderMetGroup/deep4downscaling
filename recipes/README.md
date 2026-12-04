@@ -1,7 +1,7 @@
 # Recipes
 
-This folder contains YAML recipes for every `deep4production` workflow. A recipe is passed
-to a console command (`d4p-create`, `d4p-train`, `d4p-downscale`, `d4p-explain`) and drives
+This folder contains YAML recipes for every `deep4downscaling` workflow. A recipe is passed
+to a console command (`d4d-create`, `d4d-train`, `d4d-downscale`, `d4d-explain`) and drives
 the whole step without changes to the library code. Copy a folder into your project, replace
 the `path/to/your/...` and `path_to_your_...` placeholders, and run the commands from inside
 it.
@@ -10,7 +10,7 @@ it.
 
 | Folder or file | Model / purpose | Files |
 | --- | --- | --- |
-| [`create_datasets/`](create_datasets/) | Convert NetCDF files to an AI-ready Zarr store (`d4p-create`) | `template.yaml` |
+| [`create_datasets/`](create_datasets/) | Convert NetCDF files to an AI-ready Zarr store (`d4d-create`) | `template.yaml` |
 | [`DEEPESD_MSE/`](DEEPESD_MSE/) | DeepESD CNN, MSE loss (example target: `tasmax`) | `train.yaml`, `inference.yaml`, `inference_cordex.yaml`, `explain.yaml` |
 | [`DEEPESD_ASYM/`](DEEPESD_ASYM/) | DeepESD CNN, asymmetric loss for precipitation | `train.yaml`, `inference.yaml` |
 | [`DEEPESD_BG/`](DEEPESD_BG/) | DeepESD CNN, Bernoulli-Gamma NLL loss for precipitation | `train.yaml`, `inference.yaml` |
@@ -28,15 +28,15 @@ Every run lives in **one directory** named after its `run_ID`. That directory
 ```
 <output_dir>/
   <run_ID>/                 # = id_dir, the run directory
-    train.yaml              # d4p-train recipe
-    inference.yaml          # d4p-downscale recipe
-    explain.yaml            # d4p-explain recipe (optional)
+    train.yaml              # d4d-train recipe
+    inference.yaml          # d4d-downscale recipe
+    explain.yaml            # d4d-explain recipe (optional)
     outputs/                # everything the run generates
       models/               #   checkpoints (.pt, metadata embedded)
       aux_files/            #   caches (residuals, Gamma parameters, ...)
       predictions/          #   downscaled NetCDF output
       tracker/              #   training tracker figures and CSV files
-      xai/                  #   attribution maps written by d4p-explain
+      xai/                  #   attribution maps written by d4d-explain
       logs/                 #   train.log
 ```
 
@@ -52,9 +52,9 @@ directory with its own `run_ID` and its own recipes (e.g. `RESDIFF_v2/`).
 
 ## Creating AI-ready datasets
 
-Before training, raw NetCDF files are converted to the Zarr format of `deep4production` with
-`d4p-create`. The template in `create_datasets/template.yaml` sets the input files,
-variables, time range and NaN imputation. Run `d4p-inspect` on the
+Before training, raw NetCDF files are converted to the Zarr format of `deep4downscaling` with
+`d4d-create`. The template in `create_datasets/template.yaml` sets the input files,
+variables, time range and NaN imputation. Run `d4d-inspect` on the
 resulting Zarr store to check its variables and shapes (the `x_shape`, `y_shape` and channel
 numbers of the model recipes come from there).
 
@@ -64,7 +64,7 @@ Training is monitored with the built-in file-based tracker, configured with the 
 block of `train.yaml` (see `DEEPESD_MSE/train.yaml` for a commented example). It writes the
 loss curve, validation metrics and maps of a few fixed validation dates to
 `id_dir/outputs/tracker/`; no tracking server is needed. The log file is
-`id_dir/outputs/logs/train.log`, and the log level is set with the `D4P_LOG_LEVEL`
+`id_dir/outputs/logs/train.log`, and the log level is set with the `D4D_LOG_LEVEL`
 environment variable.
 
 ## Common conventions
@@ -80,8 +80,8 @@ environment variable.
   for runs trained on several `sources`).
 - **Missing dates.** Dates a store declares in `missing_dates` (e.g. 29 February from
   noleap sources in anemoi stores) are dropped from training and inference automatically.
-- **Custom classes.** Model-specific behaviour is selected with the `d4p_trainer`,
-  `d4p_pydataset`, `d4p_downscaler` and `d4p_explainer` blocks (`module`, `name` and
+- **Custom classes.** Model-specific behaviour is selected with the `d4d_trainer`,
+  `d4d_pydataset`, `d4d_downscaler` and `d4d_explainer` blocks (`module`, `name` and
   optional `kwargs`). Without them the base classes `Trainer`, `PyDataset`, `Downscaler`
   and `Explainer` are used.
 
@@ -148,7 +148,7 @@ diffusion process, without a separate regressor. [\[2\]](#ref-2) [\[5\]](#ref-5)
 
 ## Attribution (XAI) recipes
 
-Gradient input attribution with `d4p-explain`. These recipes compute the gradient of a
+Gradient input attribution with `d4d-explain`. These recipes compute the gradient of a
 reduced predictand response (a chosen `target_var`, averaged or summed over a predictand box
 or gridpoint) with respect to the predictor input, and write per-date saliency maps plus a
 per-channel contribution ranking to `id_dir/outputs/xai/`. Useful to see *which predictor
@@ -158,7 +158,7 @@ regressors** (MSE or Asym DeepESD, SongUNet); checkpoints trained with distribut
 (Bernoulli-Gamma, Gaussian) are refused.
 
 An `explain.yaml` lives next to `train.yaml` and `inference.yaml` in the run directory and
-reuses the same `run_ID` and `output_dir`, so `d4p-explain ./explain.yaml` reads the
+reuses the same `run_ID` and `output_dir`, so `d4d-explain ./explain.yaml` reads the
 checkpoint from `id_dir/outputs/models/` and writes maps to `id_dir/outputs/xai/`.
 
 ### DeepESD

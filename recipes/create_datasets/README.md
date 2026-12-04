@@ -1,6 +1,6 @@
 # create_datasets
 
-Recipe template to convert raw NetCDF files into an AI-ready Zarr store with `d4p-create`.
+Recipe template to convert raw NetCDF files into an AI-ready Zarr store with `d4d-create`.
 
 | File | Purpose |
 | --- | --- |
@@ -10,9 +10,9 @@ Write one recipe per store (for example one for the predictors and one for the p
 then run:
 
 ```bash
-d4p-create template.yaml
-d4p-inspect path/to/your/output.zarr   # check variables, period, shape and statistics
+d4d-create template.yaml
+d4d-inspect path/to/your/output.zarr   # check variables, period, shape and statistics
 ```
 
-The available imputers are in `deep4production.utils.imputers` (`Imputers`). Values and units
+The available imputers are in `deep4downscaling.utils.imputers` (`Imputers`). Values and units
 are copied without conversion: convert the source files first if you need other units.

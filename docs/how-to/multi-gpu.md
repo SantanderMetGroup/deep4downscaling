@@ -31,10 +31,10 @@ sbatch --nodes=1 --ntasks-per-node=4 --gres=gpu:4 recipes/launch_ddp.sbatch trai
 Without SLURM, on one machine:
 
 ```bash
-torchrun --standalone --nproc_per_node=4 --no-python d4p-train train.yaml
+torchrun --standalone --nproc_per_node=4 --no-python d4d-train train.yaml
 ```
 
-Do not run plain `d4p-train` with a multi-GPU `hardware` block: without launcher variables
+Do not run plain `d4d-train` with a multi-GPU `hardware` block: without launcher variables
 it stops with `RuntimeError`.
 
 ## 4. Check the run

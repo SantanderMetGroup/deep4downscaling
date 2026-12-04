@@ -1,5 +1,5 @@
 # Gradient input attribution (XAI) for a deterministic DeepESD (MSE) checkpoint.
-# Run with:  d4p-explain ./explain.yaml   (from this DEEPESD_MSE run directory)
+# Run with:  d4d-explain ./explain.yaml   (from this DEEPESD_MSE run directory)
 # Attribution targets the model's direct output channel for `target_var`, so it
 # is only valid for DETERMINISTIC (MSE / Asym) regressors, NOT for Bernoulli-Gamma
 # or Gaussian NLL checkpoints (the explainer refuses those).
@@ -25,9 +25,9 @@ saving_info:
   template: path_to_your_template.nc   # optional; lets the explainer mask NaN gridpoints
 
 # The DeepESD forward is model(x, f), so the base Explainer handles it.
-d4p_explainer:
+d4d_explainer:
   name: Explainer
-  module: deep4production.core.explainers.explainer
+  module: deep4downscaling.core.explainers.explainer
 
 # Passed as keyword arguments to Explainer.explain().
 explain_params:

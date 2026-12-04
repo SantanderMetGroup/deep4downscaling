@@ -11,7 +11,7 @@ This tutorial trains CPMGEM (Addison et al., 2024), a score-based diffusion mode
 
 ## Requirements
 
-- **Installation.** `deep4production` installed as described in the [installation guide](https://deep4production.readthedocs.io/en/latest/getting-started/installation/).
+- **Installation.** `deep4downscaling` installed as described in the [installation guide](https://deep4downscaling.readthedocs.io/en/latest/getting-started/installation/).
 - **Data.** The CORDEX-ML-Bench Alps domain, downloaded as in the [DeepESD tutorial](deepesd.md#data).
 - **Hardware.** One CUDA GPU. The backbone is a large U-Net, training runs for hundreds of epochs, and sampling needs hundreds of network evaluations per date and member. Reduce `batch_size` if the GPU runs out of memory; the [multi-GPU tutorial](deepesd_multi_gpu.md) shows how to spread training over several GPUs.
 
@@ -32,9 +32,9 @@ CPMGEM uses the sub-VP SDE of Song et al. (2021) with a linear noise rate betwee
 CPMGEM reads the same stores as DeepESD. Create them as in [step 1 of the DeepESD tutorial](deepesd.md#1-create-the-datasets):
 
 ```bash
-d4p-create datasets/predictors_1961-1980.yaml
-d4p-create datasets/predictands_1961-1980.yaml
-d4p-create datasets/predictors_1981-2000.yaml
+d4d-create datasets/predictors_1961-1980.yaml
+d4d-create datasets/predictands_1961-1980.yaml
+d4d-create datasets/predictors_1981-2000.yaml
 ```
 
 **Expected output.** The three stores in `datasets/`. No data-side change is needed when you switch architectures.
@@ -42,8 +42,8 @@ d4p-create datasets/predictors_1981-2000.yaml
 ## 2. Inspect the datasets
 
 ```bash
-d4p-inspect datasets/predictors_1961-1980.zarr
-d4p-inspect datasets/predictands_1961-1980.zarr
+d4d-inspect datasets/predictors_1961-1980.zarr
+d4d-inspect datasets/predictands_1961-1980.zarr
 ```
 
 **Expected output.** The report described in [step 2 of the DeepESD tutorial](deepesd.md#2-inspect-the-datasets). For CPMGEM:
@@ -63,9 +63,9 @@ output_dir: .
 overwrite: true
 
 # --- Trainer ---
-d4p_trainer:
+d4d_trainer:
   name: CPMGEMTrainer
-  module: deep4production.core.trainers.trainer_cpmgem
+  module: deep4downscaling.core.trainers.trainer_cpmgem
 
 # --- Training data ---
 data:
@@ -107,12 +107,12 @@ model_info:
     save_every_n_epochs: 50
   loss_params:
     name: MseLoss
-    module: deep4production.deep.loss
+    module: deep4downscaling.deep.loss
     kwargs:
       ignore_nans: false
   model_params:
     name: SongUNet
-    module: deep4production.deep.models.unet.song_unet
+    module: deep4downscaling.deep.models.unet.song_unet
     kwargs:
       in_channels: 1
       cond_low_channels: 15
@@ -156,7 +156,7 @@ tracker: {}
 
 Important keys:
 
-- `d4p_trainer`: the CPMGEM trainer, which implements the sub-VP SDE training step and stores the noise parameters in the checkpoint for the downscaler.
+- `d4d_trainer`: the CPMGEM trainer, which implements the sub-VP SDE training step and stores the noise parameters in the checkpoint for the downscaler.
 - `predictands.operator` and `predictands.normalizer`: precipitation is first transformed with a square root, which compresses the upper tail, and then scaled to [-1, 1] with `minmax_neg1_1`. The minimum and maximum after the square root are derived from the statistics of the store, so the store does not need to be recreated. The downscaler applies the inverse transformations to the samples.
 - `loss_params`: mean squared error on the predicted noise. The noise has no missing values, so `ignore_nans: false`.
 - `model_params.kwargs`: `in_channels` is the number of predictands, `cond_low_channels` the number of predictors, and `cond_high_channels: 0` disables high-resolution conditioning. `nf`, `ch_mult`, `num_res_blocks` and `attn_at_levels` set the width, depth and attention levels of the U-Net; `cond_upsample: nearest` upsamples the predictors to the predictand grid.
@@ -170,7 +170,7 @@ Important keys:
 Run:
 
 ```bash
-d4p-train cpmgem/train.yaml
+d4d-train cpmgem/train.yaml
 ```
 
 **Expected output.** The log reports the scheduler, the number of samples and model parameters, and one line per epoch with the learning rate and the training and validation losses. The learning rate grows during the warm-up. The validation loss of a diffusion model is noisy, because it depends on the random times and noise drawn. Files under `cpmgem/outputs/`: `models/CPMGEM_best.pt`, `models/CPMGEM_epoch<N>.pt`, `tracker/losses.csv` and `logs/train.log`.
@@ -194,9 +194,9 @@ input_data:
 ensemble_size: 6
 model_file: CPMGEM_best.pt
 
-d4p_downscaler:
+d4d_downscaler:
   name: CPMGEMDownscaler
-  module: deep4production.core.downscalers.downscaler_cpmgem
+  module: deep4downscaling.core.downscalers.downscaler_cpmgem
   kwargs:
     sampling_params:
       num_steps: 1000
@@ -216,7 +216,7 @@ inference_params:
 
 Important keys:
 
-- `d4p_downscaler`: the CPMGEM downscaler, which replaces the single forward pass of the base downscaler with a reverse-SDE sampling chain per member.
+- `d4d_downscaler`: the CPMGEM downscaler, which replaces the single forward pass of the base downscaler with a reverse-SDE sampling chain per member.
 - `ensemble_size`: number of members; each one starts from independent noise.
 - `sampling_params.num_steps`: number of reverse-SDE steps (default 500). The paper uses 1000; fewer steps are faster and coarser.
 - `sampling_params.denoise`: if true (default), the last step is noise-free, which gives a sharper field.
@@ -230,7 +230,7 @@ The cost is roughly `ensemble_size x num_steps` network evaluations per date. Fo
 Run:
 
 ```bash
-d4p-downscale cpmgem/inference.yaml
+d4d-downscale cpmgem/inference.yaml
 ```
 
 **Expected output.** The log reports the loaded checkpoint, the number of dates (365) and the progress of the batches. The predictions are in `cpmgem/outputs/predictions/1981.nc`, with dimensions `(member, time, point)` and one independent sample per member, in mm per day.
@@ -272,7 +272,7 @@ With `tracker: {}`, the tracker writes `cpmgem/outputs/tracker/losses.csv` (colu
 ```yaml
 tracker:
   compute_diagnostics_every_n_epochs: 50
-  func_module: deep4production.core.downscalers.downscaler_cpmgem
+  func_module: deep4downscaling.core.downscalers.downscaler_cpmgem
   func_name: CPMGEMDownscaler
   metrics:
     default:
@@ -297,7 +297,7 @@ The tracker downscaler uses the default sampling settings (500 steps, one member
 - [ResDiff](resdiff.md): a two-stage alternative in which a regressor predicts the mean and a diffusion model samples only the residual, with far fewer sampling steps.
 - [DeepESD](deepesd.md): the deterministic baseline and the Bernoulli-gamma model for precipitation.
 - [DeepESD on multiple GPUs](deepesd_multi_gpu.md): the `hardware` block applies to any trainer.
-- Documentation: <https://deep4production.readthedocs.io/en/latest/>.
+- Documentation: <https://deep4downscaling.readthedocs.io/en/latest/>.
 
 ## References
 

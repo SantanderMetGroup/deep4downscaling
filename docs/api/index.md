@@ -7,7 +7,7 @@ Most users only need the [command-line interface](cli.md) and the recipes. The P
 ## Package layout
 
 ```
-deep4production/
+deep4downscaling/
 ├── cli/                  # Console commands: create, inspect, train, downscale, explain
 ├── core/
 │   ├── datasets/         # NetCDF to Zarr conversion (DatasetWriter)
@@ -32,31 +32,31 @@ The following are considered **stable public API**:
 
 | Module | Key exports |
 | --- | --- |
-| `deep4production.core.datasets.dataset` | `DatasetWriter` |
-| `deep4production.core.pydatasets.pydataset` | `PyDataset` |
-| `deep4production.core.pydatasets.pydataset_resdiff` | `ResDiffPyDataset`, `pool_residual_norm` |
-| `deep4production.core.pydatasets.pydataset_multi` | `MultiSourceDataset`, `merge_source_block` |
-| `deep4production.core.trainers.trainer` | `Trainer` |
-| `deep4production.core.trainers.trainer_*` | `DeepESDTrainer`, `SongUNetDetTrainer`, `CPMGEMTrainer`, `ResDiffTrainer` |
-| `deep4production.core.downscalers.downscaler` | `Downscaler` |
-| `deep4production.core.downscalers.downscaler_*` | `SongUNetDetDownscaler`, `CPMGEMDownscaler`, `ResDiffDownscaler` |
-| `deep4production.core.explainers` | `Explainer`, `ExplainerSongUNetDet` |
-| `deep4production.deep.models.cnn` | `DeepESD` (`cnn.deepesd`) |
-| `deep4production.deep.models.unet` | `UNet` (`unet.unet`), `SongUNet` (`unet.song_unet`), `ReflectPadder`, `build_padder` |
-| `deep4production.deep.models.diffusion` | `EDMPrecond`, `build_edm_model` and the patching utilities |
-| `deep4production.deep.loss` | `MseLoss`, `MaeLoss`, `QuantisedMSELoss`, `WeightedMseLoss`, `DWAWeightedMseLoss`, `NLLGaussianLoss`, `NLLBerGammaLoss`, `Asym`, `CRPSSpectralLoss`, `WeightedDenoisingScoreMatchingLoss`, `BinaryCrossEntropyLoss`, `BernoulliFocalLoss` |
-| `deep4production.deep.preprocessing` | `InputNormalizer` |
-| `deep4production.deep.utils` | `save_model`, `load_model`, `resume_model`, `EMA` |
-| `deep4production.deep.schedulers` | `rampup_expdecay` |
-| `deep4production.deep.postprocessors` | `standard`, `from_bergamma_to_pred`, `from_gaussian_to_pred`, `expected_value` |
-| `deep4production.utils.diagnostics` | Indices and scores used by the tracker (`Mean`, `P98`, `R01`, `SDII`, `rmse`, `bias`, `relbias`, ...) |
-| `deep4production.utils.imputers` | `Imputers` |
-| `deep4production.utils.operators` | `log1p`, `cubic`, `sqrt` |
-| `deep4production.utils.preprocess` | `build_operator_pipeline`, `read_sample` |
-| `deep4production.utils.formatting` | `cordex_ml` |
-| `deep4production.utils.zarr` | `open_zarr_store`, `zarr_inspect`, `read_statistics`, `AnemoiZarrStore`, `create_data_array`, `write_array`, `STATISTICS`, `MISSING_UNITS`, `FORMAT_VERSION` |
-| `deep4production.utils.log` | `setup_logging` |
-| `deep4production.viz` | `plot_date_from_1D_spatial_field`, `plot_psd`, `plot_psd_spatial`, `plot_psd_temporal` |
+| `deep4downscaling.core.datasets.dataset` | `DatasetWriter` |
+| `deep4downscaling.core.pydatasets.pydataset` | `PyDataset` |
+| `deep4downscaling.core.pydatasets.pydataset_resdiff` | `ResDiffPyDataset`, `pool_residual_norm` |
+| `deep4downscaling.core.pydatasets.pydataset_multi` | `MultiSourceDataset`, `merge_source_block` |
+| `deep4downscaling.core.trainers.trainer` | `Trainer` |
+| `deep4downscaling.core.trainers.trainer_*` | `DeepESDTrainer`, `SongUNetDetTrainer`, `CPMGEMTrainer`, `ResDiffTrainer` |
+| `deep4downscaling.core.downscalers.downscaler` | `Downscaler` |
+| `deep4downscaling.core.downscalers.downscaler_*` | `SongUNetDetDownscaler`, `CPMGEMDownscaler`, `ResDiffDownscaler` |
+| `deep4downscaling.core.explainers` | `Explainer`, `ExplainerSongUNetDet` |
+| `deep4downscaling.deep.models.cnn` | `DeepESD` (`cnn.deepesd`) |
+| `deep4downscaling.deep.models.unet` | `UNet` (`unet.unet`), `SongUNet` (`unet.song_unet`), `ReflectPadder`, `build_padder` |
+| `deep4downscaling.deep.models.diffusion` | `EDMPrecond`, `build_edm_model` and the patching utilities |
+| `deep4downscaling.deep.loss` | `MseLoss`, `MaeLoss`, `QuantisedMSELoss`, `WeightedMseLoss`, `DWAWeightedMseLoss`, `NLLGaussianLoss`, `NLLBerGammaLoss`, `Asym`, `CRPSSpectralLoss`, `WeightedDenoisingScoreMatchingLoss`, `BinaryCrossEntropyLoss`, `BernoulliFocalLoss` |
+| `deep4downscaling.deep.preprocessing` | `InputNormalizer` |
+| `deep4downscaling.deep.utils` | `save_model`, `load_model`, `resume_model`, `EMA` |
+| `deep4downscaling.deep.schedulers` | `rampup_expdecay` |
+| `deep4downscaling.deep.postprocessors` | `standard`, `from_bergamma_to_pred`, `from_gaussian_to_pred`, `expected_value` |
+| `deep4downscaling.utils.diagnostics` | Indices and scores used by the tracker (`Mean`, `P98`, `R01`, `SDII`, `rmse`, `bias`, `relbias`, ...) |
+| `deep4downscaling.utils.imputers` | `Imputers` |
+| `deep4downscaling.utils.operators` | `log1p`, `cubic`, `sqrt` |
+| `deep4downscaling.utils.preprocess` | `build_operator_pipeline`, `read_sample` |
+| `deep4downscaling.utils.formatting` | `cordex_ml` |
+| `deep4downscaling.utils.zarr` | `open_zarr_store`, `zarr_inspect`, `read_statistics`, `AnemoiZarrStore`, `create_data_array`, `write_array`, `STATISTICS`, `MISSING_UNITS`, `FORMAT_VERSION` |
+| `deep4downscaling.utils.log` | `setup_logging` |
+| `deep4downscaling.viz` | `plot_date_from_1D_spatial_field`, `plot_psd`, `plot_psd_spatial`, `plot_psd_temporal` |
 
 Names used as **values in recipes** (`module` and `name` of trainers, downscalers, explainers, pydatasets, models and losses; diagnostic, operator, imputer and formatting names) are part of the recipe format and are changed only with a [migration note](../migration.md).
 
@@ -81,4 +81,4 @@ Internal helpers (names starting with `_`) are not part of the public API and ma
 
 ## Docstring style
 
-All public functions and classes use **NumPy-style docstrings** with `Parameters`, `Returns` and optional `Notes` sections, and type hints on every signature. When contributing new code, follow the style in `deep4production.utils.log` and see [Contributing](../contributing.md).
+All public functions and classes use **NumPy-style docstrings** with `Parameters`, `Returns` and optional `Notes` sections, and type hints on every signature. When contributing new code, follow the style in `deep4downscaling.utils.log` and see [Contributing](../contributing.md).

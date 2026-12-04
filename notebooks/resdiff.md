@@ -11,7 +11,7 @@ This tutorial trains ResDiff, a residual diffusion model in the style of CorrDif
 
 ## Requirements
 
-- **Installation.** `deep4production` installed as described in the [installation guide](https://deep4production.readthedocs.io/en/latest/getting-started/installation/).
+- **Installation.** `deep4downscaling` installed as described in the [installation guide](https://deep4downscaling.readthedocs.io/en/latest/getting-started/installation/).
 - **Data.** The CORDEX-ML-Bench Alps domain, downloaded as in the [DeepESD tutorial](deepesd.md#data).
 - **Hardware.** One CUDA GPU. Both stages use large U-Nets; reduce `batch_size` if the GPU runs out of memory, or train on several GPUs as in the [multi-GPU tutorial](deepesd_multi_gpu.md).
 
@@ -33,9 +33,9 @@ The data and project layout are those of the [DeepESD tutorial](deepesd.md#data)
 Both stages read the same stores as DeepESD. Create them as in [step 1 of the DeepESD tutorial](deepesd.md#1-create-the-datasets):
 
 ```bash
-d4p-create datasets/predictors_1961-1980.yaml
-d4p-create datasets/predictands_1961-1980.yaml
-d4p-create datasets/predictors_1981-2000.yaml
+d4d-create datasets/predictors_1961-1980.yaml
+d4d-create datasets/predictands_1961-1980.yaml
+d4d-create datasets/predictors_1981-2000.yaml
 ```
 
 **Expected output.** The three stores in `datasets/`.
@@ -43,8 +43,8 @@ d4p-create datasets/predictors_1981-2000.yaml
 ## 2. Inspect the datasets
 
 ```bash
-d4p-inspect datasets/predictors_1961-1980.zarr
-d4p-inspect datasets/predictands_1961-1980.zarr
+d4d-inspect datasets/predictors_1961-1980.zarr
+d4d-inspect datasets/predictands_1961-1980.zarr
 ```
 
 **Expected output.** The report described in [step 2 of the DeepESD tutorial](deepesd.md#2-inspect-the-datasets). The number of predictor variables (15) sets `cond_low_channels` in both stages, the number of predictands (1) sets `in_channels`, and the predictand grid (128 x 128) must have a height and width divisible by `2^(len(ch_mult) - 1)`.
@@ -60,9 +60,9 @@ run_ID: song_unet_det_asym
 output_dir: .
 overwrite: true
 
-d4p_trainer:
+d4d_trainer:
   name: SongUNetDetTrainer
-  module: deep4production.core.trainers.trainer_song_unet_det
+  module: deep4downscaling.core.trainers.trainer_song_unet_det
 
 data:
   load_in_memory: true
@@ -95,7 +95,7 @@ model_info:
     model_save_name: SongUNet_det_asym
   loss_params:
     name: Asym
-    module: deep4production.deep.loss
+    module: deep4downscaling.deep.loss
     kwargs:
       ref_path: ./datasets/predictands_1961-1980.zarr
       var: pr
@@ -108,7 +108,7 @@ model_info:
       ignore_nans: true
   model_params:
     name: SongUNet
-    module: deep4production.deep.models.unet.song_unet
+    module: deep4downscaling.deep.models.unet.song_unet
     kwargs:
       in_channels: 1
       cond_low_channels: 15
@@ -143,7 +143,7 @@ model_info:
 
 tracker:
   compute_diagnostics_every_n_epochs: 10
-  func_module: deep4production.core.downscalers.downscaler_song_unet_det
+  func_module: deep4downscaling.core.downscalers.downscaler_song_unet_det
   func_name: SongUNetDetDownscaler
   metrics:
     default:
@@ -153,7 +153,7 @@ tracker:
 
 Important keys:
 
-- `d4p_trainer`: the deterministic SongUNet trainer (zero noisy input, zero noise label, predictors as `cond_low`). It accepts any regression loss.
+- `d4d_trainer`: the deterministic SongUNet trainer (zero noisy input, zero noise label, predictors as `cond_low`). It accepts any regression loss.
 - `predictands`: no `normalizer` and no `operator`, because the asymmetric loss fits gamma distributions to raw precipitation. This block must be repeated unchanged in the ResDiff recipe.
 - `loss_params`: `Asym` is the mean absolute error plus `asym_weight` times a term that penalises underestimation, weighted by the gamma cumulative distribution function of the target raised to `cdf_pow`. The gamma distributions are fitted per gridpoint to the days above `threshold` (mm per day) in `ref_path` and cached in `asym_path` as `shape.npy`, `scale.npy` and `loc.npy`.
 - `model_params.kwargs`: `spatial_pe_freqs: 1` adds four sinusoidal channels that encode the grid position; `0` disables them.
@@ -164,7 +164,7 @@ Important keys:
 Run:
 
 ```bash
-d4p-train song_unet_det_asym/train.yaml
+d4d-train song_unet_det_asym/train.yaml
 ```
 
 **Expected output.** On the first run the gamma distributions of the loss are fitted before training. The log reports the number of samples and model parameters, whether AMP is enabled, and one line per epoch with the training and validation losses. Files under `song_unet_det_asym/outputs/`: `models/SongUNet_det_asym_best.pt` (needed in step 3.2), `aux_files/shape.npy`, `scale.npy`, `loc.npy`, `tracker/` and `logs/train.log`.
@@ -184,16 +184,16 @@ input_data:
 ensemble_size: 1
 model_file: SongUNet_det_asym_best.pt
 
-d4p_downscaler:
+d4d_downscaler:
   name: SongUNetDetDownscaler
-  module: deep4production.core.downscalers.downscaler_song_unet_det
+  module: deep4downscaling.core.downscalers.downscaler_song_unet_det
 
 saving_info:
   file: 1981.nc
 ```
 
 ```bash
-d4p-downscale song_unet_det_asym/inference.yaml
+d4d-downscale song_unet_det_asym/inference.yaml
 python plot_run.py song_unet_det_asym song_unet_det_asym/outputs/predictions/1981.nc \
     path/to/data/ALPS_domain/test/historical/target/pr_tasmax_CNRM-CM5_1981-2000.nc \
     pr song_unet_det_asym
@@ -216,13 +216,13 @@ run_ID: resdiff
 output_dir: .
 overwrite: true
 
-d4p_trainer:
+d4d_trainer:
   name: ResDiffTrainer
-  module: deep4production.core.trainers.trainer_resdiff
+  module: deep4downscaling.core.trainers.trainer_resdiff
 
-d4p_pydataset:
+d4d_pydataset:
   name: ResDiffPyDataset
-  module: deep4production.core.pydatasets.pydataset_resdiff
+  module: deep4downscaling.core.pydatasets.pydataset_resdiff
   kwargs:
     path_regressor: ./song_unet_det_asym/outputs/models/SongUNet_det_asym_best.pt
     add_pred_mean: true
@@ -262,18 +262,18 @@ model_info:
     model_save_name: ResDiff
   loss_params:
     name: WeightedDenoisingScoreMatchingLoss
-    module: deep4production.deep.loss
+    module: deep4downscaling.deep.loss
     kwargs:
       ignore_nans: false
       sigma_data: 1.0
   model_params:
     name: build_edm_model
-    module: deep4production.deep.models.diffusion.edm_precond
+    module: deep4downscaling.deep.models.diffusion.edm_precond
     kwargs:
       sigma_data: 1.0
       backbone:
         name: SongUNet
-        module: deep4production.deep.models.unet.song_unet
+        module: deep4downscaling.deep.models.unet.song_unet
         kwargs:
           in_channels: 1
           cond_low_channels: 15
@@ -318,7 +318,7 @@ tracker: {}
 
 Important keys:
 
-- `d4p_pydataset`: the residual dataset. On the first run it applies the regressor to every training and validation date and caches the residuals and the regressor predictions in two Zarr stores, `residuals_training.zarr` and `residuals_validation.zarr`, next to `residuals.path`. Later runs reuse complete stores. Samples are served as (residual, predictors, regressor prediction).
+- `d4d_pydataset`: the residual dataset. On the first run it applies the regressor to every training and validation date and caches the residuals and the regressor predictions in two Zarr stores, `residuals_training.zarr` and `residuals_validation.zarr`, next to `residuals.path`. Later runs reuse complete stores. Samples are served as (residual, predictors, regressor prediction).
 - `path_regressor`: the regressor checkpoint of step 3.1. It is saved in the ResDiff checkpoint and read again by the downscaler. A relative path is resolved against the directory you run the commands from.
 - `add_pred_mean`: passes the regressor prediction to the diffusion U-Net as high-resolution conditioning; hence `cond_high_channels: 1`. Keep it true for the CorrDiff configuration.
 - `add_context_lowres`: passes the predictors as low-resolution conditioning (`cond_low_channels: 15`).
@@ -330,7 +330,7 @@ Important keys:
 Run:
 
 ```bash
-d4p-train resdiff/train.yaml
+d4d-train resdiff/train.yaml
 ```
 
 **Expected output.** On the first run the log reports that the residual stores are being written, then the usual model, sample and epoch lines; later runs report that the residual stores are already available. Files under `resdiff/outputs/`: `aux_files/residuals_training.zarr`, `aux_files/residuals_validation.zarr`, `models/ResDiff_best.pt`, `tracker/losses.csv` and `logs/train.log`.
@@ -354,9 +354,9 @@ input_data:
 ensemble_size: 6
 model_file: ResDiff_best.pt
 
-d4p_downscaler:
+d4d_downscaler:
   name: ResDiffDownscaler
-  module: deep4production.core.downscalers.downscaler_resdiff
+  module: deep4downscaling.core.downscalers.downscaler_resdiff
   kwargs:
     # path_regressor: path/to/SongUNet_det_asym_best.pt   # only if the regressor moved
     sampling_params:
@@ -381,7 +381,7 @@ inference_params:
 
 Important keys:
 
-- `d4p_downscaler`: the ResDiff downscaler. It loads the regressor from the path stored in the checkpoint, or from `path_regressor` if given.
+- `d4d_downscaler`: the ResDiff downscaler. It loads the regressor from the path stored in the checkpoint, or from `path_regressor` if given.
 - `ensemble_size`: number of members; each member is an independent residual sample added to the same regressor prediction.
 - `sampling_params.num_steps`: number of Heun steps (default 18, the CorrDiff value).
 - `sampling_params.sigma_min`, `sigma_max`: read from the checkpoint by default.
@@ -395,7 +395,7 @@ The cost per date and member is roughly one regressor evaluation plus about two 
 Run:
 
 ```bash
-d4p-downscale resdiff/inference.yaml
+d4d-downscale resdiff/inference.yaml
 ```
 
 **Expected output.** The log reports the loaded checkpoint and regressor, the sampler settings, the number of dates (365) and the progress of the batches. The predictions are in `resdiff/outputs/predictions/1981.nc`, with dimensions `(member, time, point)`, in mm per day.
@@ -422,13 +422,13 @@ Comparing these figures with those of the regressor (step 3.1) separates the two
 
 ## Monitoring the training
 
-With `tracker: {}`, the tracker writes `resdiff/outputs/tracker/losses.csv` at the end of every epoch. The regressor recipe also computes metrics every 10 epochs with the SongUNet downscaler, written as `metric_<name>_pr.csv` and `epoch_XXXX/` folders in `song_unet_det_asym/outputs/tracker/`. For the diffusion stage, metrics require `func_module: deep4production.core.downscalers.downscaler_resdiff` and `func_name: ResDiffDownscaler`, and sample the whole validation period at each diagnostic epoch; use a large `compute_diagnostics_every_n_epochs`. See the [DeepESD tutorial](deepesd.md#monitoring-the-training) for the configuration. MLflow is not supported.
+With `tracker: {}`, the tracker writes `resdiff/outputs/tracker/losses.csv` at the end of every epoch. The regressor recipe also computes metrics every 10 epochs with the SongUNet downscaler, written as `metric_<name>_pr.csv` and `epoch_XXXX/` folders in `song_unet_det_asym/outputs/tracker/`. For the diffusion stage, metrics require `func_module: deep4downscaling.core.downscalers.downscaler_resdiff` and `func_name: ResDiffDownscaler`, and sample the whole validation period at each diagnostic epoch; use a large `compute_diagnostics_every_n_epochs`. See the [DeepESD tutorial](deepesd.md#monitoring-the-training) for the configuration. MLflow is not supported.
 
 ## Troubleshooting
 
 - **Residuals computed with an old regressor.** Complete residual stores are reused without checking which regressor produced them. Delete `residuals_training.zarr` and `residuals_validation.zarr` after retraining the regressor or changing the data. Incomplete stores from a failed run are detected and recomputed.
 - **Inconsistent residuals.** The `predictands` blocks of the regressor and ResDiff recipes must be identical.
-- **`ResDiff downscaler needs a regressor checkpoint`, or the regressor is not found.** The stored `path_regressor` is resolved from the current directory. Run `d4p-downscale` from the project directory, or set `path_regressor` in `d4p_downscaler.kwargs`.
+- **`ResDiff downscaler needs a regressor checkpoint`, or the regressor is not found.** The stored `path_regressor` is resolved from the current directory. Run `d4d-downscale` from the project directory, or set `path_regressor` in `d4d_downscaler.kwargs`.
 - **Shape errors in the diffusion U-Net.** `in_channels` must equal the number of predictands, `cond_low_channels` the number of predictors (with `add_context_lowres: true`), and `cond_high_channels` the number of predictands (with `add_pred_mean: true`).
 - **Unstable diffusion training.** `sigma_data` must match in the loss and the model, and `standardize_residuals: true` is expected with `sigma_data: 1`.
 - **The asymmetric loss uses old gamma parameters.** Cached `shape.npy`, `scale.npy` and `loc.npy` in `asym_path` are loaded instead of refitting. Delete them, or set `appendix`, when the reference data change.
@@ -442,7 +442,7 @@ With `tracker: {}`, the tracker writes `resdiff/outputs/tracker/losses.csv` at t
 - [DeepESD explainability](deepesd_explainability.md): explain the deterministic SongUNet regressor with `ExplainerSongUNetDet`.
 - [DeepESD](deepesd.md): deterministic baseline.
 - [DeepESD on multiple GPUs](deepesd_multi_gpu.md): the `hardware` block applies to both stages.
-- Documentation: <https://deep4production.readthedocs.io/en/latest/>.
+- Documentation: <https://deep4downscaling.readthedocs.io/en/latest/>.
 
 ## References
 

@@ -1,15 +1,15 @@
 # loss
 
-All loss classes are re-exported by `deep4production.deep.loss`, so recipes always use `module: deep4production.deep.loss` with the class name.
+All loss classes are re-exported by `deep4downscaling.deep.loss`, so recipes always use `module: deep4downscaling.deep.loss` with the class name.
 
-::: deep4production.deep.loss.standard
+::: deep4downscaling.deep.loss.standard
 
-::: deep4production.deep.loss.nll
+::: deep4downscaling.deep.loss.nll
 
-::: deep4production.deep.loss.asym
+::: deep4downscaling.deep.loss.asym
 
-::: deep4production.deep.loss.crps
+::: deep4downscaling.deep.loss.crps
 
-::: deep4production.deep.loss.diffusion
+::: deep4downscaling.deep.loss.diffusion
 
-::: deep4production.deep.loss.classification
+::: deep4downscaling.deep.loss.classification

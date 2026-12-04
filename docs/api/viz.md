@@ -1,5 +1,5 @@
 # viz
 
-::: deep4production.viz.spatial
+::: deep4downscaling.viz.spatial
 
-::: deep4production.viz.xyplots
+::: deep4downscaling.viz.xyplots

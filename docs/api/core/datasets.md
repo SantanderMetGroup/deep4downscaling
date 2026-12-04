@@ -1,3 +1,3 @@
 # core.datasets
 
-::: deep4production.core.datasets.dataset
+::: deep4downscaling.core.datasets.dataset

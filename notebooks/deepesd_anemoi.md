@@ -1,17 +1,17 @@
 # DeepESD with anemoi-datasets
 
-This tutorial repeats the [DeepESD tutorial](deepesd.md) on the CORDEX-ML-Bench Alps domain, but builds the AI-ready Zarr stores with `anemoi-datasets create` instead of `d4p-create`. `deep4production` reads anemoi stores through a read-only adapter, so training, downscaling and inspection work unchanged; the only addition to the recipes is an optional `format: anemoi` key.
+This tutorial repeats the [DeepESD tutorial](deepesd.md) on the CORDEX-ML-Bench Alps domain, but builds the AI-ready Zarr stores with `anemoi-datasets create` instead of `d4d-create`. `deep4downscaling` reads anemoi stores through a read-only adapter, so training, downscaling and inspection work unchanged; the only addition to the recipes is an optional `format: anemoi` key.
 
 ## What you will learn
 
-- When to build the datasets with `anemoi-datasets` instead of `d4p-create`.
+- When to build the datasets with `anemoi-datasets` instead of `d4d-create`.
 - How to write anemoi recipes for the benchmark predictors and predictands.
-- How `deep4production` maps an anemoi store onto its own layout, and how to check it with `d4p-inspect`.
+- How `deep4downscaling` maps an anemoi store onto its own layout, and how to check it with `d4d-inspect`.
 - How to point the training and inference recipes at anemoi stores with the `format` key.
 
 ## Requirements
 
-- **Installation.** `deep4production` installed as described in the [installation guide](https://deep4production.readthedocs.io/en/latest/getting-started/installation/), plus [anemoi-datasets](https://github.com/ecmwf/anemoi-datasets) in the same environment. Install it with the optional extra: `pip install ".[anemoi]"` from the repository root.
+- **Installation.** `deep4downscaling` installed as described in the [installation guide](https://deep4downscaling.readthedocs.io/en/latest/getting-started/installation/), plus [anemoi-datasets](https://github.com/ecmwf/anemoi-datasets) in the same environment. Install it with the optional extra: `pip install ".[anemoi]"` from the repository root.
 - **Data.** The CORDEX-ML-Bench Alps domain, downloaded as in the [DeepESD tutorial](deepesd.md#data).
 - **Hardware.** As for DeepESD: one GPU, or a CPU for short runs.
 
@@ -32,13 +32,13 @@ path/to/data/ALPS_domain/
 [anemoi-datasets](https://anemoi.readthedocs.io/projects/datasets/) is ECMWF's library for building AI-ready datasets for weather and climate applications. Consider it when:
 
 - Your team already produces anemoi stores for other workflows, for example for anemoi-training.
-- You need data sources that `d4p-create` does not read (`d4p-create` reads NetCDF files only).
+- You need data sources that `d4d-create` does not read (`d4d-create` reads NetCDF files only).
 
-Use `d4p-create` when you work with local NetCDF files, when you need static fields such as orography, or when you prefer a single tool. You can mix both formats in one recipe.
+Use `d4d-create` when you work with local NetCDF files, when you need static fields such as orography, or when you prefer a single tool. You can mix both formats in one recipe.
 
-### How deep4production reads an anemoi store
+### How deep4downscaling reads an anemoi store
 
-An anemoi store keeps the data in a `data` array of shape `(time, variable, ensemble, gridpoint)`, the dates in `dates`, the coordinates in `latitudes` and `longitudes`, and the statistics in `mean`, `stdev`, `minimum` and `maximum`. The adapter `deep4production.utils.zarr.AnemoiZarrStore` exposes it with the `deep4production` layout:
+An anemoi store keeps the data in a `data` array of shape `(time, variable, ensemble, gridpoint)`, the dates in `dates`, the coordinates in `latitudes` and `longitudes`, and the statistics in `mean`, `stdev`, `minimum` and `maximum`. The adapter `deep4downscaling.utils.zarr.AnemoiZarrStore` exposes it with the `deep4downscaling` layout:
 
 - It selects ensemble member 0, so the data become `(time, variable, gridpoint)`.
 - It renames `stdev`, `minimum` and `maximum` to `std`, `min` and `max`.
@@ -46,7 +46,7 @@ An anemoi store keeps the data in a `data` array of shape `(time, variable, ense
 - It sets the grid height and width from the anemoi `field_shape` attribute when it has two elements; otherwise the grid is reported as not regular.
 - It lists the dates in the store's `missing_dates` attribute; those dates are skipped in training and inference.
 
-The format is detected automatically. You can force it with `format: d4p` or `format: anemoi` in the `predictors`, `predictands`, `forcings`, `input_data` and `forcing_data` blocks, and with `d4p-inspect --format`.
+The format is detected automatically. You can force it with `format: d4d` or `format: anemoi` in the `predictors`, `predictands`, `forcings`, `input_data` and `forcing_data` blocks, and with `d4d-inspect --format`.
 
 ## 1. Create the datasets
 
@@ -96,7 +96,7 @@ statistics:
 
 Important keys:
 
-- `dates`: the time axis of the store. Use a daily frequency (`24h`); `deep4production` supports daily data only.
+- `dates`: the time axis of the store. Use a daily frequency (`24h`); `deep4downscaling` supports daily data only.
 - `input`: the data sources; here a single NetCDF file.
 - `statistics`: the period over which the statistics used for normalization are computed. Restrict it to the training years if you want normalization statistics free of validation and test data.
 
@@ -110,18 +110,18 @@ anemoi-datasets create datasets/predictors_1981-2000_anemoi.yaml datasets/predic
 
 **Expected output.** Three anemoi Zarr stores in `datasets/`. Refer to the anemoi-datasets documentation for its log messages and options.
 
-The orography (`orog`) is a time-independent field in a separate file. If you want it as a forcing, create a store that contains the predictands and `orog` with `d4p-create` (see the [DeepESD tutorial](deepesd.md#adding-orography-as-a-forcing)) and use it as the predictand store with `format: d4p`; forcings are read from the predictand stores.
+The orography (`orog`) is a time-independent field in a separate file. If you want it as a forcing, create a store that contains the predictands and `orog` with `d4d-create` (see the [DeepESD tutorial](deepesd.md#adding-orography-as-a-forcing)) and use it as the predictand store with `format: d4d`; forcings are read from the predictand stores.
 
 ## 2. Inspect the datasets
 
-`d4p-inspect` reads anemoi stores through the same adapter:
+`d4d-inspect` reads anemoi stores through the same adapter:
 
 ```bash
-d4p-inspect datasets/predictors_1961-1980.zarr
-d4p-inspect datasets/predictands_1961-1980.zarr --format anemoi
+d4d-inspect datasets/predictors_1961-1980.zarr
+d4d-inspect datasets/predictands_1961-1980.zarr --format anemoi
 ```
 
-**Expected output.** The same report as for a `d4p-create` store (see the [DeepESD tutorial](deepesd.md#2-inspect-the-datasets)): first and last dates, number of samples, coordinate ranges, `Regular grid`, the shape `[time, variables, gridpoints]` and one row of statistics per variable. Two differences are specific to anemoi stores:
+**Expected output.** The same report as for a `d4d-create` store (see the [DeepESD tutorial](deepesd.md#2-inspect-the-datasets)): first and last dates, number of samples, coordinate ranges, `Regular grid`, the shape `[time, variables, gridpoints]` and one row of statistics per variable. Two differences are specific to anemoi stores:
 
 - If the store lists missing dates (for example 29 February for a source on a calendar without leap days, which anemoi fills with NaN), the report adds a line `Missing dates (present but all-NaN, skipped when sampling): <count> — <first dates>`.
 - The NaN columns are always zero and the units are taken from the anemoi variable metadata (`NaN` when missing), because anemoi does not store a per-variable NaN inventory.
@@ -173,12 +173,12 @@ model_info:
     model_save_name: DeepESD_Mse
   loss_params:
     name: MseLoss
-    module: deep4production.deep.loss
+    module: deep4downscaling.deep.loss
     kwargs:
       ignore_nans: true
   model_params:
     name: DeepESD
-    module: deep4production.deep.models.cnn.deepesd
+    module: deep4downscaling.deep.models.cnn.deepesd
     kwargs:
       x_shape: [15, 16, 16]
       y_shape: [1, 128, 128]
@@ -200,14 +200,14 @@ tracker:
 
 Important keys:
 
-- `format`: `anemoi`, `d4p` or `auto` (the default, which detects the format from the store attributes). Set it per block; blocks with different formats can be combined.
+- `format`: `anemoi`, `d4d` or `auto` (the default, which detects the format from the store attributes). Set it per block; blocks with different formats can be combined.
 - `normalizer.path_reference`: the statistics are read from this store through the same adapter, so it can be an anemoi store.
 - Every other key is explained in the [DeepESD tutorial](deepesd.md#3-train).
 
 Run:
 
 ```bash
-d4p-train deepesd_anemoi/train.yaml
+d4d-train deepesd_anemoi/train.yaml
 ```
 
 **Expected output.** The same log as in the DeepESD tutorial. The files `models/DeepESD_Mse_best.pt`, `tracker/` and `logs/train.log` appear under `deepesd_anemoi/outputs/`.
@@ -242,7 +242,7 @@ inference_params:
 Run:
 
 ```bash
-d4p-downscale deepesd_anemoi/inference.yaml
+d4d-downscale deepesd_anemoi/inference.yaml
 ```
 
 **Expected output.** `deepesd_anemoi/outputs/predictions/1981.nc`, with dimensions `(member, time, point)` and `lat`/`lon` coordinates, as in the DeepESD tutorial. The output time stamps are those of the predictor store.
@@ -267,20 +267,20 @@ The `tracker` block works as described in the [DeepESD tutorial](deepesd.md#moni
 
 ## Troubleshooting
 
-- **`transform_to_2D` fails or `Regular grid: False`.** The adapter sets the grid height and width only when the anemoi store has a two-element `field_shape` attribute. Without it the grid cannot be reshaped into images; check the store with `d4p-inspect` and rebuild it so that it records the grid shape.
-- **Shapes do not match.** `x_shape` and `y_shape` are `[channels, height, width]`; the channels are the selected variables and `height x width` must equal the gridpoints reported by `d4p-inspect`.
+- **`transform_to_2D` fails or `Regular grid: False`.** The adapter sets the grid height and width only when the anemoi store has a two-element `field_shape` attribute. Without it the grid cannot be reshaped into images; check the store with `d4d-inspect` and rebuild it so that it records the grid shape.
+- **Shapes do not match.** `x_shape` and `y_shape` are `[channels, height, width]`; the channels are the selected variables and `height x width` must equal the gridpoints reported by `d4d-inspect`.
 - **`Temporal frequency different from daily not implemented.`** The store frequency is not daily. Use `frequency: 24h` in the anemoi recipe.
-- **Fewer samples than expected.** Dates in the store's `missing_dates` are skipped. `d4p-inspect` lists them.
-- **Wrong format detected.** Set `format` explicitly in the recipe blocks, and `--format` in `d4p-inspect`.
+- **Fewer samples than expected.** Dates in the store's `missing_dates` are skipped. `d4d-inspect` lists them.
+- **Wrong format detected.** Set `format` explicitly in the recipe blocks, and `--format` in `d4d-inspect`.
 - **No `_best.pt` checkpoint.** The best checkpoint requires a `validation_period`.
 - For other errors, see the troubleshooting section of the [DeepESD tutorial](deepesd.md#troubleshooting).
 
 ## Next steps
 
-- [DeepESD](deepesd.md): the main tutorial, with `d4p-create` and the Bernoulli-gamma variant.
+- [DeepESD](deepesd.md): the main tutorial, with `d4d-create` and the Bernoulli-gamma variant.
 - [DeepESD on multiple GPUs](deepesd_multi_gpu.md) and [DeepESD explainability](deepesd_explainability.md).
 - [CPMGEM](cpmgem.md) and [ResDiff](resdiff.md): other model families on the same data.
-- Documentation: <https://deep4production.readthedocs.io/en/latest/>, in particular the data conventions page for the store layout.
+- Documentation: <https://deep4downscaling.readthedocs.io/en/latest/>, in particular the data conventions page for the store layout.
 
 ## References
 

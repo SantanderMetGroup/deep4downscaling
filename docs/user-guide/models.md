@@ -1,6 +1,6 @@
 # Models
 
-Models live in `deep4production.deep.models`, organized by family (`cnn`, `unet`,
+Models live in `deep4downscaling.deep.models`, organized by family (`cnn`, `unet`,
 `diffusion`). A recipe selects a model by module path and class name under
 `model_info.model_params`, and passes `kwargs` to its constructor. The checkpoint stores this
 block, so inference rebuilds the same model.
@@ -9,24 +9,24 @@ block, so inference rebuilds the same model.
 model_info:
   model_params:
     name: DeepESD
-    module: deep4production.deep.models.cnn.deepesd
+    module: deep4downscaling.deep.models.cnn.deepesd
     kwargs:
       x_shape: [15, 16, 16]
       y_shape: [1, 128, 128]
 ```
 
 Shapes and channel numbers (`x_shape`, `y_shape`, `cond_low_channels`, ...) come
-from [`d4p-inspect`](datasets.md#d4p-inspect).
+from [`d4d-inspect`](datasets.md#d4d-inspect).
 
 ## Available models
 
 | Model | Module | Class | Called as | Trainer | Downscaler | PyDataset |
 | --- | --- | --- | --- | --- | --- | --- |
-| DeepESD | `deep4production.deep.models.cnn.deepesd` | `DeepESD` | `model(x, f)` | `Trainer` (or `DeepESDTrainer`) | `Downscaler` | `PyDataset` |
-| U-Net | `deep4production.deep.models.unet.unet` | `UNet` | `model(x)` | see note | see note | `PyDataset` |
-| SongUNet (deterministic) | `deep4production.deep.models.unet.song_unet` | `SongUNet` | `model(x, t, cond_low, cond_high)` | `SongUNetDetTrainer` | `SongUNetDetDownscaler` | `PyDataset` |
-| ResDiff | `deep4production.deep.models.diffusion.edm_precond` | `build_edm_model` (returns `EDMPrecond` around a `SongUNet`) | `model(x, sigma, cond_low, cond_high)` | `ResDiffTrainer` | `ResDiffDownscaler` | `ResDiffPyDataset` |
-| CPMGEM | `deep4production.deep.models.unet.song_unet` | `SongUNet` | `model(x, t, cond_low, cond_high)` | `CPMGEMTrainer` | `CPMGEMDownscaler` | `PyDataset` |
+| DeepESD | `deep4downscaling.deep.models.cnn.deepesd` | `DeepESD` | `model(x, f)` | `Trainer` (or `DeepESDTrainer`) | `Downscaler` | `PyDataset` |
+| U-Net | `deep4downscaling.deep.models.unet.unet` | `UNet` | `model(x)` | see note | see note | `PyDataset` |
+| SongUNet (deterministic) | `deep4downscaling.deep.models.unet.song_unet` | `SongUNet` | `model(x, t, cond_low, cond_high)` | `SongUNetDetTrainer` | `SongUNetDetDownscaler` | `PyDataset` |
+| ResDiff | `deep4downscaling.deep.models.diffusion.edm_precond` | `build_edm_model` (returns `EDMPrecond` around a `SongUNet`) | `model(x, sigma, cond_low, cond_high)` | `ResDiffTrainer` | `ResDiffDownscaler` | `ResDiffPyDataset` |
+| CPMGEM | `deep4downscaling.deep.models.unet.song_unet` | `SongUNet` | `model(x, t, cond_low, cond_high)` | `CPMGEMTrainer` | `CPMGEMDownscaler` | `PyDataset` |
 
 Module paths of the trainers, downscalers and datasets are listed in
 [Training](training.md#model-specific-classes) and [Inference](inference.md#model-specific-downscalers).
@@ -148,11 +148,11 @@ applies the EDM scalings `c_skip`, `c_out`, `c_in` and `c_noise`.
 ```yaml
 model_params:
   name: build_edm_model
-  module: deep4production.deep.models.diffusion.edm_precond
+  module: deep4downscaling.deep.models.diffusion.edm_precond
   kwargs:
     sigma_data: 1               # default 0.5; must match the loss sigma_data
     backbone:
-      module: deep4production.deep.models.unet.song_unet
+      module: deep4downscaling.deep.models.unet.song_unet
       name: SongUNet
       kwargs:
         in_channels: 1          # residual channels (= predictands)
@@ -180,13 +180,13 @@ noise of the high-resolution field conditioned on the low-resolution predictors
 `minmax_neg1_1` on every target, `MseLoss`, EMA, a warm-up scheduler and no early stopping.
 
 ```yaml
-d4p_trainer:
+d4d_trainer:
   name: CPMGEMTrainer
-  module: deep4production.core.trainers.trainer_cpmgem
+  module: deep4downscaling.core.trainers.trainer_cpmgem
 model_info:
   model_params:
     name: SongUNet
-    module: deep4production.deep.models.unet.song_unet
+    module: deep4downscaling.deep.models.unet.song_unet
     kwargs: {in_channels: 1, cond_low_channels: 15, cond_high_channels: 0, cond_upsample: nearest}
   training_params:
     kwargs:

@@ -1,6 +1,6 @@
 # Contributing
 
-Thank you for contributing to `deep4production`!
+Thank you for contributing to `deep4downscaling`!
 
 ## Branching model
 
@@ -15,8 +15,8 @@ All pull requests must target **`devel`**. Never commit directly to `main` or `d
 ## For collaborators (with write access)
 
 ```bash
-git clone https://github.com/SantanderMetGroup/deep4production.git
-cd deep4production
+git clone https://github.com/SantanderMetGroup/deep4downscaling.git
+cd deep4downscaling
 git checkout devel
 git pull origin devel
 git checkout -b feature/my-change
@@ -32,14 +32,14 @@ Open a PR with base branch `devel`.
 2. Clone your fork and add upstream:
 
    ```bash
-   git clone https://github.com/<your-username>/deep4production.git
-   cd deep4production
-   git remote add upstream https://github.com/SantanderMetGroup/deep4production.git
+   git clone https://github.com/<your-username>/deep4downscaling.git
+   cd deep4downscaling
+   git remote add upstream https://github.com/SantanderMetGroup/deep4downscaling.git
    git fetch upstream
    git checkout -b feature/my-change upstream/devel
    ```
 
-3. Push to your fork and open a PR against `SantanderMetGroup/deep4production`, base branch `devel`
+3. Push to your fork and open a PR against `SantanderMetGroup/deep4downscaling`, base branch `devel`
 
 ## Code rules
 
@@ -52,8 +52,8 @@ The full rules are in the contribution guidelines shared with `deep4downscaling`
 | Docstrings | Every function and class, [NumPy style](https://numpydoc.readthedocs.io/en/latest/format.html): short description, `Parameters`, `Returns`, optional `Notes` |
 | Type hints | On every parameter and return value |
 | Public API | Names without a leading `_` in the modules of the [API reference](api/index.md) are stable; internal helpers start with `_`. Renames or signature changes are stated in the PR and added to the [migration guide](migration.md) |
-| Logging | Standard `logging` with `logger = logging.getLogger(__name__)`; no `print` in library code; logging is configured only by the entry points (`deep4production.utils.log.setup_logging`, level from `D4P_LOG_LEVEL`). See [Logging](user-guide/logging.md) |
-| Training monitoring | Only the file-based tracker (`tracker` block, `deep4production.utils.tracker`); no MLflow or other services, no credentials in recipes. See [Training tracker](user-guide/tracker.md) |
+| Logging | Standard `logging` with `logger = logging.getLogger(__name__)`; no `print` in library code; logging is configured only by the entry points (`deep4downscaling.utils.log.setup_logging`, level from `D4D_LOG_LEVEL`). See [Logging](user-guide/logging.md) |
+| Training monitoring | Only the file-based tracker (`tracker` block, `deep4downscaling.utils.tracker`); no MLflow or other services, no credentials in recipes. See [Training tracker](user-guide/tracker.md) |
 | Errors | Raise exceptions (`ValueError`, `TypeError`, ...) for runtime checks, never `assert`; no mutable default arguments |
 | Paths | No absolute or personal paths in code, recipes or docs; use placeholders such as `path/to/your/data.zarr` |
 | Data | Never commit data (`.nc`, `.zarr`), checkpoints (`.pt`) or outputs |
@@ -90,4 +90,4 @@ When adding or changing public API:
 
 ## Questions
 
-Open a [GitHub issue](https://github.com/SantanderMetGroup/deep4production/issues) for questions, bug reports or documentation improvements.
+Open a [GitHub issue](https://github.com/SantanderMetGroup/deep4downscaling/issues) for questions, bug reports or documentation improvements.

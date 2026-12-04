@@ -1,6 +1,6 @@
 # Gradient input attribution (XAI) for a deterministic SongUNet regressor
 # (univariate or multivariate).
-# Run with:  d4p-explain ./explain.yaml   (from this SONG_UNET_DET_ASYM run directory)
+# Run with:  d4d-explain ./explain.yaml   (from this SONG_UNET_DET_ASYM run directory)
 #
 # Same run directory as training: id_dir = output_dir/run_ID. The checkpoint is
 # read from id_dir/outputs/models/ and maps are written to id_dir/outputs/xai/.
@@ -23,9 +23,9 @@ saving_info:
   template: path_to_your_template.nc   # optional; masks NaN gridpoints in the target region
 
 # Deterministic SongUNet forward: model(x=zeros, t=0, cond_low=predictors).
-d4p_explainer:
+d4d_explainer:
   name: ExplainerSongUNetDet
-  module: deep4production.core.explainers.explainer_song_unet_det
+  module: deep4downscaling.core.explainers.explainer_song_unet_det
 
 explain_params:
   method: gradient

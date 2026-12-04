@@ -1,6 +1,6 @@
 # Resume training
 
-`d4p-train` can continue a training run from one of its checkpoints, for example after a
+`d4d-train` can continue a training run from one of its checkpoints, for example after a
 job hit its time limit.
 
 ## 1. Write periodic checkpoints
@@ -26,7 +26,7 @@ model_info:
 ## 2. Resume
 
 Point `resume_checkpoint` to a file in `id_dir/outputs/models/` and run the same recipe
-again. `overwrite: true` is not needed: with `resume_checkpoint` set, `d4p-train` trains even
+again. `overwrite: true` is not needed: with `resume_checkpoint` set, `d4d-train` trains even
 though the models folder already holds checkpoints of the model.
 
 ```yaml
@@ -41,7 +41,7 @@ model_info:
 ```
 
 ```bash
-d4p-train train.yaml
+d4d-train train.yaml
 ```
 
 The trainer builds the model, optimizer and scheduler from the recipe and then restores

@@ -1,11 +1,11 @@
 # Training
 
 ```bash
-d4p-train train.yaml
+d4d-train train.yaml
 ```
 
-`d4p-train` reads the training recipe, builds the trainer class named in `d4p_trainer`
-(by default `deep4production.core.trainers.trainer.Trainer`) and runs:
+`d4d-train` reads the training recipe, builds the trainer class named in `d4d_trainer`
+(by default `deep4downscaling.core.trainers.trainer.Trainer`) and runs:
 
 1. `get_pydatasets()`: the training and validation datasets (`PyDataset` by default);
 2. `get_dataloaders()`: the PyTorch data loaders;
@@ -60,14 +60,14 @@ model_info:
     model_save_name: DeepESD_Mse
   loss_params:
     name: MseLoss
-    module: deep4production.deep.loss
+    module: deep4downscaling.deep.loss
     kwargs:
       ignore_nans: true
   model_params:
     name: DeepESD
-    module: deep4production.deep.models.cnn.deepesd
+    module: deep4downscaling.deep.models.cnn.deepesd
     kwargs:
-      x_shape: [15, 16, 16]          # (C, H, W) of the predictors, from d4p-inspect
+      x_shape: [15, 16, 16]          # (C, H, W) of the predictors, from d4d-inspect
       y_shape: [1, 128, 128]         # (C, H, W) of the predictands
       filters: [50, 25, 10]
       kernel_size: 3
@@ -94,12 +94,12 @@ tracker:
 | `run_ID` | yes | | Name of the run directory |
 | `output_dir` | yes | | Parent folder of the run directory (`id_dir = output_dir/run_ID`) |
 | `overwrite` | no | `false` | Train even if `outputs/models/` already holds a checkpoint of `model_save_name` |
-| `d4p_trainer` | no | base `Trainer` | Trainer class, see [Model-specific classes](#model-specific-classes) |
-| `d4p_pydataset` | no | `PyDataset` | Training dataset class, see [Model-specific classes](#model-specific-classes) |
+| `d4d_trainer` | no | base `Trainer` | Trainer class, see [Model-specific classes](#model-specific-classes) |
+| `d4d_pydataset` | no | `PyDataset` | Training dataset class, see [Model-specific classes](#model-specific-classes) |
 | `hardware` | no | single process | Multi-GPU settings, see [Distributed training](distributed.md) |
 | `tracker` | no | no monitoring | File-based training tracker, see [Training tracker](tracker.md) |
 
-`d4p-train` skips training when `overwrite` is false, `saving_params.resume_checkpoint` is
+`d4d-train` skips training when `overwrite` is false, `saving_params.resume_checkpoint` is
 not set and `outputs/models/` holds a checkpoint of the model: `<model_save_name>_best.pt`,
 `<model_save_name>_epoch<n>.pt` or `<model_save_name>_step<n>.pt` (see
 [Files written](#files-written)). The files found are logged. With `resume_checkpoint` set,
@@ -142,7 +142,7 @@ recipe (the tracker reads `data["load_in_memory"]`).
 | `operator` | all | none | Element-wise transform before normalization, see [Operators](#operators) |
 | `transform_to_2D` | predictors, predictands | `false` | Reshape `(C, G)` to `(C, H, W)` (regular grids only). Required by the CNN and U-Net models |
 | `num_lagged` | predictors | `0` | Number of previous days stacked with each input; samples become `(L, C, ...)` with `L = num_lagged + 1` |
-| `format` | all | `auto` | Store reader: `d4p`, `anemoi` or `auto` |
+| `format` | all | `auto` | Store reader: `d4d`, `anemoi` or `auto` |
 
 Listing several stores in `paths` that cover the *same* dates does not pool them: the second
 store contributes no samples. Use [`sources`](#multi-source-training) for that.
@@ -158,7 +158,7 @@ dataset uses it.
 ### Normalizers
 
 Normalizers are applied on the device, after the operators, by
-`deep4production.deep.preprocessing.InputNormalizer`. The statistics are read from the
+`deep4downscaling.deep.preprocessing.InputNormalizer`. The statistics are read from the
 store given in `path_reference`; the method is taken from the variable's own entry or from
 `default`. A variable without a method is not normalized.
 
@@ -186,7 +186,7 @@ inference does not need the reference store.
 
 ### Operators
 
-Operators are functions of `deep4production.utils.operators`, applied per sample on the CPU
+Operators are functions of `deep4downscaling.utils.operators`, applied per sample on the CPU
 before normalization and inverted at inference after denormalization.
 
 ```yaml
@@ -297,12 +297,12 @@ Both blocks name a class by `module` and `name` and pass `kwargs` to its constru
 ```yaml
 loss_params:
   name: MseLoss
-  module: deep4production.deep.loss
+  module: deep4downscaling.deep.loss
   kwargs:
     ignore_nans: true
 model_params:
   name: DeepESD
-  module: deep4production.deep.models.cnn.deepesd
+  module: deep4downscaling.deep.models.cnn.deepesd
   kwargs: {x_shape: [15, 16, 16], y_shape: [1, 128, 128]}
 ```
 
@@ -333,7 +333,7 @@ checkpoint. See [Models](models.md) and [Losses](losses.md).
 ```yaml
 scheduler_params:
   type: LambdaLR                 # class of torch.optim.lr_scheduler
-  lr_lambda: rampup_expdecay     # LambdaLR only: function of deep4production.deep.schedulers
+  lr_lambda: rampup_expdecay     # LambdaLR only: function of deep4downscaling.deep.schedulers
   kwargs:
     base_lr: 0.0002              # same value as optimizer_params.lr
     rampup_steps: 5000
@@ -382,7 +382,7 @@ metrics:
 
 For models trained with `NLLGaussianLoss` or `NLLBerGammaLoss`, the prediction scored by the
 metrics is the expected value of the predicted distribution, in the normalized model space
-(`deep4production.deep.postprocessors.expected_value`): the Gaussian mean, and
+(`deep4downscaling.deep.postprocessors.expected_value`): the Gaussian mean, and
 `p * (shape * scale + threshold)` for the Bernoulli-gamma.
 
 Metrics need a `validation_period`, and trainers that override `model_backprop` must also
@@ -411,32 +411,32 @@ Both settings are stored in the checkpoint, so inference needs no extra keys.
 
 ## Model-specific classes
 
-`d4p_trainer` and `d4p_pydataset` select a class by `module` and `name`; their `kwargs` are
+`d4d_trainer` and `d4d_pydataset` select a class by `module` and `name`; their `kwargs` are
 passed to the constructor.
 
 ```yaml
-d4p_trainer:
+d4d_trainer:
   name: ResDiffTrainer
-  module: deep4production.core.trainers.trainer_resdiff
+  module: deep4downscaling.core.trainers.trainer_resdiff
 
-d4p_pydataset:
+d4d_pydataset:
   name: ResDiffPyDataset
-  module: deep4production.core.pydatasets.pydataset_resdiff
+  module: deep4downscaling.core.pydatasets.pydataset_resdiff
   kwargs:                      # required in this block (may be {})
     path_regressor: path/to/regressor_best.pt
 ```
 
 | Class | Module | Use |
 | --- | --- | --- |
-| `Trainer` | `deep4production.core.trainers.trainer` | Default. Calls `model(x, f)` |
-| `DeepESDTrainer` | `deep4production.core.trainers.trainer_deepesd` | Runs `members` forward passes per batch (`training_params.kwargs.members`, default 2) and passes the stacked `(B, M, C, ...)` output to the loss |
-| `SongUNetDetTrainer` | `deep4production.core.trainers.trainer_song_unet_det` | Deterministic SongUNet: `model(x=0, t=0, cond_low=x, cond_high=f)`; optional patching and padding |
-| `CPMGEMTrainer` | `deep4production.core.trainers.trainer_cpmgem` | Sub-VP SDE diffusion; `training_params.kwargs.noise_params` (`beta_min`, `beta_max`, `t_min` default 1e-5) |
-| `ResDiffTrainer` | `deep4production.core.trainers.trainer_resdiff` | EDM residual diffusion; `training_params.kwargs.noise_params` (`P_mean`, `P_std`, `sigma_min`, `sigma_max`); needs `ResDiffPyDataset` |
-| `PyDataset` | `deep4production.core.pydatasets.pydataset` | Default dataset, returns `(x, y, f)` |
-| `ResDiffPyDataset` | `deep4production.core.pydatasets.pydataset_resdiff` | Caches the residuals of a frozen regressor and returns `(residual, c_low, c_high)` |
+| `Trainer` | `deep4downscaling.core.trainers.trainer` | Default. Calls `model(x, f)` |
+| `DeepESDTrainer` | `deep4downscaling.core.trainers.trainer_deepesd` | Runs `members` forward passes per batch (`training_params.kwargs.members`, default 2) and passes the stacked `(B, M, C, ...)` output to the loss |
+| `SongUNetDetTrainer` | `deep4downscaling.core.trainers.trainer_song_unet_det` | Deterministic SongUNet: `model(x=0, t=0, cond_low=x, cond_high=f)`; optional patching and padding |
+| `CPMGEMTrainer` | `deep4downscaling.core.trainers.trainer_cpmgem` | Sub-VP SDE diffusion; `training_params.kwargs.noise_params` (`beta_min`, `beta_max`, `t_min` default 1e-5) |
+| `ResDiffTrainer` | `deep4downscaling.core.trainers.trainer_resdiff` | EDM residual diffusion; `training_params.kwargs.noise_params` (`P_mean`, `P_std`, `sigma_min`, `sigma_max`); needs `ResDiffPyDataset` |
+| `PyDataset` | `deep4downscaling.core.pydatasets.pydataset` | Default dataset, returns `(x, y, f)` |
+| `ResDiffPyDataset` | `deep4downscaling.core.pydatasets.pydataset_resdiff` | Caches the residuals of a frozen regressor and returns `(residual, c_low, c_high)` |
 
-`ResDiffPyDataset` keyword arguments (under `d4p_pydataset.kwargs`):
+`ResDiffPyDataset` keyword arguments (under `d4d_pydataset.kwargs`):
 
 | Key | Default | Meaning |
 | --- | --- | --- |
@@ -476,7 +476,7 @@ A checkpoint is a dictionary saved with `torch.save`:
 | `metrics_history` | Per-epoch metric rows, only with training-time metrics |
 | `resume_state` | What a resumed run needs to continue exactly, see [Resuming](#resuming): raw training weights (only with `ema_decay`), `GradScaler` state, loss state, counters and random states |
 
-`deep4production.deep.utils.load_model` rebuilds the model from `metadata["model_params"]`;
+`deep4downscaling.deep.utils.load_model` rebuilds the model from `metadata["model_params"]`;
 the downscaler uses it. It ignores `resume_state`.
 
 ## Resuming

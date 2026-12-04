@@ -1,6 +1,6 @@
 # --- General ---
 # id_dir = output_dir/run_ID is this run's directory (it holds this recipe).
-# d4p-train writes every output under id_dir/outputs/. Both keys are required.
+# d4d-train writes every output under id_dir/outputs/. Both keys are required.
 run_ID: DEEPESD_ASYM
 output_dir: path/to/your/project        # parent folder of the run directory
 overwrite: true # train from scratch even if a model already exists in the run directory
@@ -47,7 +47,7 @@ model_info:
     model_save_name: DeepESD_asym # example
   loss_params:
     name: Asym
-    module: deep4production.deep.loss
+    module: deep4downscaling.deep.loss
     kwargs:
       ref_path: path_to_your_y_file_1.zarr
       var: pr
@@ -59,11 +59,11 @@ model_info:
       ignore_nans: true
   model_params:
     name: DeepESD
-    module: deep4production.deep.models.cnn.deepesd
+    module: deep4downscaling.deep.models.cnn.deepesd
     # keyword arguments of the model
     kwargs:
-      x_shape: [15, 16, 16] # (C, H, W). Use `d4p-inspect your_zarr_file` to get this value
-      y_shape: [1, 128, 128] # (C, H, W). Use `d4p-inspect your_zarr_file` to get this value
+      x_shape: [15, 16, 16] # (C, H, W). Use `d4d-inspect your_zarr_file` to get this value
+      y_shape: [1, 128, 128] # (C, H, W). Use `d4d-inspect your_zarr_file` to get this value
       filters: [50, 25, 10]
       kernel_size: 3
       output_activation:

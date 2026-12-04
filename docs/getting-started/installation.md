@@ -9,17 +9,17 @@ The library depends on common scientific Python packages: `torch`, `numpy`, `xar
 
 | Name | Value |
 | --- | --- |
-| Distribution name (pip) | `d4p` |
-| Import name | `deep4production` |
-| Console commands | `d4p-create`, `d4p-inspect`, `d4p-train`, `d4p-downscale`, `d4p-explain` |
+| Distribution name (pip) | `deep4downscaling` |
+| Import name | `deep4downscaling` |
+| Console commands | `d4d-create`, `d4d-inspect`, `d4d-train`, `d4d-downscale`, `d4d-explain` |
 
 ## Install from source with pip
 
 Use a virtual environment (venv, conda or similar).
 
 ```bash
-git clone https://github.com/SantanderMetGroup/deep4production.git
-cd deep4production
+git clone https://github.com/SantanderMetGroup/deep4downscaling.git
+cd deep4downscaling
 python -m venv .venv
 source .venv/bin/activate
 pip install --upgrade pip setuptools wheel
@@ -30,13 +30,13 @@ pip install .
 
 ## Install with conda
 
-The repository includes a minimal `environment.yml`. It creates an environment named `d4p` with Python, `pip`, `cartopy` and `cftime` from conda-forge. These two packages have compiled dependencies that can fail to build with pip on HPC systems. pip then installs the library and the rest of its dependencies:
+The repository includes a minimal `environment.yml`. It creates an environment named `d4d` with Python, `pip`, `cartopy` and `cftime` from conda-forge. These two packages have compiled dependencies that can fail to build with pip on HPC systems. pip then installs the library and the rest of its dependencies:
 
 ```bash
-git clone https://github.com/SantanderMetGroup/deep4production.git
-cd deep4production
+git clone https://github.com/SantanderMetGroup/deep4downscaling.git
+cd deep4downscaling
 conda env create -f environment.yml
-conda activate d4p
+conda activate d4d
 pip install .
 ```
 
@@ -87,7 +87,7 @@ Then open [http://127.0.0.1:8000](http://127.0.0.1:8000) in your browser.
 
 ### With anemoi-datasets
 
-`deep4production` reads anemoi-datasets stores with `zarr` and does not need `anemoi-datasets` for that. The package is only needed to build anemoi stores with `anemoi-datasets create`, as in the anemoi tutorial:
+`deep4downscaling` reads anemoi-datasets stores with `zarr` and does not need `anemoi-datasets` for that. The package is only needed to build anemoi stores with `anemoi-datasets create`, as in the anemoi tutorial:
 
 ```bash
 pip install ".[anemoi]"
@@ -104,17 +104,17 @@ pip install torch --index-url https://download.pytorch.org/whl/cu118
 ## Verify the installation
 
 ```python
-import deep4production
-print(deep4production.__version__)
+import deep4downscaling
+print(deep4downscaling.__version__)
 ```
 
 ```bash
-d4p-inspect --help
+d4d-inspect --help
 ```
 
 ## Input data
 
-Climate datasets are **not** bundled with the repository. See [Data conventions](data-conventions.md) for the format expected by `d4p-create`.
+Climate datasets are **not** bundled with the repository. See [Data conventions](data-conventions.md) for the format expected by `d4d-create`.
 
 ## Branches
 

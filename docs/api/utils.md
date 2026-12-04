@@ -4,10 +4,10 @@ Helper modules shared by the datasets, trainers, downscalers and commands. Sever
 
 | Module | Content |
 | --- | --- |
-| `zarr` | Zarr I/O for d4p stores and read-only anemoi-datasets stores; store format (statistic names, missing units, layout version) |
+| `zarr` | Zarr I/O for d4d stores and read-only anemoi-datasets stores; store format (statistic names, missing units, layout version) |
 | `temporal` | Dates requested in recipes, date-to-sample mapping, lagged pairs, CORDEX time chunks |
 | `trans` | Transformations of xarray objects |
-| `imputers` | NaN imputers for `d4p-create` |
+| `imputers` | NaN imputers for `d4d-create` |
 | `operators` | Invertible element-wise operators applied before normalization |
 | `preprocess` | Per-sample reading and operator pipeline shared by datasets and downscalers |
 | `formatting` | Output formatting of predictions |
@@ -20,32 +20,32 @@ Helper modules shared by the datasets, trainers, downscalers and commands. Sever
 | `log` | Logging configuration for entry points |
 | `general` | Dynamic imports, YAML reading, removed recipe keys, grid helpers |
 
-::: deep4production.utils.zarr
+::: deep4downscaling.utils.zarr
 
-::: deep4production.utils.temporal
+::: deep4downscaling.utils.temporal
 
-::: deep4production.utils.trans
+::: deep4downscaling.utils.trans
 
-::: deep4production.utils.imputers
+::: deep4downscaling.utils.imputers
 
-::: deep4production.utils.operators
+::: deep4downscaling.utils.operators
 
-::: deep4production.utils.preprocess
+::: deep4downscaling.utils.preprocess
 
-::: deep4production.utils.formatting
+::: deep4downscaling.utils.formatting
 
-::: deep4production.utils.diagnostics
+::: deep4downscaling.utils.diagnostics
 
-::: deep4production.utils.metrics
+::: deep4downscaling.utils.metrics
 
-::: deep4production.utils.monitors
+::: deep4downscaling.utils.monitors
 
-::: deep4production.utils.tracker
+::: deep4downscaling.utils.tracker
 
-::: deep4production.utils.distributed
+::: deep4downscaling.utils.distributed
 
-::: deep4production.utils.paths
+::: deep4downscaling.utils.paths
 
-::: deep4production.utils.log
+::: deep4downscaling.utils.log
 
-::: deep4production.utils.general
+::: deep4downscaling.utils.general

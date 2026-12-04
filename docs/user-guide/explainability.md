@@ -1,16 +1,16 @@
 # Explainability
 
 ```bash
-d4p-explain explain.yaml
+d4d-explain explain.yaml
 ```
 
-`d4p-explain` computes gradient-based input attribution (saliency) maps of a trained model.
+`d4d-explain` computes gradient-based input attribution (saliency) maps of a trained model.
 For each date it differentiates a scalar `S` (one predictand, averaged or summed over a
 region of the predictand grid) with respect to every predictor channel and gridpoint. The
 maps show which predictor channels and regions the model relies on, for example to compare a
 univariate with a multivariate model, or perfect with imperfect predictors.
 
-The explainer (`deep4production.core.explainers.explainer.Explainer`) is a subclass of the
+The explainer (`deep4downscaling.core.explainers.explainer.Explainer`) is a subclass of the
 base `Downscaler`: it reuses the checkpoint, metadata, normalizers and date handling, and
 writes its output to `id_dir/outputs/xai/`.
 
@@ -42,9 +42,9 @@ saving_info:
   file: xai_1980.nc                 # file in id_dir/outputs/xai/
   template: path/to/template.nc     # optional: masks NaN gridpoints of the target region
 
-d4p_explainer:
+d4d_explainer:
   name: Explainer
-  module: deep4production.core.explainers.explainer
+  module: deep4downscaling.core.explainers.explainer
 
 explain_params:
   method: gradient
@@ -69,7 +69,7 @@ explain_params:
 | `saving_info` | yes | | `file` (required) and optional `template`. A relative `file` is written under `id_dir/outputs/xai/`, an absolute path is used as it is; missing folders are created |
 | `forcing_data` | no | none | Forcings, when the model uses them |
 | `ensemble_size` | no | `1` | Passed to the downscaler; not used by the attribution |
-| `d4p_explainer` | no | `Explainer` | Explainer class (`module`, `name`, `kwargs`) |
+| `d4d_explainer` | no | `Explainer` | Explainer class (`module`, `name`, `kwargs`) |
 | `explain_params` | no | `{}` | Keyword arguments of `explain()` |
 
 As in [Inference](inference.md#recipe-keys), a non-empty `graph` or `unit_conversion` key is
@@ -79,8 +79,8 @@ rejected with `ValueError`.
 
 | Class | Module | Model call |
 | --- | --- | --- |
-| `Explainer` | `deep4production.core.explainers.explainer` | `model(x, f)` (DeepESD and other models of the base trainer) |
-| `ExplainerSongUNetDet` | `deep4production.core.explainers.explainer_song_unet_det` | `model(x=0, t=0, cond_low=x)` (deterministic SongUNet) |
+| `Explainer` | `deep4downscaling.core.explainers.explainer` | `model(x, f)` (DeepESD and other models of the base trainer) |
+| `ExplainerSongUNetDet` | `deep4downscaling.core.explainers.explainer_song_unet_det` | `model(x=0, t=0, cond_low=x)` (deterministic SongUNet) |
 
 For another forward signature, subclass `Explainer` and override `_attribution_forward`.
 

@@ -1,19 +1,19 @@
 # DeepESD on the CORDEX-ML-Bench Alps domain
 
-This tutorial walks through the complete `deep4production` workflow with DeepESD, a convolutional neural network for statistical downscaling, on the Alps domain of the CORDEX-ML-Bench benchmark. You build AI-ready Zarr datasets from the benchmark NetCDF files, train DeepESD to emulate daily maximum temperature (`tasmax`) with a mean squared error loss, downscale a test year and plot the results. A final section shows the Bernoulli-gamma variant for daily precipitation (`pr`).
+This tutorial walks through the complete `deep4downscaling` workflow with DeepESD, a convolutional neural network for statistical downscaling, on the Alps domain of the CORDEX-ML-Bench benchmark. You build AI-ready Zarr datasets from the benchmark NetCDF files, train DeepESD to emulate daily maximum temperature (`tasmax`) with a mean squared error loss, downscale a test year and plot the results. A final section shows the Bernoulli-gamma variant for daily precipitation (`pr`).
 
 ## What you will learn
 
-- How a `deep4production` project and its run directories are organised.
-- How to convert NetCDF files into Zarr datasets with `d4p-create` and check them with `d4p-inspect`.
-- How to write a training recipe (data, data loader, model, loss, training and tracker blocks) and run `d4p-train`.
-- How to write an inference recipe and run `d4p-downscale`.
+- How a `deep4downscaling` project and its run directories are organised.
+- How to convert NetCDF files into Zarr datasets with `d4d-create` and check them with `d4d-inspect`.
+- How to write a training recipe (data, data loader, model, loss, training and tracker blocks) and run `d4d-train`.
+- How to write an inference recipe and run `d4d-downscale`.
 - How to read the predictions and plot them against the reference simulation.
 - How to switch to a distributional (Bernoulli-gamma) loss for precipitation.
 
 ## Requirements
 
-- **Installation.** `deep4production` installed as described in the [installation guide](https://deep4production.readthedocs.io/en/latest/getting-started/installation/). The package installs as `d4p`, is imported as `deep4production` and requires Python 3.12 or later. For the plotting step you also need `matplotlib`, `pandas` and `xarray`.
+- **Installation.** `deep4downscaling` installed as described in the [installation guide](https://deep4downscaling.readthedocs.io/en/latest/getting-started/installation/). The package installs and is imported as `deep4downscaling` and requires Python 3.12 or later. For the plotting step you also need `matplotlib`, `pandas` and `xarray`.
 - **Data.** The CORDEX-ML-Bench Alps domain (about 4 GB, see [Data](#data)).
 - **Hardware.** DeepESD is small: one GPU trains it in minutes, and a CPU is sufficient for short runs. The trainer uses CUDA when it is available and the CPU otherwise.
 
@@ -57,20 +57,20 @@ path/to/data/ALPS_domain/
 
 ### Project layout
 
-Every command in this tutorial runs from a project directory, so relative paths in the recipes resolve against it. Each trained model lives in its own run directory, `<output_dir>/<run_ID>`, which holds its recipes; everything the run generates goes to its `outputs/` subdirectory, created by `d4p-train`:
+Every command in this tutorial runs from a project directory, so relative paths in the recipes resolve against it. Each trained model lives in its own run directory, `<output_dir>/<run_ID>`, which holds its recipes; everything the run generates goes to its `outputs/` subdirectory, created by `d4d-train`:
 
 ```text
 project/                          # working directory, output_dir: .
-├── datasets/                     # d4p-create recipes and Zarr stores
+├── datasets/                     # d4d-create recipes and Zarr stores
 └── deepesd_mse/                  # run directory (run_ID: deepesd_mse)
     ├── train.yaml
     ├── inference.yaml
     └── outputs/
         ├── models/               # checkpoints (.pt, metadata embedded)
         ├── aux_files/            # caches (residuals, Gamma parameters)
-        ├── predictions/          # d4p-downscale output (NetCDF)
+        ├── predictions/          # d4d-downscale output (NetCDF)
         ├── tracker/              # training monitor (CSV and figures)
-        ├── xai/                  # d4p-explain output (NetCDF)
+        ├── xai/                  # d4d-explain output (NetCDF)
         └── logs/train.log        # training log
 ```
 
@@ -78,7 +78,7 @@ To try another configuration, create a sibling run directory with its own `run_I
 
 ## 1. Create the datasets
 
-`d4p-create` reads one or more NetCDF files, selects the requested variables and dates, counts missing values, computes per-variable statistics (mean, standard deviation, minimum, maximum) and writes everything to a Zarr store. The statistics are used later to normalize the data.
+`d4d-create` reads one or more NetCDF files, selects the requested variables and dates, counts missing values, computes per-variable statistics (mean, standard deviation, minimum, maximum) and writes everything to a Zarr store. The statistics are used later to normalize the data.
 
 Create three recipes in `datasets/`.
 
@@ -134,27 +134,27 @@ Important keys:
 - `date_init`, `date_end`, `freq`: the requested dates. Use `freq: 1D`; the rest of the library supports daily data only.
 - `data.paths`: one or more NetCDF files (glob patterns with `*` are accepted). Variables stored in different files can be combined in one store.
 - `data.vars`: the variables to store, in channel order. Keep the same order in every predictor store.
-- `output_path`, `overwrite`: where the store is written. If a non-empty store already exists and `overwrite` is false, `d4p-create` keeps it and does nothing.
+- `output_path`, `overwrite`: where the store is written. If a non-empty store already exists and `overwrite` is false, `d4d-create` keeps it and does nothing.
 - An optional `data.imputer` block fills missing values at creation time; see `recipes/create_datasets/template.yaml`. Values and units are stored as they are in the source files.
 
 Run:
 
 ```bash
-d4p-create datasets/predictors_1961-1980.yaml
-d4p-create datasets/predictands_1961-1980.yaml
-d4p-create datasets/predictors_1981-2000.yaml
+d4d-create datasets/predictors_1961-1980.yaml
+d4d-create datasets/predictands_1961-1980.yaml
+d4d-create datasets/predictors_1981-2000.yaml
 ```
 
 **Expected output.** The log reports how many of the requested dates were found in the source files (a warning is issued if some are missing), a warning that `pr` has no `units` attribute, and a final line saying the dataset was created. Three Zarr stores appear in `datasets/`.
 
 ## 2. Inspect the datasets
 
-`d4p-inspect` prints the metadata and statistics of a store. Use it to check the variables, the period, the grid and the value ranges, and to read the dimensions you need in the training recipe.
+`d4d-inspect` prints the metadata and statistics of a store. Use it to check the variables, the period, the grid and the value ranges, and to read the dimensions you need in the training recipe.
 
 ```bash
-d4p-inspect datasets/predictors_1961-1980.zarr
-d4p-inspect datasets/predictands_1961-1980.zarr
-d4p-inspect datasets/predictors_1981-2000.zarr
+d4d-inspect datasets/predictors_1961-1980.zarr
+d4d-inspect datasets/predictands_1961-1980.zarr
+d4d-inspect datasets/predictors_1981-2000.zarr
 ```
 
 **Expected output** for the predictors (values are illustrative and separator lines are shortened):
@@ -198,7 +198,7 @@ The `Shape` line is `[time, variables, gridpoints]`. The model shapes in the tra
 
 ## 3. Train
 
-`d4p-train` reads a training recipe, builds the training and validation datasets, the model and the loss, and runs the training loop with early stopping and checkpointing.
+`d4d-train` reads a training recipe, builds the training and validation datasets, the model and the loss, and runs the training loop with early stopping and checkpointing.
 
 Create `deepesd_mse/train.yaml`:
 
@@ -245,12 +245,12 @@ model_info:
     model_save_name: DeepESD_Mse
   loss_params:
     name: MseLoss
-    module: deep4production.deep.loss
+    module: deep4downscaling.deep.loss
     kwargs:
       ignore_nans: true
   model_params:
     name: DeepESD
-    module: deep4production.deep.models.cnn.deepesd
+    module: deep4downscaling.deep.models.cnn.deepesd
     kwargs:
       x_shape: [15, 16, 16]     # [channels, height, width] of the predictors
       y_shape: [1, 128, 128]    # [channels, height, width] of the predictands
@@ -294,10 +294,10 @@ Optional blocks not used here: `hardware` for multi-GPU training (see the [multi
 Run:
 
 ```bash
-d4p-train deepesd_mse/train.yaml
+d4d-train deepesd_mse/train.yaml
 ```
 
-**Expected output.** The log lists the loss and model that were built, the number of training and validation samples, the number of model parameters and the training device. Then one line per epoch reports the epoch number, the optimizer step, the duration, the learning rate, and the training and validation losses; the line ends with `model saved (best)` when the validation loss improves. Training stops when early stopping triggers or after `num_epochs`. The same log is written to `deepesd_mse/outputs/logs/train.log`; set `D4P_LOG_LEVEL=DEBUG` for more detail.
+**Expected output.** The log lists the loss and model that were built, the number of training and validation samples, the number of model parameters and the training device. Then one line per epoch reports the epoch number, the optimizer step, the duration, the learning rate, and the training and validation losses; the line ends with `model saved (best)` when the validation loss improves. Training stops when early stopping triggers or after `num_epochs`. The same log is written to `deepesd_mse/outputs/logs/train.log`; set `D4D_LOG_LEVEL=DEBUG` for more detail.
 
 Files under `deepesd_mse/outputs/`:
 
@@ -329,7 +329,7 @@ At inference, add a `forcing_data` block (`paths` to a store that contains `orog
 
 ## 4. Downscale
 
-`d4p-downscale` loads a checkpoint, reads the predictors, applies the normalization stored in the checkpoint, runs the model and writes the predictions in physical units.
+`d4d-downscale` loads a checkpoint, reads the predictors, applies the normalization stored in the checkpoint, runs the model and writes the predictions in physical units.
 
 Create `deepesd_mse/inference.yaml`:
 
@@ -368,7 +368,7 @@ Important keys:
 Run:
 
 ```bash
-d4p-downscale deepesd_mse/inference.yaml
+d4d-downscale deepesd_mse/inference.yaml
 ```
 
 **Expected output.** The log reports the loaded checkpoint, the output path, the number of dates to downscale (365 for 1981), one line per batch, a warning that no template was given (the coordinates are then taken from the checkpoint metadata) and the file written. The predictions are in `deepesd_mse/outputs/predictions/1981.nc`.
@@ -387,7 +387,7 @@ print(pred["tasmax"].dims)   # ('member', 'time', 'point')
 The script below compares a prediction file with the reference simulation. It draws the target, the prediction and their difference for four days, the time-mean maps with the bias, and the loss curve. Save it as `plot_run.py` in the project directory; the other tutorials reuse it.
 
 ```python
-"""Plot target, prediction and difference maps of a deep4production run."""
+"""Plot target, prediction and difference maps of a deep4downscaling run."""
 
 import sys
 
@@ -477,11 +477,11 @@ The script selects the reference dates with the time stamps of the predictions, 
 ![Time-mean maps of tasmax](images/deepesd_mse_tasmax_mean.png)
 *Time mean of the target and the prediction over 1981, and the bias of the prediction.*
 
-For a quick look at a single date on a map projection, `deep4production.viz.spatial.plot_date_from_1D_spatial_field` plots fields with dimensions `(time, point)` and `lat`/`lon` coordinates, with an optional difference panel (`data[1] - data[0]`):
+For a quick look at a single date on a map projection, `deep4downscaling.viz.spatial.plot_date_from_1D_spatial_field` plots fields with dimensions `(time, point)` and `lat`/`lon` coordinates, with an optional difference panel (`data[1] - data[0]`):
 
 ```python
 import xarray as xr
-from deep4production.viz.spatial import plot_date_from_1D_spatial_field
+from deep4downscaling.viz.spatial import plot_date_from_1D_spatial_field
 
 target = xr.open_dataset(
     "path/to/data/ALPS_domain/test/historical/target/pr_tasmax_CNRM-CM5_1981-2000.nc"
@@ -521,13 +521,13 @@ model_info:
     model_save_name: DeepESD_BerGamma
   loss_params:
     name: NLLBerGammaLoss
-    module: deep4production.deep.loss
+    module: deep4downscaling.deep.loss
     kwargs:
       threshold: 0.999
       ignore_nans: true
   model_params:
     name: DeepESD
-    module: deep4production.deep.models.cnn.deepesd
+    module: deep4downscaling.deep.models.cnn.deepesd
     kwargs:
       x_shape: [15, 16, 16]
       y_shape: [1, 128, 128]
@@ -540,7 +540,7 @@ model_info:
 
 ## Monitoring the training
 
-The `tracker` block of the training recipe enables the built-in, file-based monitor. It runs on the main process only and writes to `<output_dir>/<run_ID>/outputs/tracker/`. MLflow is not supported; a recipe with an `Mlflow` block is rejected by `d4p-train`.
+The `tracker` block of the training recipe enables the built-in, file-based monitor. It runs on the main process only and writes to `<output_dir>/<run_ID>/outputs/tracker/`. MLflow is not supported; a recipe with an `Mlflow` block is rejected by `d4d-train`.
 
 ```yaml
 tracker:
@@ -561,7 +561,7 @@ tracker:
 
 - `losses.csv` (columns `epoch`, `train_loss`, `val_loss`) is rewritten at the end of every epoch whenever a `tracker` block is present.
 - `metrics` and `maps` are computed every `compute_diagnostics_every_n_epochs` epochs, starting at that epoch. To compute them, the trainer downscales the whole validation period, so a small value slows down training. Without `compute_diagnostics_every_n_epochs`, only `losses.csv` is written.
-- Metric entries name functions of `deep4production.utils.diagnostics`, called per gridpoint: a diagnostic name (`rmse`), an `[index, diagnostic]` pair (`[Mean, bias]`), or a dict that also accepts `abs`, `space: model` (compute on the normalized fields), `group` and `name`.
+- Metric entries name functions of `deep4downscaling.utils.diagnostics`, called per gridpoint: a diagnostic name (`rmse`), an `[index, diagnostic]` pair (`[Mean, bias]`), or a dict that also accepts `abs`, `space: model` (compute on the normalized fields), `group` and `name`.
 - `maps` draws the target and the prediction (and their difference when `diff` is true) for `num_dates` validation dates chosen with `seed`; the same dates are used at every diagnostic epoch.
 
 Files written:
@@ -578,16 +578,16 @@ outputs/tracker/
     └── map_tasmax_<YYYY-MM-DD>.png
 ```
 
-Only the minimum, mean and maximum over gridpoints are stored for each metric and epoch, so the folder stays small. The predictions for the diagnostics are made with the base downscaler by default; models with their own downscaler need the `func_module` and `func_name` keys of the tracker block (see the [training tracker guide](https://deep4production.readthedocs.io/en/latest/user-guide/tracker/) and the [CPMGEM](cpmgem.md) and [ResDiff](resdiff.md) tutorials).
+Only the minimum, mean and maximum over gridpoints are stored for each metric and epoch, so the folder stays small. The predictions for the diagnostics are made with the base downscaler by default; models with their own downscaler need the `func_module` and `func_name` keys of the tracker block (see the [training tracker guide](https://deep4downscaling.readthedocs.io/en/latest/user-guide/tracker/) and the [CPMGEM](cpmgem.md) and [ResDiff](resdiff.md) tutorials).
 
 ## Troubleshooting
 
-- **Shape errors when the model is built or run.** `x_shape` and `y_shape` are `[channels, height, width]`. The number of channels is the number of selected variables, and `height x width` must equal the number of gridpoints reported by `d4p-inspect` (256 = 16 x 16 and 16384 = 128 x 128 here). DeepESD raises a `ValueError` if `x_shape` does not have three elements.
+- **Shape errors when the model is built or run.** `x_shape` and `y_shape` are `[channels, height, width]`. The number of channels is the number of selected variables, and `height x width` must equal the number of gridpoints reported by `d4d-inspect` (256 = 16 x 16 and 16384 = 128 x 128 here). DeepESD raises a `ValueError` if `x_shape` does not have three elements.
 - **`Temporal frequency different from daily not implemented.`** The store was created with a frequency other than `1D`. Recreate it with `freq: 1D`.
-- **The store did not change after editing a `d4p-create` recipe.** With `overwrite: false`, an existing non-empty store is kept. Set `overwrite: true`.
+- **The store did not change after editing a `d4d-create` recipe.** With `overwrite: false`, an existing non-empty store is kept. Set `overwrite: true`.
 - **No `_best.pt` checkpoint.** The best checkpoint is written only when a `validation_period` is given. Without validation data you must set `save_every_n_epochs` or `save_every_n_steps`, otherwise training stops with a `ValueError`.
-- **Training starts from scratch again, or is skipped.** With `overwrite: true` (as in this recipe), `d4p-train` trains from scratch. With `overwrite: false`, it does nothing if `outputs/models/` already holds a checkpoint of `model_save_name` (`_best.pt`, `_epoch<N>.pt` or `_step<N>.pt`) and logs the files found. To continue a run, set `saving_params.resume_checkpoint` to a checkpoint in `outputs/models/`; `overwrite` is then not needed.
-- **`There are no common dates between the predictor (X) and predictand (Y) datasets`.** The training or validation years are not covered by both stores. Check the paths and the periods reported by `d4p-inspect`.
+- **Training starts from scratch again, or is skipped.** With `overwrite: true` (as in this recipe), `d4d-train` trains from scratch. With `overwrite: false`, it does nothing if `outputs/models/` already holds a checkpoint of `model_save_name` (`_best.pt`, `_epoch<N>.pt` or `_step<N>.pt`) and logs the files found. To continue a run, set `saving_params.resume_checkpoint` to a checkpoint in `outputs/models/`; `overwrite` is then not needed.
+- **`There are no common dates between the predictor (X) and predictand (Y) datasets`.** The training or validation years are not covered by both stores. Check the paths and the periods reported by `d4d-inspect`.
 - **`No dates to downscale`.** None of `input_data.years` is in the predictor stores.
 - **`Both 'output_dir' and 'run_ID' are required in the recipe`.** Every training, inference and explanation recipe needs both keys.
 - **`The 'Mlflow' block is no longer supported`.** Replace the `Mlflow` block with a `tracker` block.
@@ -595,12 +595,12 @@ Only the minimum, mean and maximum over gridpoints are stored for each metric an
 
 ## Next steps
 
-- [DeepESD with anemoi-datasets](deepesd_anemoi.md): build the Zarr stores with `anemoi-datasets` instead of `d4p-create`.
+- [DeepESD with anemoi-datasets](deepesd_anemoi.md): build the Zarr stores with `anemoi-datasets` instead of `d4d-create`.
 - [DeepESD on multiple GPUs](deepesd_multi_gpu.md): train the same recipe with DistributedDataParallel under SLURM.
-- [DeepESD explainability](deepesd_explainability.md): compute gradient attributions of the trained model with `d4p-explain`.
+- [DeepESD explainability](deepesd_explainability.md): compute gradient attributions of the trained model with `d4d-explain`.
 - [CPMGEM](cpmgem.md): score-based diffusion for precipitation.
 - [ResDiff](resdiff.md): regression plus residual diffusion.
-- Documentation: <https://deep4production.readthedocs.io/en/latest/>. Ready-to-copy recipes for every model are in the `recipes/` folder of the repository.
+- Documentation: <https://deep4downscaling.readthedocs.io/en/latest/>. Ready-to-copy recipes for every model are in the `recipes/` folder of the repository.
 
 ## References
 

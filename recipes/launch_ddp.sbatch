@@ -1,6 +1,6 @@
 #!/bin/bash
 # ============================================================================
-# Multi-GPU / multi-node DDP launcher for deep4production
+# Multi-GPU / multi-node DDP launcher for deep4downscaling
 # ----------------------------------------------------------------------------
 # Usage:
 #   sbatch --nodes=$NUM_NODES --ntasks-per-node=$GPUS_PER_NODE \
@@ -11,12 +11,12 @@
 #     num_nodes: $NUM_NODES
 #     gpus_per_node: $GPUS_PER_NODE
 #
-# ``srun`` spawns one task per GPU; each task imports d4p, reads SLURM_PROCID
+# ``srun`` spawns one task per GPU; each task imports d4d, reads SLURM_PROCID
 # / SLURM_LOCALID, joins the NCCL process group, and trains a shard of the
 # dataset. Rank 0 writes the checkpoints, the tracker outputs and the log.
 # ============================================================================
 
-#SBATCH --job-name=d4p-ddp
+#SBATCH --job-name=d4d-ddp
 #SBATCH --time=24:00:00
 #SBATCH --output=slurm-%j.out
 #SBATCH --error=slurm-%j.err
@@ -36,4 +36,4 @@ RECIPE="$1"
 export MASTER_PORT=$((20000 + (SLURM_JOB_ID % 10000)))
 
 # One task per GPU; each task discovers its rank via SLURM_PROCID.
-srun --kill-on-bad-exit=1 d4p-train "$RECIPE"
+srun --kill-on-bad-exit=1 d4d-train "$RECIPE"

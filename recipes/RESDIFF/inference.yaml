@@ -25,7 +25,7 @@ ensemble_size: 6
 # --- Model checkpoint ---
 # The checkpoint metadata holds:
 #   model_params.name   = build_edm_model
-#   model_params.module = deep4production.deep.models.diffusion.edm_precond
+#   model_params.module = deep4downscaling.deep.models.diffusion.edm_precond
 #   model_params.kwargs = { sigma_data, backbone: { module, name, kwargs } }
 # Loading the checkpoint calls the factory again, so the preconditioner and
 # backbone are rebuilt identically at inference with no extra settings here.
@@ -42,9 +42,9 @@ model_file: ResDiff_best.pt
 #   3. Returns y_hat + r_hat as the downscaled prediction; it is denormalized
 #      on the GPU and then the inverse operator is applied.
 # sigma_min / sigma_max default to the values stored in the training metadata.
-d4p_downscaler:
+d4d_downscaler:
   name: ResDiffDownscaler
-  module: deep4production.core.downscalers.downscaler_resdiff
+  module: deep4downscaling.core.downscalers.downscaler_resdiff
   kwargs:
     # Optional: override the regressor path stored in the training metadata
     # (useful if the checkpoint was moved after training).
