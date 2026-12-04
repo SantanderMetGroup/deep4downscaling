@@ -37,7 +37,7 @@ The following are considered **stable public API**:
 | `deep4downscaling.core.pydatasets.pydataset_resdiff` | `ResDiffPyDataset`, `pool_residual_norm` |
 | `deep4downscaling.core.pydatasets.pydataset_multi` | `MultiSourceDataset`, `merge_source_block` |
 | `deep4downscaling.core.trainers.trainer` | `Trainer` |
-| `deep4downscaling.core.trainers.trainer_*` | `EnsembleTrainer`, `SongUNetDetTrainer`, `CPMGEMTrainer`, `ResDiffTrainer` |
+| `deep4downscaling.core.trainers.trainer_*` | `EnsembleTrainer`, `CGANTrainer`, `SongUNetDetTrainer`, `CPMGEMTrainer`, `ResDiffTrainer` |
 | `deep4downscaling.core.downscalers.downscaler` | `Downscaler` |
 | `deep4downscaling.core.downscalers.downscaler_*` | `SongUNetDetDownscaler`, `CPMGEMDownscaler`, `ResDiffDownscaler` |
 | `deep4downscaling.core.explainers` | `Explainer`, `ExplainerSongUNetDet` |

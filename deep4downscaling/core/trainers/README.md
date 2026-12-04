@@ -35,6 +35,9 @@ model-specific class that subclasses `Trainer` and overrides `model_backprop` (a
   target when the predictands have a normalizer.
 - `trainer_ensemble.py`: models with a random forward pass, trained on an ensemble of
   forward passes of each batch with a CRPS loss.
+- `trainer_cgan.py`: conditional GAN. The model of the recipe is the generator, trained
+  with a reconstruction loss and an adversarial loss against a discriminator
+  (`d4d_trainer.kwargs`). Single process only.
 - `trainer_song_unet_det.py`: deterministic SongUNet regressor, with optional patched
   training and reflection padding.
 - `trainer_cpmgem.py`: CPMGEM diffusion model (continuous-time sub-VP SDE).

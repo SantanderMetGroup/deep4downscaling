@@ -56,6 +56,7 @@ from the checkpoint:
 | Scheduler state | `scheduler_state_dict`, when the recipe has a scheduler |
 | `GradScaler` state (float16 `amp`) | `resume_state` |
 | State of losses that change during training (`DWAWeightedMseLoss`) | `resume_state` |
+| With `CGANTrainer`: discriminator weights and its optimizer | `resume_state` |
 | First epoch (`epoch + 1`) and global step | `epoch` and `global_step` |
 | Loss history and best validation loss | `train_losses`, `valid_losses` (every epoch) and `best_val_loss` |
 | Early-stopping and constraint counters, checkpoint cadence, logged learning rate | `resume_state` |

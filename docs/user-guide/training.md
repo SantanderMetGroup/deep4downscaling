@@ -386,7 +386,7 @@ metrics is the expected value of the predicted distribution, in the normalized m
 Metrics need a `validation_period`, and trainers that override `model_backprop` must also
 override `predict_batch` (`SongUNetDetTrainer` and `EnsembleTrainer` do; `CPMGEMTrainer` and
 `ResDiffTrainer` do not, and raise `NotImplementedError`). `EnsembleTrainer` scores the mean of
-its members.
+its members. `CGANTrainer` keeps the base `predict_batch`, which scores the generator.
 
 #### Patching and padding (SongUNet-based trainers)
 
@@ -429,6 +429,7 @@ d4d_pydataset:
 | --- | --- | --- |
 | `Trainer` | `deep4downscaling.core.trainers.trainer` | Default. Calls `model(x, f)` |
 | `EnsembleTrainer` | `deep4downscaling.core.trainers.trainer_ensemble` | For models with a random forward pass (`NoisyDeepESD`, `DownViT` with noise). Runs `members` forward passes per batch (`training_params.kwargs.members`, default 2, at least 2) and passes the stacked `(B, M, V, GP)` ensemble to a CRPS loss (`CRPSLoss` or `CRPSSpectralLoss`, required) |
+| `CGANTrainer` | `deep4downscaling.core.trainers.trainer_cgan` | Conditional GAN: the model of the recipe is the generator, trained with the loss of the recipe (reconstruction) plus an adversarial loss against the discriminator of `d4d_trainer.kwargs.discriminator_params` (required). Other `d4d_trainer.kwargs`: `disc_optimizer_params`, `lambda_recon`, `lambda_adv`. Single process only. See [Train a conditional GAN](../how-to/cgan.md) |
 | `SongUNetDetTrainer` | `deep4downscaling.core.trainers.trainer_song_unet_det` | Deterministic SongUNet: `model(x=0, t=0, cond_low=x, cond_high=f)`; optional patching and padding |
 | `CPMGEMTrainer` | `deep4downscaling.core.trainers.trainer_cpmgem` | Sub-VP SDE diffusion; `training_params.kwargs.noise_params` (`beta_min`, `beta_max`, `t_min` default 1e-5) |
 | `ResDiffTrainer` | `deep4downscaling.core.trainers.trainer_resdiff` | EDM residual diffusion; `training_params.kwargs.noise_params` (`P_mean`, `P_std`, `sigma_min`, `sigma_max`); needs `ResDiffPyDataset` |

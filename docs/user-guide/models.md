@@ -44,7 +44,7 @@ data.
 | DeepESD | `deep4downscaling.deep.models.cnn.deepesd` | `DeepESD` | `model(x, f)` | `Trainer` | `Downscaler` | `PyDataset` |
 | NoisyDeepESD | `deep4downscaling.deep.models.cnn.noisy_deepesd` | `NoisyDeepESD` | `model(x, f)` (`f` ignored) | `EnsembleTrainer` | `Downscaler` | `PyDataset` |
 | DownViT | `deep4downscaling.deep.models.vit.downvit` | `DownViT` | `model(x, f)` | `Trainer`; `EnsembleTrainer` with `noise_injection` | `Downscaler` | `PyDataset` |
-| DeepESD discriminator | `deep4downscaling.deep.models.cnn.discriminator` | `DeepESDDiscriminator` | `model(x, y)` | none (it is the discriminator of a conditional GAN, not a model to train on its own) | none | `PyDataset` |
+| DeepESD discriminator | `deep4downscaling.deep.models.cnn.discriminator` | `DeepESDDiscriminator` | `model(x, y)` | `CGANTrainer`, as the discriminator (the generator is the model of the recipe) | none | `PyDataset` |
 | U-Net | `deep4downscaling.deep.models.unet.unet` | `UNet` | `model(x)` | see note | see note | `PyDataset` |
 | SongUNet (deterministic) | `deep4downscaling.deep.models.unet.song_unet` | `SongUNet` | `model(x, t, cond_low, cond_high)` | `SongUNetDetTrainer` | `SongUNetDetDownscaler` | `PyDataset` |
 | ResDiff | `deep4downscaling.deep.models.diffusion.edm_precond` | `build_edm_model` (returns `EDMPrecond` around a `SongUNet`) | `model(x, sigma, cond_low, cond_high)` | `ResDiffTrainer` | `ResDiffDownscaler` | `ResDiffPyDataset` |
@@ -163,6 +163,9 @@ generated field `y` of shape `(B, V, GP)`, and returns logits of shape `(B, 1)`:
 no final sigmoid, so use it with `torch.nn.BCEWithLogitsLoss` (or apply `torch.sigmoid`
 to get the probability that `y` is real).
 
+It is not trained on its own: `CGANTrainer` builds it from `d4d_trainer.kwargs` and trains
+it against the model of the recipe, see [Train a conditional GAN](../how-to/cgan.md).
+
 | Argument | Default | Meaning |
 | --- | --- | --- |
 | `x_shape` | required | `(C, H, W)` of the predictors |
@@ -171,12 +174,17 @@ to get the probability that `y` is real).
 | `kernel_size` | `3` | Kernel size (padding keeps the size) |
 
 ```yaml
-name: DeepESDDiscriminator
-module: deep4downscaling.deep.models.cnn.discriminator
-kwargs:
-  x_shape: [15, 16, 16]
-  y_shape: [1, 128, 128]
-  filters: [50, 25, 25]
+d4d_trainer:
+  name: CGANTrainer
+  module: deep4downscaling.core.trainers.trainer_cgan
+  kwargs:
+    discriminator_params:
+      name: DeepESDDiscriminator
+      module: deep4downscaling.deep.models.cnn.discriminator
+      kwargs:
+        x_shape: [15, 16, 16]
+        y_shape: [1, 128, 128]
+        filters: [50, 25, 25]
 ```
 
 ## DownViT

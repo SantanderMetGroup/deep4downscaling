@@ -76,6 +76,15 @@ Losses:
 - `CRPSLoss` and `CRPSSpectralLoss` keep their arguments and give the same values and gradients. The ensemble is one tensor `(B, M, V, GP)` with the members on dimension 1, instead of a list; the target is `(B, V, GP)`.
 - `last_components` keeps its keys but holds detached 0-d tensors instead of Python floats. The tracker logs them (see [Files written](user-guide/tracker.md#files-written)).
 
+Conditional GAN:
+
+- `standard_cgan_training_loop` becomes `CGANTrainer` (`core.trainers.trainer_cgan`), selected with `d4d_trainer` in the recipe (see [Train a conditional GAN](how-to/cgan.md)). The two steps of a batch and the losses are those of v1.
+- The generator is the model of the recipe, and the discriminator and its optimizer are declared in `d4d_trainer.kwargs` (`discriminator_params`, `disc_optimizer_params`). `lambda_adv` and `lambda_recon` keep their names and defaults.
+- `freq_train_gen` and `freq_train_disc` are removed: both networks train at every batch.
+- The adversarial loss is `BCEWithLogitsLoss` on the logits of the discriminator, which gives the values of the v1 sigmoid and `BCELoss` and is safe with mixed precision. One `GradScaler` serves both optimizers.
+- With validation data, the best checkpoint follows the validation reconstruction loss (`<model>_best.pt`); v1 overwrote the generator at every epoch. Checkpoints hold the generator, and the discriminator only in their `resume_state`.
+- The adversarial training with FGSM (`adversarial_training_loop`) is not ported.
+
 ## Renamed names
 
 Recipe **keys** do not change (`run_ID`, `output_dir`, `d4d_trainer`, `d4d_pydataset`, `d4d_downscaler`, `d4d_explainer`, `model_info`, ...). Only the `module:` and `name:` **values** below change.

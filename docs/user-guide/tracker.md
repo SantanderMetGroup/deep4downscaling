@@ -163,7 +163,10 @@ best_epoch = losses.loc[losses["val_loss"].idxmin(), "epoch"]
 - `losses.csv` has one row per epoch; `val_loss` is empty without validation. Losses made of
   several terms add one `train_<term>` and one `val_<term>` column per term: `accuracy` and
   `spread` for `CRPSLoss`; `field_accuracy`, `field_spread`, `spectral_accuracy` and
-  `spectral_spread` for `CRPSSpectralLoss`. Other losses keep the three columns.
+  `spectral_spread` for `CRPSSpectralLoss`. `CGANTrainer` adds four training columns
+  (`train_g_recon`, `train_g_adv`, `train_d_real`, `train_d_fake`), see
+  [Train a conditional GAN](../how-to/cgan.md#4-read-the-losses). Other runs keep the three
+  columns.
 - In `metric_*.csv`, `mean` is the spatial mean of the diagnostic; `min` and `max` show its
   spread across gridpoints. With `abs: true` the mean is a mean absolute error. A resumed
   run does not write the rows of an epoch a second time.

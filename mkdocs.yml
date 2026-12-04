@@ -85,6 +85,7 @@ nav:
       - Add a model: how-to/add-a-model.md
       - Train on several GPUs: how-to/multi-gpu.md
       - Resume training: how-to/resume-training.md
+      - Train a conditional GAN: how-to/cgan.md
   - API reference:
       - Overview: api/index.md
       - Command-line interface: api/cli.md
