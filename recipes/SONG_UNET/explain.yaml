@@ -1,11 +1,11 @@
 # Gradient input attribution (XAI) for a deterministic SongUNet regressor
 # (univariate or multivariate).
-# Run with:  d4d-explain ./explain.yaml   (from this SONG_UNET_DET_ASYM run directory)
+# Run with:  d4d-explain ./explain.yaml   (from this SONG_UNET_ASYM run directory)
 #
 # Same run directory as training: id_dir = output_dir/run_ID. The checkpoint is
 # read from id_dir/outputs/models/ and maps are written to id_dir/outputs/xai/.
 # Both keys are required.
-run_ID: SONG_UNET_DET_ASYM
+run_ID: SONG_UNET_ASYM
 output_dir: path/to/your/project        # parent folder of the run directory
 
 input_data:
@@ -16,7 +16,7 @@ input_data:
 
 ensemble_size: 1
 
-model_file: SongUNet_det_asym_best.pt   # model read from id_dir/outputs/models/
+model_file: SONG_UNET_ASYM_best.pt   # model read from id_dir/outputs/models/
 
 saving_info:
   file: xai_1980.nc              # saved at id_dir/outputs/xai/
@@ -29,7 +29,7 @@ d4d_explainer:
 
 explain_params:
   method: gradient
-  target_var: pr                 # the variable train.yaml predicts; required for multivariate models
+  target_var: pr                 # the variable train_asym.yaml predicts; required for multivariate models
   reduction: mean                # mean | sum
   input_space: normalized        # normalized | raw
   target_space: physical         # physical | model

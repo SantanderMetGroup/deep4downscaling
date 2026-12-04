@@ -169,7 +169,7 @@ dataloader:
 
 model_info:
   saving_params:
-    model_save_name: DeepESD_Mse
+    model_save_name: DEEPESD_MSE
   loss_params:
     name: MseLoss
     module: deep4downscaling.deep.loss
@@ -209,7 +209,7 @@ Run:
 d4d-train deepesd_anemoi/train.yaml
 ```
 
-**Expected output.** The same log as in the DeepESD tutorial. The files `models/DeepESD_Mse_best.pt`, `tracker/` and `logs/train.log` appear under `deepesd_anemoi/outputs/`.
+**Expected output.** The same log as in the DeepESD tutorial. The files `models/DEEPESD_MSE_best.pt`, `tracker/` and `logs/train.log` appear under `deepesd_anemoi/outputs/`.
 
 ## 4. Downscale
 
@@ -227,7 +227,7 @@ input_data:
   load_in_memory: true
 
 ensemble_size: 1
-model_file: DeepESD_Mse_best.pt
+model_file: DEEPESD_MSE_best.pt
 
 saving_info:
   file: 1981.nc

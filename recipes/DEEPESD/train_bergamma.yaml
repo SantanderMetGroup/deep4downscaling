@@ -1,14 +1,20 @@
+# DeepESD trained with the Bernoulli-gamma negative log-likelihood: the model
+# gives a distribution of precipitation at every gridpoint.
+# Run it from the run directory: d4d-train train_bergamma.yaml
+# The keys shared by every recipe (run directory, data, tracker, hardware) are
+# described in recipes/README.md and in the user guide.
+
 # --- General ---
-# id_dir = output_dir/run_ID is this run's directory (it holds this recipe).
-# d4d-train writes every output under id_dir/outputs/. Both keys are required.
-run_ID: DEEPESD_BG
+# id_dir = output_dir/run_ID is the run directory; every output goes to
+# id_dir/outputs/. Both keys are required.
+run_ID: DEEPESD_BERGAMMA
 output_dir: path/to/your/project        # parent folder of the run directory
-overwrite: true # train from scratch even if a model already exists in the run directory
+overwrite: true # train from scratch even if the run directory has a model
 
 
-# --- Training data (pre-computed Zarr stores) ---
+# --- Training data (Zarr stores written by d4d-create) ---
 data:
-  load_in_memory: true # load all data in memory (faster training if enough RAM is available)
+  load_in_memory: true # faster training when the data fit in RAM
   training_period: [1961, 1962, 1963, 1964, 1965, 1966, 1968, 1969, 1970, 1971, 1972, 1973, 1974, 1976, 1977, 1978, 1979, 2080, 2081, 2082, 2083, 2084, 2085, 2086, 2088, 2089, 2090, 2091, 2092, 2093, 2094, 2096, 2097, 2098, 2099]
   validation_period: [1967, 1975, 2087, 2095]
 
@@ -17,10 +23,10 @@ data:
     - path_to_your_x_file_1.zarr
     - path_to_your_x_file_2.zarr
     - '...'
-    variables:       # if null, uses all variables available in the Zarr stores
+    variables:       # null: every variable of the stores
     normalizer:
       path_reference: path_to_your_x_file_1.zarr
-      default: mean_std # standardization applied to every predictor variable
+      default: mean_std
     transform_to_2D: true
 
   predictands:
@@ -30,7 +36,7 @@ data:
     - '...'
     variables:
     - pr
-    normalizer:      # none: the Bernoulli-Gamma NLL is defined on raw (mm/day) precipitation
+    # No normalizer: the Bernoulli-gamma likelihood is defined on raw precipitation.
 
 
 # --- Data loader ---
@@ -43,26 +49,22 @@ dataloader:
 # --- Model, loss and training ---
 model_info:
   saving_params:
-    model_save_name: DeepESD_BerGamma
-    # save_every_n_epochs: 2
-    # save_every_n_steps: 300
-    # resume_checkpoint: DeepESD_BerGamma_epoch6.pt
+    model_save_name: DEEPESD_BERGAMMA
   loss_params:
     name: NLLBerGammaLoss
     module: deep4downscaling.deep.loss
     kwargs:
-      threshold: 0.999
+      threshold: 0.999                      # wet-day threshold, in the units of pr
       ignore_nans: true
   model_params:
     name: DeepESD
     module: deep4downscaling.deep.models.cnn.deepesd
-    # keyword arguments of the model
     kwargs:
-      x_shape: [15, 16, 16] # (C, H, W). Use `d4d-inspect your_zarr_file` to get this value
-      y_shape: [1, 128, 128] # (C, H, W). Use `d4d-inspect your_zarr_file` to get this value
+      x_shape: [15, 16, 16]   # (C, H, W) of the predictors, from d4d-inspect
+      y_shape: [1, 128, 128]  # (V, H, W) of the predictands, from d4d-inspect
       filters: [50, 25, 10]
       kernel_size: 3
-      loss_function_name: NLLBerGammaLoss  # output layer gives the Bernoulli-Gamma parameters
+      loss_function_name: NLLBerGammaLoss   # the output layer gives the three parameters
   training_params:
     num_epochs: 1000
     patience_early_stopping: 30

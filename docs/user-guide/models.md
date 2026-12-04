@@ -112,7 +112,7 @@ Cofiño, A. S., and Gutiérrez, J. M.: Downscaling multi-model climate projectio
 with deep learning (DeepESD): contribution to CORDEX EUR-44, Geosci. Model Dev., 15,
 6747–6758, <https://doi.org/10.5194/gmd-15-6747-2022>, 2022.
 
-Recipes: `recipes/DEEPESD_MSE`, `recipes/DEEPESD_ASYM`, `recipes/DEEPESD_BG`.
+Recipes: `recipes/DEEPESD` (`train_mse.yaml`, `train_asym.yaml`, `train_bergamma.yaml`).
 
 ## NoisyDeepESD
 
@@ -153,6 +153,9 @@ model_info:
     kwargs: {members: 2}
 ```
 
+Recipe: `recipes/NOISY_DEEPESD`. See also
+[Train an ensemble with the CRPS](../how-to/ensembles.md).
+
 ## DeepESDDiscriminator
 
 Discriminator for a DeepESD-based conditional GAN. The predictors go through three
@@ -186,6 +189,8 @@ d4d_trainer:
         y_shape: [1, 128, 128]
         filters: [50, 25, 25]
 ```
+
+Recipe: `recipes/CGAN`.
 
 ## DownViT
 
@@ -260,6 +265,8 @@ Reference: Lang, S., Alexe, M., Clare, M. C., Roberts, C., Adewoyin, R., Bouall�
 et al. (2024). AIFS-CRPS: ensemble forecasting using a model trained with a loss function
 based on the continuous ranked probability score. arXiv preprint arXiv:2412.15832.
 
+Recipes: `recipes/DOWNVIT` (`train_crps.yaml`, `train_mse.yaml`).
+
 ## U-Net
 
 Four encoder levels, three decoder levels with skip connections, `num_final_res_increases`
@@ -311,7 +318,7 @@ Reference: Song, Y., Sohl-Dickstein, J., Kingma, D. P., Kumar, A., Ermon, S., an
 (2020). Score-based generative modeling through stochastic differential equations. arXiv
 preprint arXiv:2011.13456.
 
-Recipe: `recipes/SONG_UNET_DET_ASYM`.
+Recipe: `recipes/SONG_UNET`.
 
 ## ResDiff (EDMPrecond)
 

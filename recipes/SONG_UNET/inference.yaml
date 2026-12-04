@@ -1,12 +1,12 @@
 # --- General ---
 # Same run directory as training: id_dir = output_dir/run_ID. Under
 # id_dir/outputs/ the downscaler reads and writes:
-#   models/      SongUNet_det_asym_best.pt (and optional epoch checkpoints)
+#   models/      SONG_UNET_ASYM_best.pt (and optional epoch checkpoints)
 #   predictions/ output NetCDF files
 #   aux_files/   cached Gamma parameters (shape.npy, scale.npy, loc.npy)
-# run_ID and output_dir must match the train.yaml of this run. Both keys are
+# run_ID and output_dir must match train_asym.yaml of this run. Both keys are
 # required.
-run_ID: SONG_UNET_DET_ASYM
+run_ID: SONG_UNET_ASYM
 output_dir: path/to/your/project        # parent folder of the run directory
 
 
@@ -39,7 +39,7 @@ ensemble_size: 1
 
 
 # --- Model checkpoint ---
-model_file: SongUNet_det_asym_best.pt   # relative to id_dir/outputs/models/
+model_file: SONG_UNET_ASYM_best.pt   # relative to id_dir/outputs/models/
 
 
 # --- Downscaler class ---
@@ -52,7 +52,7 @@ d4d_downscaler:
 
 # --- Output ---
 saving_info:
-  file: SongUNet_det_asym_1980-1981.nc   # saved at id_dir/outputs/predictions/
+  file: SONG_UNET_ASYM_1980-1981.nc   # saved at id_dir/outputs/predictions/
   template:       # optional NetCDF template for the output coordinates;
                   # if null, lats/lons are taken from the checkpoint metadata
   # formatting:

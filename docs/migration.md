@@ -51,6 +51,26 @@ Ensembles:
 - The downscaler runs one forward pass per member for models with a random forward pass (`stochastic_forward`). Such a model used to run once, with its field copied to every member.
 - For losses made of several terms, `losses.csv` has one `train_<term>` and one `val_<term>` column per term. Other runs keep the three columns.
 
+Recipes:
+
+The recipes of the repository have one folder per model and one training recipe per loss. `run_ID` and `model_save_name` are the same UPPERCASE name, so the best checkpoint is `<run_ID>_best.pt` (see `recipes/README.md`). Recipes copied from the old folders keep working: only the files of the repository moved.
+
+| Old recipe | New recipe | `run_ID` and `model_save_name` |
+| --- | --- | --- |
+| `DEEPESD_MSE/train.yaml` | `DEEPESD/train_mse.yaml` | `DEEPESD_MSE` (the model was `DeepESD_Mse`) |
+| `DEEPESD_ASYM/train.yaml` | `DEEPESD/train_asym.yaml` | `DEEPESD_ASYM` (the model was `DeepESD_asym`) |
+| `DEEPESD_BG/train.yaml` | `DEEPESD/train_bergamma.yaml` | `DEEPESD_BERGAMMA` (they were `DEEPESD_BG` and `DeepESD_BerGamma`) |
+| `DEEPESD_MSE/inference.yaml`, `DEEPESD_ASYM/inference.yaml`, `DEEPESD_BG/inference.yaml` | `DEEPESD/inference.yaml` | The ones of the training recipe |
+| `DEEPESD_MSE/inference_cordex.yaml` | A commented block of `DEEPESD/inference.yaml` | |
+| `DEEPESD_MSE/explain.yaml` | `DEEPESD/explain.yaml` | `DEEPESD_MSE` |
+| `SONG_UNET_DET_ASYM/train.yaml` | `SONG_UNET/train_asym.yaml` | `SONG_UNET_ASYM` (they were `SONG_UNET_DET_ASYM` and `SongUNet_det_asym`) |
+| `SONG_UNET_DET_ASYM/inference.yaml`, `explain.yaml` | `SONG_UNET/inference.yaml`, `explain.yaml` | `SONG_UNET_ASYM` |
+| `RESDIFF/train.yaml`, `inference.yaml` | Same files | `RESDIFF` (the model was `ResDiff`) |
+| `CPMGEM/train.yaml`, `inference.yaml` | Same files | `CPMGEM` |
+| The `README.md` of each folder | `recipes/README.md` | |
+
+New recipes: `NOISY_DEEPESD/`, `DOWNVIT/` and `CGAN/`.
+
 ## From deep4downscaling v1
 
 Version 2 runs through YAML recipes (`d4d-train`, `d4d-downscale`), so the v1 training loops and notebooks have no direct equivalent. The models and losses ported from v1 changed as follows.
@@ -92,6 +112,21 @@ Explainability:
 - The maps are always post-processed (`postprocess=True` in v1); `noise_threshold: 0` turns the filter off. `batch_size` of v1 is `gridpoint_batch_size`.
 - No mask is given: the gridpoints without data come from the template or from the checkpoint, and `target_region` selects a part of the domain.
 - `compute_ism` (the saliency maps of one gridpoint) is `method: gradient` with a `point` `target_region`. It writes the signed gradient and its relative view `saliency_percent`; the noise filter of v1 is not applied.
+
+Notebooks:
+
+The v1 notebooks are not carried over. Each one corresponds to a recipe (see `recipes/README.md`); the [tutorials](tutorials/index.md) show complete runs.
+
+| v1 notebook | v2 recipe |
+| --- | --- |
+| `downscaling_deepesd`, `downscaling_deepesd_canary_islands` | `DEEPESD/train_asym.yaml` |
+| `cordexbench_downscaling_deepesd` | `DEEPESD/train_mse.yaml` |
+| `downscaling_stochastic_deepesd` | `DEEPESD/train_bergamma.yaml` |
+| `downscaling_cgan` | `CGAN/train.yaml` |
+| `downscaling_vit` | `DOWNVIT/train_crps.yaml` (and `NOISY_DEEPESD/train_crps.yaml` for the CNN with noise) |
+| `explainability_deepesd` | `DEEPESD/explain.yaml` |
+
+Not ported: the v1 metrics (`metrics`, `metrics_ccs`), the figures of `viz`, the prediction functions of `deep.pred` (use `d4d-downscale`), the training loops of `deep.train` (use `d4d-train`) and the adversarial training with FGSM. The diagnostics of the [training tracker](user-guide/tracker.md) and `deep4downscaling.viz` replace the metrics and the figures.
 
 ## Renamed names
 
@@ -235,7 +270,7 @@ Mlflow:
   # ... diagnostics to log
 ```
 
-After (from `recipes/DEEPESD_MSE/train.yaml`):
+After (from `recipes/DEEPESD/train_mse.yaml`):
 
 ```yaml
 tracker:

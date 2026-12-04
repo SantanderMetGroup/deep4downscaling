@@ -29,7 +29,7 @@ ensemble_size: 6
 #   model_params.kwargs = { sigma_data, backbone: { module, name, kwargs } }
 # Loading the checkpoint calls the factory again, so the preconditioner and
 # backbone are rebuilt identically at inference with no extra settings here.
-model_file: ResDiff_best.pt
+model_file: RESDIFF_best.pt
 
 
 # --- Downscaler class ---
@@ -74,7 +74,7 @@ physical_bounds:
 
 # --- Output ---
 saving_info:
-  file: ResDiff_1981-1983.nc     # saved at id_dir/outputs/predictions/
+  file: RESDIFF_1981-1983.nc     # saved at id_dir/outputs/predictions/
   template:
   # formatting:
   #   name: null

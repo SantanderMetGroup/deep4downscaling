@@ -18,7 +18,7 @@ input_data:
 
 ensemble_size: 1
 
-model_file: DeepESD_Mse_best.pt  # model read from id_dir/outputs/models/
+model_file: DEEPESD_MSE_best.pt  # model read from id_dir/outputs/models/
 
 saving_info:
   file: xai_1980.nc              # saved at id_dir/outputs/xai/
@@ -32,7 +32,7 @@ d4d_explainer:
 # Passed as keyword arguments to Explainer.explain().
 explain_params:
   method: gradient               # gradient | asm | sdm (see the end of this file)
-  target_var: tasmax             # predictand whose response is differentiated (train.yaml predicts tasmax)
+  target_var: tasmax             # predictand whose response is differentiated (train_mse.yaml predicts tasmax)
   reduction: mean                # mean | sum  over the target region
   input_space: normalized        # normalized (comparable across channels) | raw (physical predictor units)
   target_space: physical         # physical (denormalized, comparable across models) | model

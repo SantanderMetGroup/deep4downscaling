@@ -18,7 +18,9 @@ discriminator, which pushes the generated fields to look like real ones.
 
 ## 2. Write the recipe
 
-Start from a recipe that trains the generator alone and add the `d4d_trainer` block:
+The complete recipes are `recipes/CGAN/train.yaml` and `recipes/CGAN/inference.yaml`. To
+write your own, start from a recipe that trains the generator alone and add the
+`d4d_trainer` block:
 
 ```yaml
 d4d_trainer:
@@ -34,7 +36,7 @@ d4d_trainer:
     disc_optimizer_params:
       lr: 0.0001
     lambda_recon: 1.0
-    lambda_adv: 0.01
+    lambda_adv: 0.001
 
 model_info:
   loss_params:
@@ -104,7 +106,7 @@ Checkpoints hold the generator, as for any other model, so `d4d-downscale` needs
 specific:
 
 ```yaml
-model_file: DeepESD_cGAN_best.pt
+model_file: CGAN_best.pt
 ```
 
 ## Good to know

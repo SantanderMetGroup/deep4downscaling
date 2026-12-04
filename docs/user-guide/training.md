@@ -11,12 +11,13 @@ d4d-train train.yaml
 2. `get_dataloaders()`: the PyTorch data loaders;
 3. `train()`: the training loop, which writes checkpoints to `id_dir/outputs/models/`.
 
-Ready-to-copy recipes are in `recipes/<MODEL>/train.yaml`. This page describes every block
-the code reads.
+Ready-to-copy recipes are in `recipes/<MODEL>/`, one training recipe per loss
+(`train_mse.yaml`, `train_crps.yaml`, ...); `recipes/README.md` lists them. This page
+describes every block the code reads.
 
 ## Complete example
 
-DeepESD trained with MSE on daily maximum temperature (`recipes/DEEPESD_MSE/train.yaml`):
+DeepESD trained with MSE on daily maximum temperature (`recipes/DEEPESD/train_mse.yaml`):
 
 ```yaml
 run_ID: DEEPESD_MSE
@@ -56,7 +57,7 @@ hardware:
 
 model_info:
   saving_params:
-    model_save_name: DeepESD_Mse
+    model_save_name: DEEPESD_MSE
   loss_params:
     name: MseLoss
     module: deep4downscaling.deep.loss
@@ -403,7 +404,7 @@ training_params:
 ```
 
 `patching` trains on random patches of a large domain (CorrDiff style); the backbone
-channels must then be changed (see the comments in `recipes/SONG_UNET_DET_ASYM/train.yaml`
+channels must then be changed (see the comments in `recipes/SONG_UNET/train_asym.yaml`
 and `recipes/RESDIFF/train.yaml`). `pad_to_multiple` pads a predictand grid whose size is
 not a multiple of the U-Net downsampling factor and crops the prediction before the loss.
 Both settings are stored in the checkpoint, so inference needs no extra keys.

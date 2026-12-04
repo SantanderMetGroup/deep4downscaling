@@ -1,6 +1,6 @@
 # Quickstart
 
-This page runs the smallest end-to-end workflow: a deterministic DeepESD model trained with the MSE loss to downscale daily maximum temperature (`tasmax`). It uses four short recipes and the console commands, without writing any Python. The complete recipes are in `recipes/create_datasets/` and `recipes/DEEPESD_MSE/` of the repository.
+This page runs the smallest end-to-end workflow: a deterministic DeepESD model trained with the MSE loss to downscale daily maximum temperature (`tasmax`). It uses four short recipes and the console commands, without writing any Python. The complete recipes are in `recipes/create_datasets/` and `recipes/DEEPESD/` (`train_mse.yaml` and `inference.yaml`) of the repository.
 
 | Step | Command | Recipe |
 | --- | --- | --- |
@@ -72,7 +72,7 @@ The report lists the period, the number of samples found, the grid, the shape `[
 
 ## 4. Train
 
-Copy the recipe into a run directory named after `run_ID`, e.g. `path/to/your/project/DEEPESD_MSE/train.yaml`.
+Copy the recipe into a run directory named after `run_ID`, e.g. `path/to/your/project/DEEPESD_MSE/train_mse.yaml`.
 
 ```yaml
 run_ID: DEEPESD_MSE
@@ -103,7 +103,7 @@ dataloader:
 
 model_info:
   saving_params:
-    model_save_name: DeepESD_Mse
+    model_save_name: DEEPESD_MSE
   loss_params:
     name: MseLoss
     module: deep4downscaling.deep.loss
@@ -136,14 +136,14 @@ tracker:                            # optional, file-based monitoring
 
 ```bash
 cd path/to/your/project/DEEPESD_MSE
-d4d-train train.yaml
+d4d-train train_mse.yaml
 ```
 
 Without a `d4d_trainer` block the base trainer `deep4downscaling.core.trainers.trainer.Trainer` is used. The run writes:
 
 | Path under `<output_dir>/<run_ID>/outputs/` | Content |
 | --- | --- |
-| `models/DeepESD_Mse_best.pt` | Checkpoint of the epoch with the lowest validation loss, with its metadata |
+| `models/DEEPESD_MSE_best.pt` | Checkpoint of the epoch with the lowest validation loss, with its metadata |
 | `tracker/` | Loss history (`losses.csv`), metric CSVs and per-epoch figures |
 | `logs/train.log` | Training log |
 
@@ -164,7 +164,7 @@ input_data:
   load_in_memory: true
 
 ensemble_size: 1
-model_file: DeepESD_Mse_best.pt    # read from outputs/models/
+model_file: DEEPESD_MSE_best.pt    # read from outputs/models/
 
 saving_info:
   file: tasmax_1979-1980.nc        # written to outputs/predictions/

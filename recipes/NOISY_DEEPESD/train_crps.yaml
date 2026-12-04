@@ -1,0 +1,100 @@
+# NoisyDeepESD trained with the CRPS: a DeepESD with noise channels, so every
+# forward pass gives a different member of an ensemble.
+# Run it from the run directory: d4d-train train_crps.yaml
+# The keys shared by every recipe (run directory, data, tracker, hardware) are
+# described in recipes/README.md and in the user guide.
+
+# --- General ---
+# id_dir = output_dir/run_ID is the run directory; every output goes to
+# id_dir/outputs/. Both keys are required.
+run_ID: NOISY_DEEPESD_CRPS
+output_dir: path/to/your/project        # parent folder of the run directory
+overwrite: true # train from scratch even if the run directory has a model
+
+
+# --- Trainer ---
+# Runs the model `members` times per batch and gives the ensemble to the loss.
+d4d_trainer:
+  name: EnsembleTrainer
+  module: deep4downscaling.core.trainers.trainer_ensemble
+
+
+# --- Training data (Zarr stores written by d4d-create) ---
+data:
+  load_in_memory: true # faster training when the data fit in RAM
+  training_period: [1961, 1962, 1963, 1964, 1965, 1966, 1968, 1969, 1970, 1971, 1972, 1973, 1974, 1976, 1977, 1978, 1979, 2080, 2081, 2082, 2083, 2084, 2085, 2086, 2088, 2089, 2090, 2091, 2092, 2093, 2094, 2096, 2097, 2098, 2099]
+  validation_period: [1967, 1975, 2087, 2095]
+
+  predictors:
+    paths:
+    - path_to_your_x_file_1.zarr
+    - path_to_your_x_file_2.zarr
+    - '...'
+    variables:       # null: every variable of the stores
+    normalizer:
+      path_reference: path_to_your_x_file_1.zarr
+      default: mean_std
+    transform_to_2D: true
+
+  predictands:
+    paths:
+    - path_to_your_y_file_1.zarr
+    - path_to_your_y_file_2.zarr
+    - '...'
+    variables:
+    - tasmax
+    # mean_std for temperature-like variables; std (no mean removal) for pr.
+    normalizer:
+      path_reference: path_to_your_y_file_1.zarr
+      default: mean_std
+      # pr: std
+
+
+# --- Data loader ---
+dataloader:
+  batch_size: 64
+  shuffle: true
+  num_workers: 0
+
+
+# --- Model, loss and training ---
+model_info:
+  saving_params:
+    model_save_name: NOISY_DEEPESD_CRPS
+  loss_params:
+    name: CRPSLoss                          # or CRPSSpectralLoss (adds H_shape, W_shape)
+    module: deep4downscaling.deep.loss
+    kwargs:
+      ignore_nans: true
+  model_params:
+    name: NoisyDeepESD
+    module: deep4downscaling.deep.models.cnn.noisy_deepesd
+    kwargs:
+      x_shape: [15, 16, 16]   # (C, H, W) of the predictors, from d4d-inspect
+      y_shape: [1, 128, 128]  # (V, H, W) of the predictands, from d4d-inspect
+      noise_channels: 8                     # channels of Gaussian noise added to the predictors
+      filters: [50, 25, 10]
+      kernel_size: 3
+  training_params:
+    num_epochs: 1000
+    patience_early_stopping: 30
+    optimizer_params:
+      lr: 0.0001
+    kwargs:
+      members: 2                            # ensemble members per training batch
+
+
+# --- Tracker (optional) ---
+# losses.csv also has the two terms of the CRPS (accuracy and spread). See
+# docs/user-guide/tracker.md.
+tracker:
+  compute_diagnostics_every_n_epochs: 10
+  metrics:
+    default:
+      - [Mean, bias]
+      - rmse
+  maps:
+    num_dates: 3
+    seed: 42
+    diff: true
+    cmap: YlGnBu

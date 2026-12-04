@@ -28,7 +28,7 @@ writes its output to `id_dir/outputs/xai/`.
 
 ## Recipe
 
-`recipes/DEEPESD_MSE/explain.yaml`:
+`recipes/DEEPESD/explain.yaml`:
 
 ```yaml
 run_ID: DEEPESD_MSE                 # same run directory as training
@@ -40,7 +40,7 @@ input_data:
   years: [1980]
   load_in_memory: true
 
-model_file: DeepESD_Mse_best.pt     # file in id_dir/outputs/models/
+model_file: DEEPESD_MSE_best.pt     # file in id_dir/outputs/models/
 
 saving_info:
   file: xai_1980.nc                 # file in id_dir/outputs/xai/

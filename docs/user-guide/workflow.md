@@ -18,7 +18,7 @@ flowchart LR
 | --- | --- | --- | --- |
 | 1. Create | `d4d-create recipe.yaml` | `recipes/create_datasets/template.yaml` | `deep4downscaling.core.datasets.dataset.DatasetWriter` |
 | 2. Inspect | `d4d-inspect store.zarr` | none | `deep4downscaling.utils.zarr.zarr_inspect` |
-| 3. Train | `d4d-train train.yaml` | `recipes/<MODEL>/train.yaml` | `deep4downscaling.core.trainers.trainer.Trainer` (or a subclass) |
+| 3. Train | `d4d-train train.yaml` | `recipes/<MODEL>/train*.yaml` (one per loss) | `deep4downscaling.core.trainers.trainer.Trainer` (or a subclass) |
 | 4. Downscale | `d4d-downscale inference.yaml` | `recipes/<MODEL>/inference.yaml` | `deep4downscaling.core.downscalers.downscaler.Downscaler` (or a subclass) |
 | 5. Explain | `d4d-explain explain.yaml` | `recipes/<MODEL>/explain.yaml` | `deep4downscaling.core.explainers.explainer.Explainer` |
 

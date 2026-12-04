@@ -11,9 +11,9 @@ improves, and only with a `validation_period`. For long runs, also write periodi
 ```yaml
 model_info:
   saving_params:
-    model_save_name: DeepESD_BerGamma
-    save_every_n_epochs: 2      # writes DeepESD_BerGamma_epoch<n>.pt
-    save_every_n_steps: 300     # writes DeepESD_BerGamma_step<n>.pt
+    model_save_name: DEEPESD_BERGAMMA
+    save_every_n_epochs: 2      # writes DEEPESD_BERGAMMA_epoch<n>.pt
+    save_every_n_steps: 300     # writes DEEPESD_BERGAMMA_step<n>.pt
 ```
 
 - `_epoch<n>.pt` is written when `save_every_n_epochs` epochs have passed since the last one;
@@ -30,18 +30,18 @@ again. `overwrite: true` is not needed: with `resume_checkpoint` set, `d4d-train
 though the models folder already holds checkpoints of the model.
 
 ```yaml
-run_ID: DEEPESD_BG
+run_ID: DEEPESD_BERGAMMA
 output_dir: path/to/your/project
 
 model_info:
   saving_params:
-    model_save_name: DeepESD_BerGamma
+    model_save_name: DEEPESD_BERGAMMA
     save_every_n_epochs: 2
-    resume_checkpoint: DeepESD_BerGamma_epoch6.pt
+    resume_checkpoint: DEEPESD_BERGAMMA_epoch6.pt
 ```
 
 ```bash
-d4d-train train.yaml
+d4d-train train_bergamma.yaml
 ```
 
 The trainer builds the model, optimizer and scheduler from the recipe and then restores
@@ -64,7 +64,7 @@ from the checkpoint:
 | Python, NumPy, PyTorch and CUDA random states | `resume_state` |
 
 Checkpoints are written at the end of an epoch, so the stored `epoch` was fully trained and
-the loop continues at the next one (epoch 7 for `DeepESD_BerGamma_epoch6.pt`). If the
+the loop continues at the next one (epoch 7 for `DEEPESD_BERGAMMA_epoch6.pt`). If the
 checkpoint already reached `num_epochs`, nothing is trained and the log says so. If the file
 does not exist, a warning is logged and training starts from scratch.
 

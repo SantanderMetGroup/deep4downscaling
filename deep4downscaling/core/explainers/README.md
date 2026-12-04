@@ -20,6 +20,6 @@ relies on.
 
 Explainers are selected in the recipe with
 `d4d_explainer: {name: <class>, module: <module path>}` (see
-`recipes/DEEPESD_MSE/explain.yaml` and `recipes/SONG_UNET_DET_ASYM/explain.yaml`).
+`recipes/DEEPESD/explain.yaml` and `recipes/SONG_UNET/explain.yaml`).
 Only deterministic (e.g. MSE) checkpoints are supported, since the gradient is
 taken on the model's direct output channels.

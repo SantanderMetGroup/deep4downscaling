@@ -241,7 +241,7 @@ dataloader:
 # --- Model, loss and training ---
 model_info:
   saving_params:
-    model_save_name: DeepESD_Mse
+    model_save_name: DEEPESD_MSE
   loss_params:
     name: MseLoss
     module: deep4downscaling.deep.loss
@@ -284,7 +284,7 @@ Important keys:
 - `transform_to_2D`: reshapes the gridpoints of the predictors into `[height, width]` images, as required by convolutional models. Predictands do not take this key.
 - `model_params.kwargs`: passed to the model constructor. DeepESD has three convolutional layers (`filters`) followed by a fully connected layer that maps the feature maps to every predictand gridpoint.
 - `loss_params`: the loss class and its keyword arguments. `ignore_nans` excludes missing predictand values from the loss.
-- `patience_early_stopping`: stops training after this many epochs without improvement of the validation loss. The best checkpoint, `DeepESD_Mse_best.pt`, is written every time the validation loss improves, with or without this key.
+- `patience_early_stopping`: stops training after this many epochs without improvement of the validation loss. The best checkpoint, `DEEPESD_MSE_best.pt`, is written every time the validation loss improves, with or without this key.
 - `saving_params`: besides `model_save_name`, it accepts `save_every_n_epochs`, `save_every_n_steps` (periodic checkpoints `<name>_epoch<N>.pt` and `<name>_step<N>.pt`) and `resume_checkpoint` (a file in `outputs/models/` to continue from).
 - `tracker`: optional training monitor, described in [Monitoring the training](#monitoring-the-training).
 
@@ -300,7 +300,7 @@ d4d-train deepesd_mse/train.yaml
 
 Files under `deepesd_mse/outputs/`:
 
-- `models/DeepESD_Mse_best.pt`: the best checkpoint, with the model configuration, normalization statistics, variable names and coordinates embedded as metadata.
+- `models/DEEPESD_MSE_best.pt`: the best checkpoint, with the model configuration, normalization statistics, variable names and coordinates embedded as metadata.
 - `models/modelPlaceholder_monitor.pt`: a working copy used by the tracker to predict the validation period.
 - `tracker/`: loss history, metrics and maps (see [Monitoring the training](#monitoring-the-training)).
 - `logs/train.log`: the training log.
@@ -343,7 +343,7 @@ input_data:
   load_in_memory: true
 
 ensemble_size: 1
-model_file: DeepESD_Mse_best.pt
+model_file: DEEPESD_MSE_best.pt
 
 saving_info:
   file: 1981.nc
@@ -517,7 +517,7 @@ run_ID: deepesd_bg
 # ...
 model_info:
   saving_params:
-    model_save_name: DeepESD_BerGamma
+    model_save_name: DEEPESD_BERGAMMA
   loss_params:
     name: NLLBerGammaLoss
     module: deep4downscaling.deep.loss
@@ -535,7 +535,7 @@ model_info:
       loss_function_name: NLLBerGammaLoss   # selects the three-parameter output head
 ```
 
-`loss_function_name` must match the loss: it builds three output layers (probability, log-shape and log-scale), and DeepESD accepts only one predictand with this head. In the inference recipe, set `model_file: DeepESD_BerGamma_best.pt`. The downscaler reads the loss from the checkpoint and turns the three parameters into one stochastic precipitation sample per date (Bernoulli occurrence times a gamma amount, shifted by `threshold`). It runs the model once per date and, with `ensemble_size` larger than 1, draws one independent sample per member from the same parameters. Seed NumPy's global random state (`np.random.seed`) before downscaling to get reproducible members. Plot the result with `python plot_run.py deepesd_bg deepesd_bg/outputs/predictions/1981.nc <target file> pr deepesd_bg`.
+`loss_function_name` must match the loss: it builds three output layers (probability, log-shape and log-scale), and DeepESD accepts only one predictand with this head. In the inference recipe, set `model_file: DEEPESD_BERGAMMA_best.pt`. The downscaler reads the loss from the checkpoint and turns the three parameters into one stochastic precipitation sample per date (Bernoulli occurrence times a gamma amount, shifted by `threshold`). It runs the model once per date and, with `ensemble_size` larger than 1, draws one independent sample per member from the same parameters. Seed NumPy's global random state (`np.random.seed`) before downscaling to get reproducible members. Plot the result with `python plot_run.py deepesd_bg deepesd_bg/outputs/predictions/1981.nc <target file> pr deepesd_bg`.
 
 ## Monitoring the training
 

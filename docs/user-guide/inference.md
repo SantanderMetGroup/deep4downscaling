@@ -10,7 +10,8 @@ The downscaler loads a checkpoint of the run, reads the predictors, applies the 
 and normalizers stored in the checkpoint, runs the model in batches of dates, maps the
 output back to physical units and writes NetCDF files to `id_dir/outputs/predictions/`.
 
-Ready-to-copy recipes are in `recipes/<MODEL>/inference.yaml`.
+Ready-to-copy recipes are in `recipes/<MODEL>/inference.yaml`, one per model: it is written
+for the first training recipe of the folder, and `run_ID` and `model_file` select another.
 
 ## Complete example
 
@@ -25,7 +26,7 @@ input_data:
   load_in_memory: true
 
 ensemble_size: 1
-model_file: DeepESD_Mse_best.pt     # file in id_dir/outputs/models/
+model_file: DEEPESD_MSE_best.pt     # file in id_dir/outputs/models/
 
 saving_info:
   file: DeepESD_1980.nc             # file in id_dir/outputs/predictions/

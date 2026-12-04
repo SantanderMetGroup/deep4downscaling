@@ -93,7 +93,7 @@ dataloader:
 # --- Model, loss and training ---
 model_info:
   saving_params:
-    model_save_name: ResDiff
+    model_save_name: RESDIFF
 
   # Loss.
   # EDM-weighted denoising score matching on the *denoised* prediction D_theta

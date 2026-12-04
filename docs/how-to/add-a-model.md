@@ -160,7 +160,9 @@ d4d_downscaler:              # inference.yaml
 
 ## 4. Recipes, documentation and tests
 
-1. Add `recipes/<MODEL>/train.yaml` and `inference.yaml`, with comments on every key.
+1. Add `recipes/<MODEL>/` with one training recipe per loss (`train_<loss>.yaml`, or
+   `train.yaml` for a single one) and one `inference.yaml`. `run_ID` and `model_save_name`
+   are the same UPPERCASE name. List them in `recipes/README.md`.
 2. Add the model to the folder README, to [Models](../user-guide/models.md) (table and a
    subsection with its main arguments and reference) and to the
    [models API page](../api/deep/models.md).

@@ -91,7 +91,7 @@ dataloader:
 
 model_info:
   saving_params:
-    model_save_name: SongUNet_det_asym
+    model_save_name: SONG_UNET_ASYM
   loss_params:
     name: Asym
     module: deep4downscaling.deep.loss
@@ -166,7 +166,7 @@ Run:
 d4d-train song_unet_det_asym/train.yaml
 ```
 
-**Expected output.** On the first run the gamma distributions of the loss are fitted before training. The log reports the number of samples and model parameters, whether AMP is enabled, and one line per epoch with the training and validation losses. Files under `song_unet_det_asym/outputs/`: `models/SongUNet_det_asym_best.pt` (needed in step 3.2), `aux_files/shape.npy`, `scale.npy`, `loc.npy`, `tracker/` and `logs/train.log`.
+**Expected output.** On the first run the gamma distributions of the loss are fitted before training. The log reports the number of samples and model parameters, whether AMP is enabled, and one line per epoch with the training and validation losses. Files under `song_unet_det_asym/outputs/`: `models/SONG_UNET_ASYM_best.pt` (needed in step 3.2), `aux_files/shape.npy`, `scale.npy`, `loc.npy`, `tracker/` and `logs/train.log`.
 
 To look at the regressor on its own, downscale with its own recipe, `song_unet_det_asym/inference.yaml`:
 
@@ -181,7 +181,7 @@ input_data:
   load_in_memory: true
 
 ensemble_size: 1
-model_file: SongUNet_det_asym_best.pt
+model_file: SONG_UNET_ASYM_best.pt
 
 d4d_downscaler:
   name: SongUNetDetDownscaler
@@ -223,7 +223,7 @@ d4d_pydataset:
   name: ResDiffPyDataset
   module: deep4downscaling.core.pydatasets.pydataset_resdiff
   kwargs:
-    path_regressor: ./song_unet_det_asym/outputs/models/SongUNet_det_asym_best.pt
+    path_regressor: ./song_unet_det_asym/outputs/models/SONG_UNET_ASYM_best.pt
     add_pred_mean: true
     add_context_lowres: true
     standardize_residuals: true
@@ -257,7 +257,7 @@ dataloader:
 
 model_info:
   saving_params:
-    model_save_name: ResDiff
+    model_save_name: RESDIFF
   loss_params:
     name: WeightedDenoisingScoreMatchingLoss
     module: deep4downscaling.deep.loss
@@ -331,7 +331,7 @@ Run:
 d4d-train resdiff/train.yaml
 ```
 
-**Expected output.** On the first run the log reports that the residual stores are being written, then the usual model, sample and epoch lines; later runs report that the residual stores are already available. Files under `resdiff/outputs/`: `aux_files/residuals_training.zarr`, `aux_files/residuals_validation.zarr`, `models/ResDiff_best.pt`, `tracker/losses.csv` and `logs/train.log`.
+**Expected output.** On the first run the log reports that the residual stores are being written, then the usual model, sample and epoch lines; later runs report that the residual stores are already available. Files under `resdiff/outputs/`: `aux_files/residuals_training.zarr`, `aux_files/residuals_validation.zarr`, `models/RESDIFF_best.pt`, `tracker/losses.csv` and `logs/train.log`.
 
 ## 4. Downscale
 
@@ -350,13 +350,13 @@ input_data:
   load_in_memory: true
 
 ensemble_size: 6
-model_file: ResDiff_best.pt
+model_file: RESDIFF_best.pt
 
 d4d_downscaler:
   name: ResDiffDownscaler
   module: deep4downscaling.core.downscalers.downscaler_resdiff
   kwargs:
-    # path_regressor: path/to/SongUNet_det_asym_best.pt   # only if the regressor moved
+    # path_regressor: path/to/SONG_UNET_ASYM_best.pt   # only if the regressor moved
     sampling_params:
       num_steps: 18
       rho: 7.0

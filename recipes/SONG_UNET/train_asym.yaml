@@ -3,7 +3,7 @@
 # id_dir = output_dir/run_ID is the directory holding this recipe. d4d-train
 # writes every output under id_dir/outputs/ (models/, aux_files/,
 # predictions/, tracker/, logs/). Both keys are required.
-run_ID: SONG_UNET_DET_ASYM
+run_ID: SONG_UNET_ASYM
 output_dir: path/to/your/project        # parent folder of the run directory
 overwrite: true
 
@@ -103,7 +103,7 @@ dataloader:
 model_info:
 
   saving_params:
-    model_save_name: SongUNet_det_asym
+    model_save_name: SONG_UNET_ASYM
     save_every_n_epochs: 50   # periodic checkpoint in addition to the best one
 
   # Loss.
@@ -123,7 +123,7 @@ model_info:
       ref_path: path_to_your_y_file.zarr   # same Zarr store as the predictands
       var: pr
       type: full
-      asym_path: path/to/your/project/SONG_UNET_DET_ASYM/outputs/aux_files/  # cache of the fitted Gamma parameters
+      asym_path: path/to/your/project/SONG_UNET_ASYM/outputs/aux_files/  # cache of the fitted Gamma parameters
       asym_weight: 1.0
       cdf_pow: 2.0
       threshold: 1.0   # mm/day, standard wet-day definition

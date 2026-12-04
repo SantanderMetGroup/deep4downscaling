@@ -1,0 +1,31 @@
+# Downscale with the generator trained by train.yaml.
+# Run it from the run directory: d4d-downscale inference.yaml
+# Every key is described in docs/user-guide/inference.md.
+
+# Same run directory as the training: run_ID and output_dir of its recipe.
+run_ID: CGAN
+output_dir: path/to/your/project        # parent folder of the run directory
+
+input_data:
+  paths:
+  - path_to_your_x_file_1.zarr
+  - path_to_your_x_file_2.zarr
+  - '...'
+  years: [1980]
+  load_in_memory: true
+
+# The generator is deterministic: one member.
+ensemble_size: 1
+
+model_file: CGAN_best.pt # read from id_dir/outputs/models/; or a later one, e.g. CGAN_epoch500.pt
+
+saving_info:
+  file: 1980.nc                         # saved at id_dir/outputs/predictions/
+  # Optional. With a template the file takes its grid and its NaN gridpoints;
+  # without it the grid is rebuilt from the checkpoint.
+  template: path_to_your_template.nc
+  # formatting:
+  #   name: cordex_ml
+  #   kwargs:
+  #     attributes_dict:
+  #       project_id: ...

@@ -1,0 +1,101 @@
+# DeepESD trained with the mean squared error: the simplest deterministic model.
+# Run it from the run directory: d4d-train train_mse.yaml
+# The keys shared by every recipe (run directory, data, tracker, hardware) are
+# described in recipes/README.md and in the user guide.
+
+# --- General ---
+# id_dir = output_dir/run_ID is the run directory; every output goes to
+# id_dir/outputs/. Both keys are required.
+run_ID: DEEPESD_MSE
+output_dir: path/to/your/project        # parent folder of the run directory
+overwrite: true # train from scratch even if the run directory has a model
+
+
+# --- Training data (Zarr stores written by d4d-create) ---
+data:
+  load_in_memory: true # faster training when the data fit in RAM
+  training_period: [1961, 1962, 1963, 1964, 1965, 1966, 1968, 1969, 1970, 1971, 1972, 1973, 1974, 1976, 1977, 1978, 1979, 2080, 2081, 2082, 2083, 2084, 2085, 2086, 2088, 2089, 2090, 2091, 2092, 2093, 2094, 2096, 2097, 2098, 2099]
+  validation_period: [1967, 1975, 2087, 2095]
+
+  predictors:
+    paths:
+    - path_to_your_x_file_1.zarr
+    - path_to_your_x_file_2.zarr
+    - '...'
+    variables:       # null: every variable of the stores
+    normalizer:
+      path_reference: path_to_your_x_file_1.zarr
+      default: mean_std
+    transform_to_2D: true
+
+  predictands:
+    paths:
+    - path_to_your_y_file_1.zarr
+    - path_to_your_y_file_2.zarr
+    - '...'
+    variables:
+    - tasmax
+    # mean_std for temperature-like variables; std (no mean removal) for pr.
+    normalizer:
+      path_reference: path_to_your_y_file_1.zarr
+      default: mean_std
+      # pr: std
+
+
+# --- Data loader ---
+dataloader:
+  batch_size: 64
+  shuffle: true
+  num_workers: 0
+
+
+# --- Hardware (optional) ---
+# More than one GPU trains with DistributedDataParallel; batch_size is then the
+# batch of each GPU. See docs/how-to/multi-gpu.md and recipes/launch_ddp.sbatch.
+hardware:
+  num_nodes: 1
+  gpus_per_node: 1
+
+
+# --- Model, loss and training ---
+model_info:
+  saving_params:
+    model_save_name: DEEPESD_MSE
+    # save_every_n_epochs: 50               # checkpoints besides the best one
+    # resume_checkpoint: DEEPESD_MSE_epoch50.pt  # see docs/how-to/resume-training.md
+  loss_params:
+    name: MseLoss
+    module: deep4downscaling.deep.loss
+    kwargs:
+      ignore_nans: true
+  model_params:
+    name: DeepESD
+    module: deep4downscaling.deep.models.cnn.deepesd
+    kwargs:
+      x_shape: [15, 16, 16]   # (C, H, W) of the predictors, from d4d-inspect
+      y_shape: [1, 128, 128]  # (V, H, W) of the predictands, from d4d-inspect
+      filters: [50, 25, 10]
+      kernel_size: 3
+  training_params:
+    num_epochs: 1000
+    patience_early_stopping: 30
+    optimizer_params:
+      lr: 0.0001
+
+
+# --- Tracker (optional) ---
+# Figures and CSV files in id_dir/outputs/tracker/: the losses of every epoch
+# and, every n epochs, metrics and maps of a few validation dates. Every option
+# is described in docs/user-guide/tracker.md.
+tracker:
+  compute_diagnostics_every_n_epochs: 10
+  metrics:
+    default:
+      - [Mean, bias]                                # bias of the time mean
+      - {diagnostic: bias, index: Mean, abs: true}  # mean absolute bias
+      - rmse
+  maps:
+    num_dates: 3
+    seed: 42
+    diff: true
+    cmap: YlGnBu

@@ -103,7 +103,7 @@ dataloader:
 
 model_info:
   saving_params:
-    model_save_name: DeepESD_Mse_DDP
+    model_save_name: DEEPESD_MSE_DDP
   loss_params:
     name: MseLoss
     module: deep4downscaling.deep.loss
@@ -190,7 +190,7 @@ with `num_nodes: 1` and `gpus_per_node: 4` in the recipe.
 2026-01-01 10:00:25 | INFO     | deep4downscaling.core.trainers.trainer | [10:00:25] Epoch 0000 | Step        114 | Time:  3.90s | LR: 8.00e-04 | Train Loss: 0.41234 | Val Loss: 0.35678 | model saved (best)
 ```
 
-`Step` counts optimizer steps, which are fewer per epoch than in a single-GPU run because each step consumes the effective batch. The files under `deepesd_ddp/outputs/` are the same as in a single-GPU run: `models/DeepESD_Mse_DDP_best.pt`, `tracker/` and `logs/train.log`.
+`Step` counts optimizer steps, which are fewer per epoch than in a single-GPU run because each step consumes the effective batch. The files under `deepesd_ddp/outputs/` are the same as in a single-GPU run: `models/DEEPESD_MSE_DDP_best.pt`, `tracker/` and `logs/train.log`.
 
 ### 3.3 Check a small configuration first
 
@@ -228,7 +228,7 @@ input_data:
   load_in_memory: true
 
 ensemble_size: 1
-model_file: DeepESD_Mse_DDP_best.pt
+model_file: DEEPESD_MSE_DDP_best.pt
 
 saving_info:
   file: 1981.nc

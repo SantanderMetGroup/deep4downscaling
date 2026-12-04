@@ -14,7 +14,7 @@ This tutorial computes gradient-based input attributions (saliency maps) for the
 
 - **Installation.** `deep4downscaling` installed as described in the [installation guide](https://deep4downscaling.readthedocs.io/en/latest/getting-started/installation/), plus `matplotlib` for the analysis.
 - **Data.** The CORDEX-ML-Bench Alps domain and the Zarr stores of the [DeepESD tutorial](deepesd.md#1-create-the-datasets).
-- **A trained deterministic model.** The `deepesd_mse` run of the DeepESD tutorial (`deepesd_mse/outputs/models/DeepESD_Mse_best.pt`).
+- **A trained deterministic model.** The `deepesd_mse` run of the DeepESD tutorial (`deepesd_mse/outputs/models/DEEPESD_MSE_best.pt`).
 - **Hardware.** A GPU or a CPU. One backward pass per batch of dates is needed, so the cost is similar to downscaling.
 
 ## Data
@@ -62,7 +62,7 @@ Train `deepesd_mse` as in [step 3 of the DeepESD tutorial](deepesd.md#3-train):
 d4d-train deepesd_mse/train.yaml
 ```
 
-**Expected output.** `deepesd_mse/outputs/models/DeepESD_Mse_best.pt`. The explainer reads the model, the normalization statistics and the grid from this checkpoint.
+**Expected output.** `deepesd_mse/outputs/models/DEEPESD_MSE_best.pt`. The explainer reads the model, the normalization statistics and the grid from this checkpoint.
 
 ## 4. Downscale
 
@@ -98,7 +98,7 @@ input_data:
   years: [1981]
   load_in_memory: true
 
-model_file: DeepESD_Mse_best.pt
+model_file: DEEPESD_MSE_best.pt
 
 saving_info:
   file: xai_tasmax_1981_perfect.nc
@@ -153,7 +153,7 @@ from deep4downscaling.core.explainers.explainer import Explainer
 explainer = Explainer(
     id_dir="deepesd_mse",
     input_data={"paths": ["./datasets/predictors_1981-2000.zarr"], "years": [1981]},
-    model_file="DeepESD_Mse_best.pt",
+    model_file="DEEPESD_MSE_best.pt",
     saving_info={"file": "xai_tasmax_1981_point.nc"},
 )
 ds = explainer.explain(target_var="tasmax", target_region={"type": "point", "i": 64, "j": 64})
@@ -243,7 +243,7 @@ The explanation step does not train. The model explained here was trained with t
 ## Next steps
 
 - [DeepESD](deepesd.md): train the model explained here, and the Bernoulli-gamma variant (which cannot be explained with gradients of its outputs).
-- [ResDiff](resdiff.md): trains the deterministic SongUNet, which you can explain with `ExplainerSongUNetDet` (see `recipes/SONG_UNET_DET_ASYM/explain.yaml`).
+- [ResDiff](resdiff.md): trains the deterministic SongUNet, which you can explain with `ExplainerSongUNetDet` (see `recipes/SONG_UNET/explain.yaml`).
 - [DeepESD with anemoi-datasets](deepesd_anemoi.md) and [DeepESD on multiple GPUs](deepesd_multi_gpu.md).
 - [CPMGEM](cpmgem.md): score-based diffusion for precipitation.
 - Documentation: <https://deep4downscaling.readthedocs.io/en/latest/>.

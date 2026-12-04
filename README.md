@@ -12,17 +12,18 @@
 
 `deep4downscaling` is a command-line library for deep learning statistical downscaling in
 production settings. Every step is driven by a YAML recipe: raw NetCDF files are turned into
-AI-ready Zarr datasets, models (CNNs, U-Nets and diffusion models) are
+AI-ready Zarr datasets, models (CNNs, vision transformers, U-Nets, conditional GANs and
+diffusion models) are
 trained on those datasets, the trained models downscale new inputs to NetCDF, and gradient
 input attribution shows which predictors a model relies on. Training is monitored with a
 built-in file-based tracker that writes loss curves, validation metrics and sample maps to
 the run directory, so no tracking server is needed.
 
-`deep4downscaling` is the production counterpart of
-[deep4downscaling](https://github.com/SantanderMetGroup/deep4downscaling), which provides the
-building blocks (data preprocessing, architectures, losses, evaluation) for developing
-downscaling models in Python. `deep4downscaling` packages those ideas into a reproducible,
-recipe-driven workflow that scales from a laptop to multi-GPU HPC jobs.
+Version 2 is the former `deep4production` under the `deep4downscaling` name, with the
+models, losses and explainability methods kept from version 1. The same recipes scale from a
+laptop to multi-GPU HPC jobs. The
+[migration guide](https://deep4downscaling.readthedocs.io/en/latest/migration/) lists what
+changed for users of either library.
 
 **Documentation:** [deep4downscaling.readthedocs.io](https://deep4downscaling.readthedocs.io/en/latest/) (or build locally with `mkdocs serve`)
 
