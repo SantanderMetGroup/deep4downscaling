@@ -43,11 +43,12 @@ ______________________________________________________________________
 
 ### Continuous Ranked Probability Score (`crps.py`)
 
-Ensemble scoring rules evaluated in both the spatial and spectral domains.
+Ensemble scoring rules, evaluated pointwise and, optionally, in the spectral domain. Both expect the ensemble as one tensor of shape `(B, M, V, GP)` (M members on the second dimension, M >= 1) and a target of shape `(B, V, GP)`. After every call, `last_components` holds the terms of the loss as detached 0-d tensors.
 
 | Class | Description |
 |---|---|
-| `CRPSSpectralLoss` | Fair CRPS over the spatial field plus a spectral CRPS term computed via 2-D FFT. The spectral term can be optionally low-pass filtered at a given spatial resolution. Accepts a list of ensemble members as `output`. |
+| `CRPSLoss` | Fair CRPS of the ensemble. Supports NaN masking. `last_components`: `accuracy`, `spread`. |
+| `CRPSSpectralLoss` | Fair CRPS over the field plus `lambda_spectral` times the fair CRPS of its 2-D FFT (Nordhagen et al. 2025). The gridpoints are reshaped to `(H_shape, W_shape)`; the spectral term can be low-pass filtered at a given spatial resolution. NaN masking applies to the field term only. `last_components`: `field_accuracy`, `field_spread`, `spectral_accuracy`, `spectral_spread`. |
 
 ______________________________________________________________________
 

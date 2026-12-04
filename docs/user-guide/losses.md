@@ -28,7 +28,8 @@ are left out.
 | `Asym` | `mean(abs(y - y_hat)) + asym_weight * mean(F(y)^cdf_pow * max(0, y - y_hat))`, `F` a Gamma CDF fitted per gridpoint | same shape as the target, one variable | Precipitation, penalizing underestimation of extremes |
 | `NLLGaussianLoss` | `mean(0.5 * exp(-log_var) * (y - mean)^2 + 0.5 * log_var)` | `(B, V, 2, GP)`: mean, log-variance | Probabilistic temperature-like targets |
 | `NLLBerGammaLoss` | Bernoulli NLL of occurrence plus Gamma NLL of the amount on wet gridpoints | `(B, 1, 3, GP)`: `p`, log-shape, log-scale | Probabilistic precipitation |
-| `CRPSSpectralLoss` | fair CRPS of the ensemble + `lambda_spectral` * CRPS of the 2-D FFT coefficients | ensemble members (list or tensor) | Ensemble generators |
+| `CRPSLoss` | fair CRPS of the ensemble, `mean(1/M sum_i abs(y - x_i)^beta - 1/(2M(M-1)) sum_i sum_j abs(x_i - x_j)^beta)` | `(B, M, V, GP)`: M ensemble members | Ensemble generators |
+| `CRPSSpectralLoss` | `CRPSLoss` of the field + `lambda_spectral` * fair CRPS of its 2-D FFT coefficients | `(B, M, V, GP)`: M ensemble members | Ensemble generators that should keep the spatial structure |
 | `WeightedDenoisingScoreMatchingLoss` | `mean(lambda(sigma) * (D_theta - y)^2)`, `lambda = (sigma_data^2 + sigma^2) / (sigma_data * sigma)^2` | denoised prediction of `EDMPrecond` | ResDiff (EDM diffusion) |
 | `BinaryCrossEntropyLoss` | BCE with logits of `y >= threshold` | logits | Precipitation occurrence |
 | `BernoulliFocalLoss` | `mean(-alpha_t * (1 - p_t)^gamma * log(p_t))` on `y >= threshold` | logits | Occurrence with strong class imbalance |
@@ -44,7 +45,8 @@ are left out.
 | `Asym` | `ref_path` (`.zarr` or `.nc`), `var`, `ignore_nans`, `asym_path`, `type` (`full` or `per_year`, default `full`), `asym_weight` (1.0), `cdf_pow` (2.0), `threshold` (1.0), `appendix` (none) |
 | `NLLGaussianLoss` | `ignore_nans` (required) |
 | `NLLBerGammaLoss` | `ignore_nans` (required), `threshold` (none; in normalized units when the predictand has a normalizer) |
-| `CRPSSpectralLoss` | `ignore_nans`, `H_shape`, `W_shape`, `beta` (1), `lambda_spectral` (0.1), `spatial_resolution` (none) |
+| `CRPSLoss` | `ignore_nans` (required), `beta` (1) |
+| `CRPSSpectralLoss` | `ignore_nans` (required), `H_shape`, `W_shape`, `beta` (1), `lambda_spectral` (0.1), `spatial_resolution` (none, in km) |
 | `WeightedDenoisingScoreMatchingLoss` | `ignore_nans` (false), `sigma_data` (0.5) |
 | `BinaryCrossEntropyLoss` | `threshold` (number or one per channel, required), `ignore_nans` (false) |
 | `BernoulliFocalLoss` | `gamma` (2.0), `alpha` (0.25), `threshold` (1.0), `ignore_nans` (false) |
@@ -120,6 +122,52 @@ and at inference the sampled amount is not shifted either.
 
 `WeightedMseLoss` with fixed weights, or `DWAWeightedMseLoss`, whose weights are updated by
 `on_epoch_end()`; the base training loop calls it once per epoch.
+
+### Ensembles (CRPS)
+
+```yaml
+loss_params:
+  name: CRPSSpectralLoss
+  module: deep4downscaling.deep.loss
+  kwargs:
+    ignore_nans: true
+    H_shape: 128            # len(lat) for gridpoints stacked as (lat, lon)
+    W_shape: 128            # len(lon)
+    beta: 1
+    lambda_spectral: 0.1
+    spatial_resolution: 12  # km; omit for no low-pass filter
+```
+
+`CRPSLoss` and `CRPSSpectralLoss` score an ensemble of M predictions. The ensemble is one
+tensor of shape `(B, M, V, GP)`, with the members on the second dimension, and the target
+is `(B, V, GP)`. B, V and GP must be the same in both; any other layout raises
+`ValueError`. With M = 1 the spread term is zero and the loss is `mean(abs(y - x)^beta)`;
+the spread term needs M >= 2. They are meant for the ensemble trainer, `EnsembleTrainer`
+(`deep4downscaling.core.trainers.trainer_ensemble`).
+
+The losses use the fair CRPS: the spread term is divided by `2M(M-1)` instead of `2M^2`,
+so its expected value does not depend on the number of members.
+
+`CRPSSpectralLoss` adds, following Nordhagen et al. (2025), the fair CRPS of the 2-D real
+FFT of each field, weighted by `lambda_spectral`. The GP gridpoints are reshaped to
+`(H_shape, W_shape)` in row-major order, so `H_shape * W_shape` must equal GP and the order
+must match the one used to flatten the predictand. In the spectral term NaNs are replaced by
+zero (`ignore_nans` only affects the field term) and the fields are cast to float32 before
+the FFT. With `spatial_resolution` (grid spacing in km), the Fourier coefficients beyond the
+Nyquist wavenumber `2 * pi / (2 * spatial_resolution)` are set to zero.
+
+After every call the loss stores its terms in `last_components`, a dictionary of detached
+0-d tensors on the device of the data:
+
+| Class | Keys |
+| --- | --- |
+| `CRPSLoss` | `accuracy` (mean of the first term), `spread` (mean of the second term) |
+| `CRPSSpectralLoss` | `field_accuracy`, `field_spread`, `spectral_accuracy`, `spectral_spread` |
+
+Up to rounding, the loss equals `accuracy - spread` (for `CRPSSpectralLoss`,
+`field_accuracy - field_spread + lambda_spectral * (spectral_accuracy - spectral_spread)`).
+Because the values stay on the device, a trainer can add them up over an epoch and convert
+them to numbers once, instead of synchronizing with the GPU at every batch.
 
 ## Adding a loss
 

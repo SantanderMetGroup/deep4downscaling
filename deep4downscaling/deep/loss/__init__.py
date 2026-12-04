@@ -8,7 +8,7 @@ Submodules
 standard : MaeLoss, MseLoss, QuantisedMSELoss, WeightedMseLoss, DWAWeightedMseLoss
 nll : NLLGaussianLoss, NLLBerGammaLoss
 asym : Asym
-crps : CRPSSpectralLoss
+crps : CRPSLoss, CRPSSpectralLoss
 diffusion : WeightedDenoisingScoreMatchingLoss
 classification : BinaryCrossEntropyLoss, BernoulliFocalLoss
 
@@ -23,7 +23,7 @@ from deep4downscaling.deep.loss.classification import (
     BernoulliFocalLoss,
     BinaryCrossEntropyLoss,
 )
-from deep4downscaling.deep.loss.crps import CRPSSpectralLoss
+from deep4downscaling.deep.loss.crps import CRPSLoss, CRPSSpectralLoss
 from deep4downscaling.deep.loss.diffusion import WeightedDenoisingScoreMatchingLoss
 from deep4downscaling.deep.loss.nll import NLLBerGammaLoss, NLLGaussianLoss
 from deep4downscaling.deep.loss.standard import (
@@ -43,6 +43,7 @@ __all__ = [
     "NLLGaussianLoss",
     "NLLBerGammaLoss",
     "Asym",
+    "CRPSLoss",
     "CRPSSpectralLoss",
     "WeightedDenoisingScoreMatchingLoss",
     "BinaryCrossEntropyLoss",
