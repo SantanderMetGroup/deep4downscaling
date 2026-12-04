@@ -15,6 +15,8 @@ import xarray as xr
 import yaml
 
 _PKG = "deep4downscaling"
+# Name of the package before it became deep4downscaling v2.
+_OLD_PKG = "deep4production"
 
 # Modules renamed in the clean-up of the public API (old path -> new path).
 _LEGACY_MODULES = {
@@ -50,6 +52,12 @@ _REMOVED_RECIPE_KEYS = {
         "deep4downscaling does not convert units."
     ),
 }
+# Recipe keys of deep4production: an old key would be ignored without notice
+# (the recipe would run with the default class), so it is rejected instead.
+_REMOVED_RECIPE_KEYS.update({
+    f"d4p_{block}": f"The 'd4p_{block}' recipe key was renamed to 'd4d_{block}'."
+    for block in ("trainer", "pydataset", "downscaler", "explainer")
+})
 
 
 def get_func_from_string(
@@ -102,10 +110,14 @@ def _resolve_legacy_name(module_string: str, func_string: str) -> tuple[str, str
     -----
     Old names keep working so that existing recipes and checkpoints, which store
     the module and class of the model, can still be used. A ``FutureWarning``
-    is raised when an old name is found.
+    is raised when an old name is found. Module paths of the former package
+    name (``deep4production``) are translated first.
     """
-    new_module = _LEGACY_MODULES.get(module_string, module_string)
-    new_name = _LEGACY_NAMES.get((module_string, func_string), func_string)
+    new_module = module_string
+    if new_module == _OLD_PKG or new_module.startswith(f"{_OLD_PKG}."):
+        new_module = _PKG + new_module[len(_OLD_PKG):]
+    new_name = _LEGACY_NAMES.get((new_module, func_string), func_string)
+    new_module = _LEGACY_MODULES.get(new_module, new_module)
     if (new_module, new_name) != (module_string, func_string):
         warnings.warn(
             f"'{module_string}.{func_string}' was renamed to "
@@ -152,8 +164,9 @@ def check_removed_keys(config: dict) -> None:
     Raises
     ------
     ValueError
-        If a removed key (``graph`` or ``unit_conversion``) has a non-empty
-        value. The message says why the key was removed.
+        If a removed key (``graph``, ``unit_conversion`` or one of the
+        ``d4p_*`` keys of deep4production) has a non-empty value. The message
+        says why the key was removed or what its new name is.
 
     Notes
     -----

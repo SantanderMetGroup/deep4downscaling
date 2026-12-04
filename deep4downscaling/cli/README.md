@@ -10,6 +10,6 @@ This folder contains the console scripts of `deep4downscaling`, registered in `p
 - `downscale.py` (`d4d-downscale recipe.yaml`): downscales new input data with a trained model of the run directory `output_dir/run_ID` and writes the predictions under `outputs/predictions/` (or to the absolute path given in `saving_info`).
 - `explain.py` (`d4d-explain recipe.yaml`): computes gradient-based input attribution maps of a trained model of the run directory `output_dir/run_ID` and writes them to `outputs/xai/` (or to the absolute path given in `saving_info.file`).
 
-`d4d-train`, `d4d-downscale` and `d4d-explain` reject a recipe in which a removed top-level key (`graph` or `unit_conversion`) has a non-empty value: they raise `ValueError` right after reading the recipe (`deep4downscaling.utils.general.check_removed_keys`). An absent or empty key is accepted.
+`d4d-train`, `d4d-downscale` and `d4d-explain` reject a recipe in which a removed top-level key (`graph`, `unit_conversion` or one of the `d4p_*` keys of deep4production, now `d4d_*`) has a non-empty value: they raise `ValueError` right after reading the recipe (`deep4downscaling.utils.general.check_removed_keys`). An absent or empty key is accepted.
 
 The layout of a run directory is defined in `deep4downscaling/utils/paths.py`.
