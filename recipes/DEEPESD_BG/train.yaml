@@ -31,7 +31,6 @@ data:
     variables:
     - pr
     normalizer:      # none: the Bernoulli-Gamma NLL is defined on raw (mm/day) precipitation
-    transform_to_2D: true
 
 
 # --- Data loader ---

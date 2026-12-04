@@ -160,6 +160,12 @@ class ResDiffPyDataset(PyDataset):
             normalize_on_cpu=normalize_on_cpu,
         )
 
+        if self.H_y is None or self.W_y is None:
+            raise ValueError(
+                "ResDiff needs a predictand on a regular grid: the regressor "
+                "and the diffusion model are image backbones."
+            )
+
         self.load_in_memory = load_in_memory
         self.add_pred_mean = add_pred_mean
         self.add_context_lowres = add_context_lowres
@@ -207,8 +213,8 @@ class ResDiffPyDataset(PyDataset):
         self.residual_mean = res_mean
         self.residual_std = res_std
         if self.standardize_residuals:
-            # (C, 1, 1) for 2D fields, (C, 1) for flattened grids.
-            bshape = (n_y, 1, 1) if self.transform_to_2D_y else (n_y, 1)
+            # (C, 1, 1): the residuals are images, (C, H_y, W_y).
+            bshape = (n_y, 1, 1)
             self._res_mean_t = from_numpy(res_mean.reshape(bshape))
             self._res_std_t = from_numpy(res_std.reshape(bshape))
 
@@ -243,7 +249,7 @@ class ResDiffPyDataset(PyDataset):
         Returns
         -------
         torch.Tensor
-            Regression residual, (C_y, H_y, W_y) or (C_y, G_y); standardized
+            Regression residual, (C_y, H_y, W_y); standardized
             when ``standardize_residuals`` is set.
 
         torch.Tensor or None
@@ -251,7 +257,7 @@ class ResDiffPyDataset(PyDataset):
             None if ``add_context_lowres`` is False.
 
         torch.Tensor or None
-            Regressor prediction, (C_y, H_y, W_y) or (C_y, G_y), or None if
+            Regressor prediction, (C_y, H_y, W_y), or None if
             ``add_pred_mean`` is False.
         """
         target_date = self.target_dates[idx]
@@ -261,8 +267,8 @@ class ResDiffPyDataset(PyDataset):
         r_raw = from_numpy(self.data["r"][i][j].astype(np.float32))  # (2*C, G)
 
         residual = r_raw[:num_vars]
-        if self.transform_to_2D_y:
-            residual = residual.reshape(num_vars, self.H_y, self.W_y)
+        # (C, G) -> (C, H, W): the diffusion model is an image backbone.
+        residual = residual.reshape(num_vars, self.H_y, self.W_y)
 
         # Unit variance for EDM sigma_data=1. Only the diffused residual is
         # standardized (inverted in downscaler_resdiff); c_high stays in the
@@ -273,8 +279,7 @@ class ResDiffPyDataset(PyDataset):
         c_high = None
         if self.add_pred_mean:
             c_high = r_raw[num_vars:]
-            if self.transform_to_2D_y:
-                c_high = c_high.reshape(num_vars, self.H_y, self.W_y)
+            c_high = c_high.reshape(num_vars, self.H_y, self.W_y)
 
         # Normalized here for multi-source runs, otherwise by the trainer on GPU.
         c_low = None
@@ -691,7 +696,7 @@ class ResDiffPyDataset(PyDataset):
                 self.idx_vars_y,
                 self.sample_map_y,
                 ops=self._ops_y,
-                transform_to_2D=self.transform_to_2D_y,
+                transform_to_2D=True,
                 H=self.H_y,
                 W=self.W_y,
             ).unsqueeze(0)
@@ -706,7 +711,7 @@ class ResDiffPyDataset(PyDataset):
                     self.idx_vars_f,
                     self.sample_map_y,
                     ops=self._ops_f,
-                    transform_to_2D=self.transform_to_2D_y,
+                    transform_to_2D=True,
                     H=self.H_y,
                     W=self.W_y,
                 ).unsqueeze(0)

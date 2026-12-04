@@ -427,10 +427,7 @@ class Trainer:
         self.metadata_dict["lats_y"], self.metadata_dict["lons_y"] = (
             pydataset.get_coords()
         )
-        (
-            self.metadata_dict["transform_to_2D_x"],
-            self.metadata_dict["transform_to_2D_y"],
-        ) = pydataset.get_transform2D()
+        self.metadata_dict["transform_to_2D_x"] = pydataset.get_transform2D()
         (
             self.metadata_dict["H_x"],
             self.metadata_dict["W_x"],
@@ -1613,7 +1610,10 @@ class Trainer:
         Returns
         -------
         tuple[torch.Tensor, torch.Tensor, torch.Tensor | None]
-            Normalized ``(x, y, f)``, with ``f`` None without forcings.
+            Normalized ``(x, y, f)``, with ``f`` None without forcings. ``y``
+            and ``f`` are images, (B, C, H_y, W_y): SongUNet is an image
+            backbone. These trainers flatten prediction and target to
+            (B, C, GP) before the loss.
 
         Notes
         -----
@@ -1625,10 +1625,38 @@ class Trainer:
         y = self._to_device(y, device)
         if not torch.is_tensor(f):
             x, y, _ = self._normalize_inputs(x=x, y=y)
-            return x, y, None
+            return x, self._predictand_to_grid(y), None
         f = self._to_device(f, device)
         x, y, f = self._normalize_inputs(x=x, y=y, f=f)
-        return x, y, f
+        return x, self._predictand_to_grid(y), self._predictand_to_grid(f)
+
+    def _predictand_to_grid(self, tensor: torch.Tensor) -> torch.Tensor:
+        """
+        Reshape a flat predictand or forcing batch to the predictand grid.
+
+        Parameters
+        ----------
+        tensor : torch.Tensor
+            Batch of shape (B, C, GP).
+
+        Returns
+        -------
+        torch.Tensor
+            View of shape (B, C, H_y, W_y).
+
+        Raises
+        ------
+        ValueError
+            If the predictand is not on a regular grid.
+        """
+        H_y = self.metadata_dict.get("H_y")
+        W_y = self.metadata_dict.get("W_y")
+        if H_y is None or W_y is None:
+            raise ValueError(
+                f"{type(self).__name__} needs a predictand on a regular grid: "
+                "the model is an image backbone."
+            )
+        return tensor.unflatten(dim=-1, sizes=(H_y, W_y))
 
     # Training-loop helpers
 

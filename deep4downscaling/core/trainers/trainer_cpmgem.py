@@ -231,7 +231,11 @@ class CPMGEMTrainer(Trainer):
         t_label = t * 999.0
         with self._amp_ctx():
             eps_pred = model(x=y_t, t=t_label, cond_low=x, cond_high=f)
-            loss = loss_function(target=eps, output=eps_pred)
+            # (B, C, H, W) -> (B, C, GP)
+            loss = loss_function(
+                target=eps.flatten(start_dim=2),
+                output=eps_pred.flatten(start_dim=2),
+            )
 
         if is_this_training:
             self._backward(loss)

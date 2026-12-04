@@ -31,7 +31,6 @@ data:
     variables:
     - pr   # example
     # No normalizer/operator: the Asym loss fits Gamma CDFs on raw precipitation.
-    transform_to_2D: true
 
 
 # --- Data loader ---

@@ -231,7 +231,6 @@ data:
     normalizer:
       path_reference: ./datasets/predictands_1961-1980.zarr
       default: mean_std
-    transform_to_2D: true
 
 # --- Data loader ---
 dataloader:
@@ -282,7 +281,7 @@ Important keys:
 - `data.training_period`, `data.validation_period`: years to use. Samples are the dates present in both the predictor and the predictand stores.
 - `predictors.paths`, `predictands.paths`: lists of stores concatenated along time. If two stores contain the same date, the first one wins.
 - `normalizer`: statistics are read from `path_reference`; `default` applies to every variable, and per-variable entries override it (for example `q_850: std`). Available methods are `none`, `mean_std`, `std`, `max` and `minmax_neg1_1`. Use `mean_std` for temperature and `std` for precipitation when you train with a regression loss.
-- `transform_to_2D`: reshapes the gridpoints into `[height, width]` images, as required by convolutional models.
+- `transform_to_2D`: reshapes the gridpoints of the predictors into `[height, width]` images, as required by convolutional models. Predictands do not take this key.
 - `model_params.kwargs`: passed to the model constructor. DeepESD has three convolutional layers (`filters`) followed by a fully connected layer that maps the feature maps to every predictand gridpoint.
 - `loss_params`: the loss class and its keyword arguments. `ignore_nans` excludes missing predictand values from the loss.
 - `patience_early_stopping`: stops training after this many epochs without improvement of the validation loss. The best checkpoint, `DeepESD_Mse_best.pt`, is written every time the validation loss improves, with or without this key.
@@ -514,7 +513,6 @@ run_ID: deepesd_bg
       - ./datasets/predictands_1961-1980.zarr
     variables: [pr]
     normalizer:               # empty: the loss is defined on raw precipitation
-    transform_to_2D: true
 # ...
 model_info:
   saving_params:

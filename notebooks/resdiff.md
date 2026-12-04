@@ -82,8 +82,7 @@ data:
   predictands:
     paths:
       - ./datasets/predictands_1961-1980.zarr
-    variables: [pr]
-    transform_to_2D: true      # no normalizer: the asymmetric loss works on raw pr
+    variables: [pr]            # no normalizer: the asymmetric loss works on raw pr
 
 dataloader:
   batch_size: 32
@@ -250,7 +249,6 @@ data:
     paths:
       - ./datasets/predictands_1961-1980.zarr
     variables: [pr]
-    transform_to_2D: true
 
 dataloader:
   batch_size: 16

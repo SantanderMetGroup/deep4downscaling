@@ -295,7 +295,7 @@ class Explainer(Downscaler):
         Returns
         -------
         torch.Tensor
-            (B, C_y, ...) model output in normalised space.
+            (B, C_y, G_y) model output in normalised space.
         """
         f = self._stack_to_device(
             [self._preprocess_forcing_date(d) for d in batch_dates]
@@ -417,7 +417,7 @@ class Explainer(Downscaler):
             Index of the target variable in ``self.vars_y``.
 
         region_mask : torch.Tensor
-            (*spatial_y) float mask of the gridpoints ``S`` is reduced over.
+            (G_y,) float mask of the gridpoints ``S`` is reduced over.
 
         n_region : int
             Number of gridpoints selected by ``region_mask``.
@@ -444,7 +444,7 @@ class Explainer(Downscaler):
         )  # (B, C_x, ...)
         grad_leaf, x_model = self._select_gradient_leaf(inp, input_space)
 
-        out = self._attribution_forward(x_model, batch_dates)  # (B, C_y, *spatial_y)
+        out = self._attribution_forward(x_model, batch_dates)  # (B, C_y, G_y)
 
         # Physical units make models with different y-normalizers comparable.
         # inverse_transform is affine and out of place, so it stays differentiable.
@@ -458,7 +458,7 @@ class Explainer(Downscaler):
                     target_name,
                 )
 
-        sel = out[:, c]  # (B, *spatial_y)
+        sel = out[:, c]  # (B, G_y)
         masked = sel * region_mask
         per_sample = masked.flatten(start_dim=1).sum(dim=1)  # (B,)
         if reduction == "mean":
@@ -586,15 +586,22 @@ class Explainer(Downscaler):
         Returns
         -------
         torch.Tensor
-            (*spatial_y) float32 mask on ``self.device``, intersected with the
+            (G_y,) float32 mask on ``self.device``, intersected with the
             template's valid (non-NaN) mask.
+
+        Notes
+        -----
+        The model output is flat, (B, C_y, G_y). For a gridded predictand the
+        region is selected on the (H_y, W_y) grid and then flattened in
+        row-major order, the order of the gridpoints in the output.
         """
-        spatial = (self.H_y, self.W_y) if self.transform_to_2D_y else (self.G_y,)
+        on_grid = self.H_y is not None and self.W_y is not None
+        spatial = (self.H_y, self.W_y) if on_grid else (self.G_y,)
         valid = self._valid_mask_for(target_var, spatial)
 
         if target_region is None or target_region.get("type", "box") == "all":
             sel = np.ones(spatial, dtype=bool)
-        elif self.transform_to_2D_y:
+        elif on_grid:
             i0, i1, j0, j1 = self._region_to_indices_2d(target_region)
             sel = np.zeros(spatial, dtype=bool)
             sel[i0:i1, j0:j1] = True
@@ -603,7 +610,8 @@ class Explainer(Downscaler):
             sel = np.zeros(spatial, dtype=bool)
             sel[g0:g1] = True
 
-        region = sel & valid
+        # (H_y, W_y) or (G_y,) -> (G_y,)
+        region = (sel & valid).reshape(-1)
         return torch.from_numpy(region.astype(np.float32)).to(self.device)
 
     def _valid_mask_for(self, target_var: str, spatial: tuple[int, ...]) -> np.ndarray:

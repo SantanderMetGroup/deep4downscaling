@@ -12,6 +12,8 @@ import torch
 import torch.nn as nn
 import torch.nn.functional as F
 
+from deep4downscaling.deep.loss.layout import check_layout
+
 
 class BinaryCrossEntropyLoss(nn.Module):
     """
@@ -58,7 +60,7 @@ class BinaryCrossEntropyLoss(nn.Module):
         Parameters
         ----------
         target : torch.Tensor
-            Target data, shape (B, C, H, W) or (B, C, G).
+            Target data, shape (B, V, GP).
 
         output : torch.Tensor
             Logits, same shape as the target.
@@ -71,8 +73,8 @@ class BinaryCrossEntropyLoss(nn.Module):
         Raises
         ------
         ValueError
-            If the shapes of target and output differ, the tensors are not 3-D
-            or 4-D, or the number of per-channel thresholds differs from C.
+            If the shapes of target and output differ, the tensors are not
+            (B, V, GP), or the number of per-channel thresholds differs from V.
         """
         if target.shape != output.shape:
             raise ValueError(
@@ -80,17 +82,8 @@ class BinaryCrossEntropyLoss(nn.Module):
                 f"target={target.shape}, output={output.shape}"
             )
 
-        if target.ndim == 4:
-            B, C, H, W = target.shape
-            # (B, C, H, W) -> (B, C, H*W)
-            target = target.reshape(B, C, -1)
-            output = output.reshape(B, C, -1)
-        elif target.ndim == 3:
-            B, C, G = target.shape
-        else:
-            raise ValueError(
-                f"Unsupported shape {target.shape}. Must be (B,C,G) or (B,C,H,W)."
-            )
+        check_layout(target, "(B, V, GP)", "target")
+        C = target.shape[1]
 
         thr = self._broadcast_threshold(C, target.device)
         target_bin = (target >= thr).float()
@@ -191,7 +184,7 @@ class BernoulliFocalLoss(nn.Module):
         Parameters
         ----------
         target : torch.Tensor
-            Target data, shape (B, C, H, W) or (B, C, G).
+            Target data, shape (B, V, GP).
 
         output : torch.Tensor
             Logits, same shape as the target.
@@ -205,7 +198,7 @@ class BernoulliFocalLoss(nn.Module):
         ------
         ValueError
             If the shapes of target and output differ or the tensors are not
-            3-D or 4-D.
+            (B, V, GP).
         """
         if target.shape != output.shape:
             raise ValueError(
@@ -213,17 +206,7 @@ class BernoulliFocalLoss(nn.Module):
                 f"{output.shape}"
             )
 
-        if target.ndim == 4:
-            B, C, H, W = target.shape
-            # (B, C, H, W) -> (B, C, H*W)
-            target = target.reshape(B, C, -1)
-            output = output.reshape(B, C, -1)
-        elif target.ndim == 3:
-            B, C, G = target.shape
-        else:
-            raise ValueError(
-                f"Unsupported shape {target.shape}. Must be (B,C,G) or (B,C,H,W)"
-            )
+        check_layout(target, "(B, V, GP)", "target")
 
         target_bin = (target >= self.threshold).float()
 

@@ -66,8 +66,8 @@ class MyCNN(nn.Module):
         x = torch.flatten(x, start_dim=1)
         x = self.out(x)
 
-        # (B, C * H * W) -> (B, C, H, W)
-        return x.view(B, *self.y_shape)
+        # (B, V * H * W) -> (B, V, GP): the output of every model is flat
+        return x.view(B, self.y_shape[0], -1)
 ```
 
 Accept `forward(x, f)` (and ignore `f` if the model has no forcing input): the base

@@ -95,7 +95,6 @@ data:
     normalizer:
       path_reference: ./datasets/predictands_1961-1980.zarr
       default: mean_std
-    transform_to_2D: true
 
 dataloader:
   batch_size: 64        # per GPU; the effective batch is 64 x 8

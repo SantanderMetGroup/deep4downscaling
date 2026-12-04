@@ -44,7 +44,6 @@ data:
     normalizer:
       path_reference: path/to/y_1961-1980.zarr
       default: mean_std
-    transform_to_2D: true
 
 dataloader:
   batch_size: 64
@@ -140,7 +139,7 @@ recipe (the tracker reads `data["load_in_memory"]`).
 | `variables` | all | all variables of the first store | Channels to use, in this order |
 | `normalizer` | all | none | Normalization, see [Normalizers](#normalizers) |
 | `operator` | all | none | Element-wise transform before normalization, see [Operators](#operators) |
-| `transform_to_2D` | predictors, predictands | `false` | Reshape `(C, G)` to `(C, H, W)` (regular grids only). Required by the CNN and U-Net models |
+| `transform_to_2D` | predictors | `false` | Reshape `(C, G)` to `(C, H, W)` (regular grids only). Required by the CNN and U-Net models. Predictands have no such key: they are always `(V, GP)` inside the library |
 | `num_lagged` | predictors | `0` | Number of previous days stacked with each input; samples become `(L, C, ...)` with `L = num_lagged + 1` |
 | `format` | all | `auto` | Store reader: `d4d`, `anemoi` or `auto` |
 
@@ -219,7 +218,6 @@ data:
   predictands:
     variables: [pr]
     normalizer: {default: std}
-    transform_to_2D: true
   sources:
     - name: GCM_A
       predictors:

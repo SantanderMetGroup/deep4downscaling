@@ -47,7 +47,7 @@ def from_bergamma_to_pred(
     Parameters
     ----------
     array : np.ndarray
-        Model output of shape ``(B, 3, ...)`` holding, along axis 1, ``p``,
+        Model output of shape ``(B, 1, 3, GP)`` holding, along axis 2, ``p``,
         ``log(shape)`` and ``log(scale)``.
 
     threshold : float, optional
@@ -62,30 +62,31 @@ def from_bergamma_to_pred(
     Returns
     -------
     np.ndarray
-        Sampled precipitation of shape ``(B, 1, ...)``: occurrence times amount,
+        Sampled precipitation of shape ``(B, 1, GP)``: occurrence times amount,
         with the channel axis of the single predictand.
 
     Raises
     ------
     ValueError
-        If axis 1 of ``array`` does not hold the three parameters.
+        If axis 2 of ``array`` does not hold the three parameters.
 
     Notes
     -----
     The uniform numbers for the occurrence are drawn before the Gamma amounts,
     with the same shapes whether ``rng`` is given or not.
     """
-    if array.ndim < 2 or array.shape[1] != 3:
+    if array.ndim != 4 or array.shape[2] != 3:
         raise ValueError(
             "Expected the Bernoulli-Gamma parameters (p, log_shape, log_scale) "
-            f"along axis 1, got an array of shape {array.shape}."
+            f"along axis 2 of (B, 1, 3, GP), got an array of shape {array.shape}."
         )
     # np.random exposes the global state with the same methods as a Generator.
     random_source = np.random if rng is None else rng
 
-    p = array[:, 0, ...]
-    shape = np.exp(array[:, 1, ...])
-    scale = np.exp(array[:, 2, ...])
+    # Each parameter: (B, 1, 3, GP) -> (B, 1, GP)
+    p = array[:, :, 0, :]
+    shape = np.exp(array[:, :, 1, :])
+    scale = np.exp(array[:, :, 2, :])
 
     p_random = random_source.uniform(0, 1, p.shape)
     ocurrence = (p >= p_random) * 1
@@ -94,8 +95,7 @@ def from_bergamma_to_pred(
     if threshold is not None:
         amount = amount + threshold
 
-    # (B, ...) -> (B, 1, ...)
-    return (ocurrence * amount)[:, None]
+    return ocurrence * amount
 
 
 def from_gaussian_to_pred(
@@ -107,7 +107,7 @@ def from_gaussian_to_pred(
     Parameters
     ----------
     array : np.ndarray
-        Model output of shape ``(B, C, 2, ...)`` holding, along axis 2, the mean
+        Model output of shape ``(B, V, 2, GP)`` holding, along axis 2, the mean
         and the log-variance of each predictand (the layout of the models and of
         ``NLLGaussianLoss``).
 
@@ -118,7 +118,7 @@ def from_gaussian_to_pred(
     Returns
     -------
     np.ndarray
-        Sample of shape ``(B, C, ...)``.
+        Sample of shape ``(B, V, GP)``.
 
     Raises
     ------
@@ -155,10 +155,10 @@ def expected_value(
     Parameters
     ----------
     output : torch.Tensor
-        Model output. For ``NLLGaussianLoss``, ``(B, C, 2, ...)`` with the mean
+        Model output. For ``NLLGaussianLoss``, ``(B, V, 2, GP)`` with the mean
         and the log-variance along axis 2. For ``NLLBerGammaLoss``,
-        ``(B, 3, ...)`` with ``p`` (a probability, after the sigmoid of the
-        model), ``log(shape)`` and ``log(scale)`` along axis 1.
+        ``(B, 1, 3, GP)`` with ``p`` (a probability, after the sigmoid of the
+        model), ``log(shape)`` and ``log(scale)`` along axis 2.
 
     loss_name : str or None
         Name of the training loss (``loss_params["name"]``).
@@ -170,7 +170,7 @@ def expected_value(
     Returns
     -------
     torch.Tensor
-        ``(B, C, ...)`` mean for ``NLLGaussianLoss``; ``(B, 1, ...)``
+        ``(B, V, GP)`` mean for ``NLLGaussianLoss``; ``(B, 1, GP)``
         ``p * (shape * scale + threshold)`` for ``NLLBerGammaLoss``; ``output``
         itself for any other loss.
 
@@ -195,24 +195,24 @@ def expected_value(
                 "Expected the Gaussian parameters (mean, log_var) along axis 2, "
                 f"got a tensor of shape {tuple(output.shape)}."
             )
-        # (B, C, 2, ...) -> (B, C, ...)
+        # (B, V, 2, GP) -> (B, V, GP)
         return output[:, :, 0]
 
     if loss_name == "NLLBerGammaLoss":
-        if output.ndim < 2 or output.shape[1] != 3:
+        if output.ndim != 4 or output.shape[2] != 3:
             raise ValueError(
                 "Expected the Bernoulli-Gamma parameters (p, log_shape, log_scale) "
-                f"along axis 1, got a tensor of shape {tuple(output.shape)}."
+                f"along axis 2 of (B, 1, 3, GP), got a tensor of shape {tuple(output.shape)}."
             )
-        p = output[:, 0].float()
-        shape = torch.exp(output[:, 1].float())
-        scale = torch.exp(output[:, 2].float())
+        # Each parameter: (B, 1, 3, GP) -> (B, 1, GP)
+        p = output[:, :, 0].float()
+        shape = torch.exp(output[:, :, 1].float())
+        scale = torch.exp(output[:, :, 2].float())
 
         amount = shape * scale
         if threshold is not None:
             amount = amount + threshold
 
-        # (B, ...) -> (B, 1, ...)
-        return (p * amount)[:, None]
+        return p * amount
 
     return output

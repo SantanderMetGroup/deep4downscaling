@@ -10,6 +10,8 @@ Author: Jorge Baño-Medina
 import torch
 import torch.nn as nn
 
+from deep4downscaling.deep.loss.layout import check_layout
+
 
 class NLLGaussianLoss(nn.Module):
     """
@@ -33,11 +35,11 @@ class NLLGaussianLoss(nn.Module):
         Parameters
         ----------
         target : torch.Tensor
-            Target data, shape (B, C, H, W) or (B, C, GP).
+            Target data, shape (B, V, GP).
 
         output : torch.Tensor
-            Predicted parameters, shape (B, C, P=2, H, W) or (B, C, P=2, GP),
-            with the mean at index 0 and the log-variance at index 1 of P.
+            Predicted parameters, shape (B, V, P=2, GP), with the mean at
+            index 0 and the log-variance at index 1 of P.
 
         Returns
         -------
@@ -48,29 +50,18 @@ class NLLGaussianLoss(nn.Module):
         Raises
         ------
         ValueError
-            If the third dimension of ``output`` is not 2.
+            If target or output do not have these layouts, or the third
+            dimension of ``output`` is not 2.
         """
+        check_layout(target, "(B, V, GP)", "target")
+        check_layout(output, "(B, V, P, GP)", "output")
         if output.shape[2] != 2:
             raise ValueError(
                 f"Expected P=2 (mean, log_var) in output.shape[2], "
                 f"got {output.shape[2]}"
             )
 
-        if target.ndim > 3:
-            B, C, H, W = target.shape
-            # (B, C, H, W) -> (B, C, H*W)
-            target = target.reshape(B, C, -1)
-        else:
-            B, C, GP = target.shape
-
-        if output.ndim > 4:
-            B, C, P, H, W = output.shape
-            # (B, C, P, H, W) -> (B, C, P, H*W)
-            output = output.reshape(B, C, P, -1)
-        else:
-            B, C, P, GP = output.shape
-
-        # Distribution parameters, each (B, C, GP)
+        # Distribution parameters, each (B, V, GP)
         mean = output[:, :, 0, :]
         log_var = output[:, :, 1, :]
         precision = torch.exp(-log_var)
@@ -117,12 +108,12 @@ class NLLBerGammaLoss(nn.Module):
         Parameters
         ----------
         target : torch.Tensor
-            Univariate target data, shape (B, 1, H, W) or (B, 1, GP).
+            Univariate target data, shape (B, 1, GP).
 
         output : torch.Tensor
-            Predicted parameters, shape (B, P=3, H, W) or (B, P=3, GP): the
-            occurrence probability ``p`` and the logarithms of the Gamma shape
-            and scale, in that order along P.
+            Predicted parameters, shape (B, 1, P=3, GP): the occurrence
+            probability ``p`` and the logarithms of the Gamma shape and
+            scale, in that order along P.
 
         Returns
         -------
@@ -132,39 +123,30 @@ class NLLBerGammaLoss(nn.Module):
         Raises
         ------
         ValueError
-            If the second dimension of ``output`` is not 3, or the second
-            dimension of ``target`` is not 1.
+            If target or output do not have these layouts, the third
+            dimension of ``output`` is not 3, or the target or the output have
+            more than one variable.
         """
-        if output.shape[1] != 3:
+        check_layout(target, "(B, 1, GP)", "target")
+        check_layout(output, "(B, 1, P, GP)", "output")
+        if output.shape[2] != 3:
             raise ValueError(
-                f"Expected P=3 (p, shape, scale) in output.shape[1], "
-                f"got {output.shape[1]}"
+                f"Expected P=3 (p, shape, scale) in output.shape[2], "
+                f"got {output.shape[2]}"
             )
-        if target.shape[1] != 1:
+        if target.shape[1] != 1 or output.shape[1] != 1:
             raise ValueError(
-                f"Expected a univariate target (C=1 in target.shape[1]), "
-                f"got {target.shape[1]}"
+                f"Expected a univariate target and output (V=1 in shape[1]), "
+                f"got {target.shape[1]} and {output.shape[1]}"
             )
 
-        if target.ndim > 3:
-            B, C, H, W = target.shape
-            # (B, C, H, W) -> (B, C, H*W)
-            target = target.reshape(B, C, -1)
-        else:
-            B, C, GP = target.shape
         # (B, 1, GP) -> (B, GP)
         target = target[:, 0, :]
-        if output.ndim > 3:
-            B, P, H, W = output.shape
-            # (B, P, H, W) -> (B, P, H*W)
-            output = output.reshape(B, P, -1)
-        else:
-            B, P, GP = output.shape
 
-        # Distribution parameters, each (B, P=3, GP) -> (B, GP)
-        p = output[:, 0, :]
-        shape = torch.exp(output[:, 1, :])
-        scale = torch.exp(output[:, 2, :])
+        # Distribution parameters, each (B, 1, P=3, GP) -> (B, GP)
+        p = output[:, 0, 0, :]
+        shape = torch.exp(output[:, 0, 1, :])
+        scale = torch.exp(output[:, 0, 2, :])
 
         if self.threshold is not None:
             target = target - self.threshold

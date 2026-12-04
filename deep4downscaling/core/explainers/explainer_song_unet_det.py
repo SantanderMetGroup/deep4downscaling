@@ -51,11 +51,13 @@ class ExplainerSongUNetDet(Explainer):
         Returns
         -------
         torch.Tensor
-            (B, C_y, H_y, W_y) prediction in normalised space.
+            (B, C_y, G_y) prediction in normalised space.
         """
         B = inp_norm.shape[0]
         C_y = len(self.vars_y)
-        spatial = [self.H_y, self.W_y] if self.transform_to_2D_y else [self.G_y]
-        x_in = torch.zeros(B, C_y, *spatial, device=self.device)
+        self._require_predictand_grid()
+        x_in = torch.zeros(B, C_y, self.H_y, self.W_y, device=self.device)
         t = torch.zeros(B, device=self.device)
-        return self.model(x=x_in, t=t, cond_low=inp_norm)
+        out = self.model(x=x_in, t=t, cond_low=inp_norm)
+        # (B, C_y, H_y, W_y) -> (B, C_y, G_y)
+        return out.flatten(start_dim=2)

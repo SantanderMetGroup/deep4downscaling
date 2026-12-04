@@ -49,8 +49,9 @@ class UNet(torch.nn.Module):
         Shape of the predictors without the batch dimension, (C, H, W).
 
     y_shape : Sequence[int]
-        Shape of the predictand without the batch dimension, (C, H, W). The
-        output of the network must have this spatial size.
+        Shape of the predictand without the batch dimension, (V, H, W). The
+        last layer of the network must have this spatial size; the output of
+        the model is flat, (B, V, GP) with GP = H * W.
 
     input_padding : Sequence[int]
         Padding applied to the predictors with ``torch.nn.functional.pad``
@@ -272,12 +273,12 @@ class UNet(torch.nn.Module):
         Returns
         -------
         torch.Tensor
-            With ``"NLLGaussianLoss"``, shape (B, C, 2, H, W) holding the mean
-            and log-variance along dim 2. With ``"NLLBerGammaLoss"``, shape
-            (B, 3, H, W) holding ``p``, log-shape and log-scale along dim 1.
-            Otherwise, shape (B, C, H, W).
+            Flat prediction, with V variables and GP = H * W gridpoints. With
+            ``"NLLGaussianLoss"``, shape (B, V, 2, GP) holding the mean and
+            log-variance along dim 2. With ``"NLLBerGammaLoss"``, shape
+            (B, 1, 3, GP) holding ``p``, log-shape and log-scale along dim 2.
+            Otherwise, shape (B, V, GP).
         """
-        B = x.shape[0]
         x = F.pad(x, self.input_padding)
 
         # Encoder
@@ -316,22 +317,32 @@ class UNet(torch.nn.Module):
         # Output layers
         if self.loss_function_name == "NLLGaussianLoss":
             mean = self.out_mean(x_out)
-            # (B, C, H, W) -> (B, C, 1, H, W)
-            mean = mean.view(B, self.num_output_vars, 1, *self.spatial)
+            # (B, V, H, W) -> (B, V, 1, GP)
+            mean = mean.flatten(start_dim=2)
+            mean = mean.unsqueeze(dim=2)
             log_var = self.out_log_var(x_out)
-            log_var = log_var.view(B, self.num_output_vars, 1, *self.spatial)
+            log_var = log_var.flatten(start_dim=2)
+            log_var = log_var.unsqueeze(dim=2)
+            # (B, V, 2, GP)
             out = torch.cat((mean, log_var), dim=2)
         elif self.loss_function_name == "NLLBerGammaLoss":
             p = self.p(x_out)
-            p = p.view(B, 1, *self.spatial)
+            # (B, 1, H, W) -> (B, 1, 1, GP)
+            p = p.flatten(start_dim=2)
+            p = p.unsqueeze(dim=2)
             p = torch.sigmoid(p)
             log_shape = self.log_shape(x_out)
-            log_shape = log_shape.view(B, 1, *self.spatial)
+            log_shape = log_shape.flatten(start_dim=2)
+            log_shape = log_shape.unsqueeze(dim=2)
             log_scale = self.log_scale(x_out)
-            log_scale = log_scale.view(B, 1, *self.spatial)
-            out = torch.cat((p, log_shape, log_scale), dim=1)
+            log_scale = log_scale.flatten(start_dim=2)
+            log_scale = log_scale.unsqueeze(dim=2)
+            # (B, 1, 3, GP)
+            out = torch.cat((p, log_shape, log_scale), dim=2)
         else:
             out = self.out(x_out)
             out = apply_output_activations(out, self._activation_map)
+            # (B, V, H, W) -> (B, V, GP)
+            out = out.flatten(start_dim=2)
 
         return out

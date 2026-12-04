@@ -47,7 +47,6 @@ _MUST_MATCH = (
     "G_x",
     "G_y",
     "transform_to_2D_x",
-    "transform_to_2D_y",
     "num_lagged_x",
     "num_lagged_y",
 )
@@ -175,14 +174,14 @@ class MultiSourceDataset(ConcatDataset):
         """
         return self.reference.get_coords()
 
-    def get_transform2D(self) -> tuple[bool, bool]:
+    def get_transform2D(self) -> bool:
         """
-        Return whether predictors and predictands are reshaped to 2D.
+        Return whether the predictors are reshaped to 2D.
 
         Returns
         -------
-        tuple
-            ``(transform_to_2D_x, transform_to_2D_y)`` of the reference source.
+        bool
+            ``transform_to_2D_x`` of the reference source.
         """
         return self.reference.get_transform2D()
 

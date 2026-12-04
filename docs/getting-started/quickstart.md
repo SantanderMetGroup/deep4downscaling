@@ -95,7 +95,6 @@ data:
     normalizer:
       path_reference: path/to/your/y.zarr
       default: mean_std             # use std for precipitation
-    transform_to_2D: true
 
 dataloader:
   batch_size: 64

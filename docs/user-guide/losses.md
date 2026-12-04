@@ -26,8 +26,8 @@ are left out.
 | `DWAWeightedMseLoss` | as `WeightedMseLoss`, weights `N * softmax(r_c / T)` from each channel's loss descent rate, updated every epoch | same shape as the target | Multivariate targets where one channel learns slowly |
 | `QuantisedMSELoss` | `MSE + alpha * QMSE`, QMSE the mean of per-bin MSEs weighted by the inverse bin counts (bins from quantiles of a reference store) | same shape as the target, one variable | Univariate targets with rare large values |
 | `Asym` | `mean(abs(y - y_hat)) + asym_weight * mean(F(y)^cdf_pow * max(0, y - y_hat))`, `F` a Gamma CDF fitted per gridpoint | same shape as the target, one variable | Precipitation, penalizing underestimation of extremes |
-| `NLLGaussianLoss` | `mean(0.5 * exp(-log_var) * (y - mean)^2 + 0.5 * log_var)` | `(B, C, 2, ...)`: mean, log-variance | Probabilistic temperature-like targets |
-| `NLLBerGammaLoss` | Bernoulli NLL of occurrence plus Gamma NLL of the amount on wet gridpoints | `(B, 3, ...)`: `p`, log-shape, log-scale | Probabilistic precipitation |
+| `NLLGaussianLoss` | `mean(0.5 * exp(-log_var) * (y - mean)^2 + 0.5 * log_var)` | `(B, V, 2, GP)`: mean, log-variance | Probabilistic temperature-like targets |
+| `NLLBerGammaLoss` | Bernoulli NLL of occurrence plus Gamma NLL of the amount on wet gridpoints | `(B, 1, 3, GP)`: `p`, log-shape, log-scale | Probabilistic precipitation |
 | `CRPSSpectralLoss` | fair CRPS of the ensemble + `lambda_spectral` * CRPS of the 2-D FFT coefficients | ensemble members (list or tensor) | Ensemble generators |
 | `WeightedDenoisingScoreMatchingLoss` | `mean(lambda(sigma) * (D_theta - y)^2)`, `lambda = (sigma_data^2 + sigma^2) / (sigma_data * sigma)^2` | denoised prediction of `EDMPrecond` | ResDiff (EDM diffusion) |
 | `BinaryCrossEntropyLoss` | BCE with logits of `y >= threshold` | logits | Precipitation occurrence |

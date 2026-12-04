@@ -51,7 +51,8 @@ class PyDataset(Dataset):
         default ``"auto"``).
 
     predictands : dict
-        Predictand (y) block of the recipe, with the same keys as ``predictors``.
+        Predictand (y) block of the recipe, with the same keys as ``predictors``
+        except ``transform_to_2D``: predictands are always flat, (V, GP).
 
     temporal_period : list
         Years (or dates) of the requested period, passed to
@@ -109,10 +110,15 @@ class PyDataset(Dataset):
         if forcings is None:
             forcings = {}
 
-        self.transform_to_2D_x, self.transform_to_2D_y = (
-            predictors.get("transform_to_2D", False),
-            predictands.get("transform_to_2D", False),
-        )
+        # Only the predictors can be images. Predictands and forcings are
+        # always flat, (V, GP): models return (B, V, GP).
+        if predictands.get("transform_to_2D", False):
+            raise ValueError(
+                "'predictands.transform_to_2D' is no longer supported: remove it "
+                "from the recipe. Predictands are always (V, GP) inside the "
+                "library, and prediction files are written on the original grid."
+            )
+        self.transform_to_2D_x = predictors.get("transform_to_2D", False)
         self.num_lagged_x, self.num_lagged_y = (
             predictors.get("num_lagged", 0),
             predictands.get("num_lagged", 0),
@@ -302,16 +308,16 @@ class PyDataset(Dataset):
         """
         return self.G_x, self.G_y
 
-    def get_transform2D(self) -> tuple[bool, bool]:
+    def get_transform2D(self) -> bool:
         """
-        Return whether predictors and predictands are reshaped to 2D.
+        Return whether the predictors are reshaped to 2D.
 
         Returns
         -------
-        tuple
-            ``(transform_to_2D_x, transform_to_2D_y)``.
+        bool
+            ``transform_to_2D_x``. Predictands are never reshaped.
         """
-        return self.transform_to_2D_x, self.transform_to_2D_y
+        return self.transform_to_2D_x
 
     def get_lagged_info(self) -> tuple[int, int]:
         """
@@ -478,10 +484,10 @@ class PyDataset(Dataset):
             Predictors, (C_x, ...) or (L, C_x, ...) with lagged predictors.
 
         torch.Tensor
-            Predictands, (C_y, ...).
+            Predictands, (C_y, GP).
 
         torch.Tensor or str
-            Forcings, (C_f, ...), or ``"N/A"`` without forcings.
+            Forcings, (C_f, GP), or ``"N/A"`` without forcings.
 
         Notes
         -----
@@ -500,9 +506,6 @@ class PyDataset(Dataset):
             self.idx_vars_y,
             self.sample_map_y,
             ops=self._ops_y,
-            transform_to_2D=self.transform_to_2D_y,
-            H=self.H_y,
-            W=self.W_y,
         )
         f = self._get_forcings(target_date)
 
@@ -920,7 +923,7 @@ class PyDataset(Dataset):
         Returns
         -------
         torch.Tensor or str
-            Forcings, (C_f, ...), or ``"N/A"`` without forcings.
+            Forcings, (C_f, GP), or ``"N/A"`` without forcings.
         """
         if not self.forcings:
             return "N/A"
@@ -930,9 +933,6 @@ class PyDataset(Dataset):
             self.idx_vars_f,
             self.sample_map_y,
             ops=self._ops_f,
-            transform_to_2D=self.transform_to_2D_y,
-            H=self.H_y,
-            W=self.W_y,
         )
 
     def _normalize_sample(
@@ -951,7 +951,7 @@ class PyDataset(Dataset):
             Predictors, (C_x, ...) or (L, C_x, ...) when ``lagged``.
 
         y : torch.Tensor
-            Predictands, (C_y, ...).
+            Predictands, (C_y, GP).
 
         f : torch.Tensor or str
             Forcings, or ``"N/A"`` without forcings.

@@ -92,7 +92,6 @@ data:
     normalizer:
       path_reference: ./datasets/predictands_1961-1980.zarr
       default: minmax_neg1_1
-    transform_to_2D: true
 
 # --- Data loader ---
 dataloader:

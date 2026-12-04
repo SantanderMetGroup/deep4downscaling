@@ -139,6 +139,7 @@ class ResDiffDownscaler(Downscaler):
             normalizer_y=normalizer_y,
             normalizer_f=normalizer_f,
         )
+        self._require_predictand_grid()
         self._setup_sampler(sampling_params)
         reg_meta = self._load_regressor(path_regressor)
         self._setup_patching(reg_meta)
@@ -261,18 +262,11 @@ class ResDiffDownscaler(Downscaler):
         ----------
         reg_meta : dict
             Metadata of the regressor checkpoint.
-
-        Raises
-        ------
-        ValueError
-            If diffusion patching is enabled but the predictand is not 2D.
         """
         self.diff_patcher = self.reg_patcher = None
         self.diff_K = self.reg_K = 0
         dcfg = self.metadata.get("patching")
         if dcfg and dcfg.get("enabled", False):
-            if not self.transform_to_2D_y:
-                raise ValueError("patched diffusion inference requires transform_to_2D_y.")
             self.diff_patcher, self.diff_K = build_grid_patcher(dcfg, (self.H_y, self.W_y))
             logger.info(
                 "Patched diffusion: %d patches per sampler step.",
@@ -735,4 +729,6 @@ class ResDiffDownscaler(Downscaler):
         # space as the regressor mean.
         if self._res_std is not None:
             r_hat = r_hat * self._res_std + self._res_mean
-        return self._prediction_to_numpy(c_high + r_hat)
+        # (B, C_y, H_y, W_y) -> (B, C_y, G_y)
+        prediction = (c_high + r_hat).flatten(start_dim=2)
+        return self._prediction_to_numpy(prediction)

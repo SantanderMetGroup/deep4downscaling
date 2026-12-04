@@ -19,6 +19,7 @@ import torch.distributions as td
 import torch.nn as nn
 import xarray as xr
 
+from deep4downscaling.deep.loss.layout import check_layout
 from deep4downscaling.utils.zarr import open_zarr_store
 
 logger = logging.getLogger(__name__)
@@ -323,7 +324,7 @@ class Asym(nn.Module):
         Parameters
         ----------
         target : torch.Tensor
-            Univariate target data, shape (B, 1, H, W) or (B, 1, GP).
+            Univariate target data, shape (B, 1, GP).
 
         output : torch.Tensor
             Model output, same shape as the target.
@@ -336,19 +337,13 @@ class Asym(nn.Module):
         Raises
         ------
         ValueError
-            If the target has more than one channel.
+            If target or output do not have this layout, or the target has
+            more than one variable.
         """
+        check_layout(target, "(B, 1, GP)", "target")
+        check_layout(output, "(B, 1, GP)", "output")
         if target.shape[1] != 1:
-            raise ValueError(f"Expected univariate target (C=1), got {target.shape[1]}")
-
-        if target.ndim > 3:
-            B, C, H, W = target.shape
-            # (B, 1, H, W) -> (B, H*W)
-            target = target.reshape(B, -1)
-        if output.ndim > 3:
-            B, C, H, W = output.shape
-            # (B, 1, H, W) -> (B, H*W)
-            output = output.reshape(B, -1)
+            raise ValueError(f"Expected univariate target (V=1), got {target.shape[1]}")
 
         cdfs = self.compute_cdf(data=target)
         cdfs = torch.nan_to_num(cdfs, nan=0.0)

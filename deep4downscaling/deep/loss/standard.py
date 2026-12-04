@@ -13,6 +13,7 @@ import numpy as np
 import torch
 import torch.nn as nn
 
+from deep4downscaling.deep.loss.layout import check_layout
 from deep4downscaling.utils.zarr import open_zarr_store
 
 logger = logging.getLogger(__name__)
@@ -40,7 +41,7 @@ class MaeLoss(nn.Module):
         Parameters
         ----------
         target : torch.Tensor
-            Target data, shape (B, C, H, W) or (B, C, GP).
+            Target data, shape (B, V, GP).
 
         output : torch.Tensor
             Model output, same shape as the target.
@@ -50,14 +51,8 @@ class MaeLoss(nn.Module):
         torch.Tensor
             Scalar loss value.
         """
-        if target.ndim > 3:
-            B, C, H, W = target.shape
-            # (B, C, H, W) -> (B, C, H*W)
-            target = target.reshape(B, C, -1)
-        if output.ndim > 3:
-            B, C, H, W = output.shape
-            # (B, C, H, W) -> (B, C, H*W)
-            output = output.reshape(B, C, -1)
+        check_layout(target, "(B, V, GP)", "target")
+        check_layout(output, "(B, V, GP)", "output")
 
         if self.ignore_nans:
             nans_idx = torch.isnan(target)
@@ -90,7 +85,7 @@ class MseLoss(nn.Module):
         Parameters
         ----------
         target : torch.Tensor
-            Target data, shape (B, C, H, W) or (B, C, GP).
+            Target data, shape (B, V, GP).
 
         output : torch.Tensor
             Model output, same shape as the target.
@@ -100,14 +95,8 @@ class MseLoss(nn.Module):
         torch.Tensor
             Scalar loss value.
         """
-        if target.ndim > 3:
-            B, C, H, W = target.shape
-            # (B, C, H, W) -> (B, C, H*W)
-            target = target.reshape(B, C, -1)
-        if output.ndim > 3:
-            B, C, H, W = output.shape
-            # (B, C, H, W) -> (B, C, H*W)
-            output = output.reshape(B, C, -1)
+        check_layout(target, "(B, V, GP)", "target")
+        check_layout(output, "(B, V, GP)", "output")
 
         if self.ignore_nans:
             nans_idx = torch.isnan(target)
@@ -191,11 +180,11 @@ class QuantisedMSELoss(nn.Module):
         Parameters
         ----------
         target : torch.Tensor
-            Target data, shape (B, 1, GP) or (B, 1, H, W). Modified in place
+            Target data, shape (B, 1, GP). Modified in place
             when ``threshold`` is set.
 
         output : torch.Tensor
-            Model output, shape (B, 1, GP) or (B, 1, H, W).
+            Model output, shape (B, 1, GP).
 
         Returns
         -------
@@ -205,7 +194,7 @@ class QuantisedMSELoss(nn.Module):
         Raises
         ------
         ValueError
-            If target or output do not have 3 or 4 dimensions or have more
+            If target or output do not have 3 dimensions or have more
             than one channel.
         """
         self._check_univariate(target, "Target")
@@ -221,7 +210,7 @@ class QuantisedMSELoss(nn.Module):
     @staticmethod
     def _check_univariate(tensor: torch.Tensor, name: str) -> None:
         """
-        Check that a tensor has shape (B, 1, GP) or (B, 1, H, W).
+        Check that a tensor has shape (B, 1, GP).
 
         Parameters
         ----------
@@ -234,13 +223,9 @@ class QuantisedMSELoss(nn.Module):
         Raises
         ------
         ValueError
-            If the tensor does not have 3 or 4 dimensions or C != 1.
+            If the tensor does not have 3 dimensions or V != 1.
         """
-        if tensor.ndim not in (3, 4):
-            raise ValueError(
-                f"{name} tensor must have shape (B, 1, G) or (B, 1, H, W). "
-                f"Got shape: {tensor.shape}"
-            )
+        check_layout(tensor, "(B, 1, GP)", name.lower())
         C = tensor.shape[1]
         if C != 1:
             raise ValueError(
@@ -257,7 +242,7 @@ class QuantisedMSELoss(nn.Module):
         Parameters
         ----------
         target : torch.Tensor
-            Target data, shape (B, C, H, W) or (B, C, GP).
+            Target data, shape (B, V, GP).
 
         output : torch.Tensor
             Model output, same shape as the target.
@@ -268,13 +253,7 @@ class QuantisedMSELoss(nn.Module):
             Mean over non-empty bins of ``mse_k / n_k``, where ``n_k`` is the
             number of target values in bin ``k``. Zero if all bins are empty.
         """
-        if target.ndim > 3:
-            B, C, H, W = target.shape
-            # (B, C, H, W) -> (B, C, H*W)
-            target = target.reshape(B, C, -1)
-            output = output.reshape(B, C, -1)
-
-        # (B, C, G) -> (B*C*G,)
+        # (B, 1, GP) -> (B*GP,)
         target = target.reshape(-1)
         output = output.reshape(-1)
 
@@ -379,7 +358,7 @@ class WeightedMseLoss(nn.Module):
         Parameters
         ----------
         target : torch.Tensor
-            Target data, shape (B, C, H, W) or (B, C, G).
+            Target data, shape (B, V, GP).
 
         output : torch.Tensor
             Model output, same shape as the target.
@@ -400,7 +379,7 @@ class WeightedMseLoss(nn.Module):
         Parameters
         ----------
         target : torch.Tensor
-            Target data, shape (B, C, H, W) or (B, C, G).
+            Target data, shape (B, V, GP).
 
         output : torch.Tensor
             Model output, same shape as the target.
@@ -408,17 +387,11 @@ class WeightedMseLoss(nn.Module):
         Returns
         -------
         torch.Tensor
-            Per-channel MSE, shape (C,). When ``ignore_nans`` is set, NaNs in
+            Per-variable MSE, shape (V,). When ``ignore_nans`` is set, NaNs in
             the target are excluded from each channel's mean.
         """
-        if target.ndim > 3:
-            B, C, H, W = target.shape
-            # (B, C, H, W) -> (B, C, H*W)
-            target = target.reshape(B, C, -1)
-        if output.ndim > 3:
-            B, C, H, W = output.shape
-            # (B, C, H, W) -> (B, C, H*W)
-            output = output.reshape(B, C, -1)
+        check_layout(target, "(B, V, GP)", "target")
+        check_layout(output, "(B, V, GP)", "output")
 
         sq_err = (target - output) ** 2  # (B, C, G)
         if self.ignore_nans:
@@ -556,7 +529,7 @@ class DWAWeightedMseLoss(WeightedMseLoss):
         Parameters
         ----------
         target : torch.Tensor
-            Target data, shape (B, C, H, W) or (B, C, G).
+            Target data, shape (B, V, GP).
 
         output : torch.Tensor
             Model output, same shape as the target.

@@ -35,7 +35,6 @@ data:
       path_reference: path_to_your_y_file_1.zarr
       default: mean_std
       # pr: std
-    transform_to_2D: true
 
 
 # --- Data loader ---

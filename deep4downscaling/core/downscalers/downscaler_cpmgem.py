@@ -134,6 +134,7 @@ class CPMGEMDownscaler(Downscaler):
             normalizer_f=normalizer_f,
         )
 
+        self._require_predictand_grid()
         meta_noise = self.metadata.get("training_params", {}).get("noise_params", {})
         sp = sampling_params or {}
 
@@ -349,6 +350,8 @@ class CPMGEMDownscaler(Downscaler):
             for member in range(M):
                 with self._amp_ctx():
                     p_torch = self.sample(x_cond=inp, model=model, f_cond=f_cond)
+                # (B, C_y, H_y, W_y) -> (B, C_y, G_y)
+                p_torch = p_torch.flatten(start_dim=2)
                 member_buffers[member].append(self._prediction_to_numpy(p_torch))
                 del p_torch
 

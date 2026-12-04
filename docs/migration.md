@@ -13,6 +13,30 @@ This page lists what changed in the clean-up of `deep4downscaling` and how to up
 | Store layout version 3 (float64 statistics and coordinates, `NaN` units), still Zarr format 2 | None: existing stores still load |
 | Training, inference, dataset and dependency behaviour | See [Behaviour changes](#behaviour-changes); the computed variables (`sin_lat`, ...) were removed from `d4d-create` |
 
+## From deep4production
+
+`deep4downscaling` version 2 is the former `deep4production` under a new name. Recipes and code written for `deep4production` need these changes:
+
+| deep4production | deep4downscaling v2 |
+| --- | --- |
+| Package `deep4production` (imports, `module:` values in recipes) | `deep4downscaling` |
+| Distribution name `d4p` | `deep4downscaling` |
+| Commands `d4p-create`, `d4p-inspect`, `d4p-train`, `d4p-downscale`, `d4p-explain` | `d4d-create`, `d4d-inspect`, `d4d-train`, `d4d-downscale`, `d4d-explain` |
+| Recipe keys `d4p_trainer`, `d4p_pydataset`, `d4p_downscaler`, `d4p_explainer` | `d4d_trainer`, `d4d_pydataset`, `d4d_downscaler`, `d4d_explainer` |
+| Environment variable `D4P_LOG_LEVEL` | `D4D_LOG_LEVEL` |
+| Store reader `format: d4p` | `format: d4d` |
+
+- Module paths that start with `deep4production.` still work in recipes and in existing checkpoints: they are mapped to `deep4downscaling.` with a `FutureWarning`.
+- The old recipe keys raise a `ValueError` that gives the new name. The old commands no longer exist.
+- Existing Zarr stores still open.
+
+The predictand is always flat inside the library (see [Tensor layout](user-guide/models.md#tensor-layout)):
+
+- Remove `transform_to_2D` from the `predictands` block of training recipes; a true value raises a `ValueError`. The predictors keep theirs.
+- `DeepESD` and `UNet` return `(B, V, GP)`. Their Gaussian head is `(B, V, 2, GP)` and their Bernoulli-gamma head is `(B, 1, 3, GP)` (it was `(B, 3, ...)`).
+- The loss functions accept only these layouts. A custom model that returned `(B, V, H, W)` must end with `flatten(start_dim=2)`.
+- Existing checkpoints still load: the weights do not change.
+
 ## Renamed names
 
 Recipe **keys** do not change (`run_ID`, `output_dir`, `d4d_trainer`, `d4d_pydataset`, `d4d_downscaler`, `d4d_explainer`, `model_info`, ...). Only the `module:` and `name:` **values** below change.

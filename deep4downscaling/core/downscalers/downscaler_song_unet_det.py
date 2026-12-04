@@ -105,6 +105,7 @@ class SongUNetDetDownscaler(Downscaler):
             normalizer_y=normalizer_y,
             normalizer_f=normalizer_f,
         )
+        self._require_predictand_grid()
         self._setup_patching()
         self._setup_padding()
         logger.info("Deterministic SongUNet downscaler ready")
@@ -115,19 +116,12 @@ class SongUNetDetDownscaler(Downscaler):
         patched (enabled ``patching`` block in the metadata).
 
         Sets ``patcher`` (None when disabled) and ``K_pe``.
-
-        Raises
-        ------
-        ValueError
-            If patching is enabled but the predictand is not 2D.
         """
         self.patcher = None
         self.K_pe = 0
         patch_cfg = self.metadata.get("patching")
         if not (patch_cfg and patch_cfg.get("enabled", False)):
             return
-        if not self.transform_to_2D_y:
-            raise ValueError("patched inference requires transform_to_2D_y (2D fields).")
         self.patcher, self.K_pe = build_grid_patcher(patch_cfg, (self.H_y, self.W_y))
         logger.info(
             "Patched inference: %d patches of %dx%d over %dx%d domain",
@@ -174,7 +168,7 @@ class SongUNetDetDownscaler(Downscaler):
         Returns
         -------
         torch.Tensor
-            ``(B, C_y, H_y, W_y)`` (or ``(B, C_y, G_y)``) output in normalized
+            ``(B, C_y, G_y)`` output in normalized
             space, on the device.
 
         Notes
@@ -198,11 +192,10 @@ class SongUNetDetDownscaler(Downscaler):
                     mode="bilinear",
                     align_corners=False,
                 )
-                return run_regressor_patched(
+                out = run_regressor_patched(
                     model, inp_hr, f_cond, self.patcher, self.K_pe, C_y
                 )
-
-            if self.padder is not None:
+            elif self.padder is not None:
                 t = torch.zeros(B, device=self.device)
                 x_in = torch.zeros(self.padder.padded_shape(B, C_y), device=self.device)
                 out = model(
@@ -211,9 +204,10 @@ class SongUNetDetDownscaler(Downscaler):
                     cond_low=self.padder.apply_cond_low(inp),
                     cond_high=self.padder.apply(f_cond),
                 )
-                return self.padder.crop(out)
-
-            spatial = [self.H_y, self.W_y] if self.transform_to_2D_y else [self.G_y]
-            t = torch.zeros(B, device=self.device)
-            x_in = torch.zeros(B, C_y, *spatial, device=self.device)
-            return model(x=x_in, t=t, cond_low=inp, cond_high=f_cond)
+                out = self.padder.crop(out)
+            else:
+                t = torch.zeros(B, device=self.device)
+                x_in = torch.zeros(B, C_y, self.H_y, self.W_y, device=self.device)
+                out = model(x=x_in, t=t, cond_low=inp, cond_high=f_cond)
+            # (B, C_y, H_y, W_y) -> (B, C_y, G_y)
+            return out.flatten(start_dim=2)

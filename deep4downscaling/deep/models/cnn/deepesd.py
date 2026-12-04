@@ -46,8 +46,9 @@ class DeepESD(torch.nn.Module):
         Shape of the predictors without the batch dimension, (C, H, W).
 
     y_shape : Sequence[int]
-        Shape of the predictand without the batch dimension, (C, H, W) for
-        gridded data or (C, GP) for a list of gridpoints.
+        Shape of the predictand without the batch dimension, (V, H, W) for
+        gridded data or (V, GP) for a list of gridpoints. It only describes
+        the predictand: the output of the model is always flat, (B, V, GP).
 
     f_shape : Sequence[int] | None, optional
         Shape of the forcing input without the batch dimension. If given, the
@@ -106,6 +107,7 @@ class DeepESD(torch.nn.Module):
 
         num_input_vars, H, W = x_shape
         self.num_output_vars, *self.spatial = y_shape
+        self.num_gridpoints = math.prod(self.spatial)
 
         self.x_shape = x_shape
         self.y_shape = y_shape
@@ -146,7 +148,7 @@ class DeepESD(torch.nn.Module):
 
         # Output layers
         number_neurons_last_hidden = filters[2] * H * W
-        number_neurons_output = self.num_output_vars * math.prod(self.spatial)
+        number_neurons_output = self.num_output_vars * self.num_gridpoints
         if self.loss_function_name == "NLLGaussianLoss":
             self.out_mean = torch.nn.Linear(
                 in_features=number_neurons_last_hidden,
@@ -196,10 +198,11 @@ class DeepESD(torch.nn.Module):
         Returns
         -------
         torch.Tensor
-            With ``"NLLGaussianLoss"``, shape (B, C, 2, *spatial) holding the
-            mean and log-variance along dim 2. With ``"NLLBerGammaLoss"``,
-            shape (B, 3, *spatial) holding ``p``, log-shape and log-scale along
-            dim 1. Otherwise, shape (B, C, *spatial).
+            Flat prediction, with V variables and GP gridpoints (GP = H * W for
+            a gridded predictand). With ``"NLLGaussianLoss"``, shape
+            (B, V, 2, GP) holding the mean and log-variance along dim 2. With
+            ``"NLLBerGammaLoss"``, shape (B, 1, 3, GP) holding ``p``, log-shape
+            and log-scale along dim 2. Otherwise, shape (B, V, GP).
         """
         B = x.size(0)
 
@@ -221,28 +224,31 @@ class DeepESD(torch.nn.Module):
             f = self.mlp_forcing(f)
             x = x + f
 
-        # Output layers
+        # Output layers. V is 1 with NLLBerGammaLoss.
+        V, GP = self.num_output_vars, self.num_gridpoints
         if self.loss_function_name == "NLLGaussianLoss":
             mean = self.out_mean(x)
-            # (B, C * prod(spatial)) -> (B, C, 1, *spatial)
-            mean = mean.view(B, self.num_output_vars, 1, *self.spatial)
+            # (B, V * GP) -> (B, V, 1, GP)
+            mean = mean.view(B, V, 1, GP)
             log_var = self.out_log_var(x)
-            log_var = log_var.view(B, self.num_output_vars, 1, *self.spatial)
+            log_var = log_var.view(B, V, 1, GP)
+            # (B, V, 2, GP)
             out = torch.cat((mean, log_var), dim=2)
         elif self.loss_function_name == "NLLBerGammaLoss":
             p = self.p(x)
-            # (B, prod(spatial)) -> (B, 1, *spatial)
-            p = p.view(B, 1, *self.spatial)
+            # (B, GP) -> (B, 1, 1, GP)
+            p = p.view(B, 1, 1, GP)
             p = torch.sigmoid(p)
             log_shape = self.log_shape(x)
-            log_shape = log_shape.view(B, 1, *self.spatial)
+            log_shape = log_shape.view(B, 1, 1, GP)
             log_scale = self.log_scale(x)
-            log_scale = log_scale.view(B, 1, *self.spatial)
-            out = torch.cat((p, log_shape, log_scale), dim=1)
+            log_scale = log_scale.view(B, 1, 1, GP)
+            # (B, 1, 3, GP)
+            out = torch.cat((p, log_shape, log_scale), dim=2)
         else:
             x = self.out(x)
-            # (B, C * prod(spatial)) -> (B, C, *spatial)
-            x = x.view(B, self.num_output_vars, *self.spatial)
+            # (B, V * GP) -> (B, V, GP)
+            x = x.view(B, V, GP)
             out = apply_output_activations(x, self._activation_map)
 
         return out

@@ -18,6 +18,25 @@ model_info:
 Shapes and channel numbers (`x_shape`, `y_shape`, `cond_low_channels`, ...) come
 from [`d4d-inspect`](datasets.md#d4d-inspect).
 
+## Tensor layout
+
+Inside the library the predictand is always flat, with V variables and GP gridpoints
+(GP = H * W for a gridded predictand, in row-major order):
+
+| Tensor | Layout |
+| --- | --- |
+| Predictors | `(B, C, H, W)` with `transform_to_2D: true`, else `(B, C, G)` |
+| Target and forcings | `(B, V, GP)` |
+| Output of a deterministic model | `(B, V, GP)` |
+| Output with `NLLGaussianLoss` | `(B, V, 2, GP)`: mean and log-variance |
+| Output with `NLLBerGammaLoss` | `(B, 1, 3, GP)`: `p`, log-shape and log-scale |
+
+`y_shape` only describes the predictand (`[V, H, W]` or `[V, GP]`). The loss functions raise a
+`ValueError` for any other layout. SongUNet and the diffusion models work on images
+internally; their trainers and downscalers reshape the target to `(B, V, H, W)` for the
+model and flatten its output. The layout is internal: prediction files keep the grid of the
+data.
+
 ## Available models
 
 | Model | Module | Class | Called as | Trainer | Downscaler | PyDataset |
@@ -70,7 +89,7 @@ to the features. Requires `transform_to_2D: true` on the predictors.
 | Argument | Default | Meaning |
 | --- | --- | --- |
 | `x_shape` | required | `(C, H, W)` of the predictors |
-| `y_shape` | required | `(C, H, W)` or `(C, G)` of the predictands |
+| `y_shape` | required | `(V, H, W)` or `(V, GP)` of the predictands (it describes the grid; the output is flat) |
 | `f_shape` | none | Shape of the forcings; enables the forcing input |
 | `filters` | `[50, 25, 10]` | Filters of the three convolutions |
 | `kernel_size` | `3` | Kernel size (padding keeps the size) |

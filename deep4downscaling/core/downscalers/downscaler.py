@@ -276,7 +276,6 @@ class Downscaler:
 
         self.loss_params = self.metadata.get("loss_params", None)
         self.transform_to_2D_x = self.metadata.get("transform_to_2D_x", False)
-        self.transform_to_2D_y = self.metadata.get("transform_to_2D_y", False)
         self.H_x, self.W_x = (
             self.metadata.get("H_x", None),
             self.metadata.get("W_x", None),
@@ -1025,9 +1024,8 @@ class Downscaler:
         Returns
         -------
         torch.Tensor
-            ``(C_f, H_y, W_y)`` (or ``(C_f, G_y)``) forcings, or a zeros tensor
-            of shape ``(C_y, H_y, W_y)`` (or ``(C_y, G_y)``) when no forcing
-            data is configured. The caller moves it to the device.
+            ``(C_f, G_y)`` forcings, or a zeros tensor of shape ``(C_y, G_y)``
+            when no forcing data is configured. The caller moves it to the device.
         """
         if self.forcing_data is not None:
             return self.preprocess(
@@ -1037,14 +1035,10 @@ class Downscaler:
                 self.idx_vars_f,
                 self.sample_map_f,
                 ops=self._ops_f,
-                transform_to_2D=self.transform_to_2D_y,
-                H=self.H_y,
-                W=self.W_y,
                 to_device=False,
             )
         Cy = len(self.vars_y)
-        spatial = [self.H_y, self.W_y] if self.transform_to_2D_y else [self.G_y]
-        return torch.zeros(Cy, *spatial)
+        return torch.zeros(Cy, self.G_y)
 
     def _stack_to_device(self, tensors_cpu: list[torch.Tensor]) -> torch.Tensor:
         """
@@ -1107,8 +1101,8 @@ class Downscaler:
         Returns
         -------
         torch.Tensor or None
-            ``(B, C_f, H_y, W_y)`` on the device, or None when no forcing data
-            is configured.
+            ``(B, C_f, H_y, W_y)`` on the device (these models are image
+            backbones), or None when no forcing data is configured.
         """
         if self.forcing_data is None:
             return None
@@ -1117,7 +1111,28 @@ class Downscaler:
         )
         if self.norm_f is not None:
             f = self.norm_f(f)
-        return f
+        # (B, C_f, G_y) -> (B, C_f, H_y, W_y)
+        return f.unflatten(dim=-1, sizes=(self.H_y, self.W_y))
+
+    def _require_predictand_grid(self) -> None:
+        """
+        Check that the predictand is on a regular grid, as the downscalers of
+        image backbones (SongUNet, CPMGEM, ResDiff) need.
+
+        Returns
+        -------
+        None
+
+        Raises
+        ------
+        ValueError
+            If the model was trained on a predictand without a regular grid.
+        """
+        if self.H_y is None or self.W_y is None:
+            raise ValueError(
+                f"{type(self).__name__} needs a predictand on a regular grid: "
+                "the model is an image backbone."
+            )
 
     @staticmethod
     def _parse_amp_dtype(amp_dtype: str | torch.dtype | None) -> torch.dtype | None:
@@ -1387,10 +1402,10 @@ class Downscaler:
         Parameters
         ----------
         data : np.ndarray
-            ``(B, C, G)`` or ``(B, C, H, W)`` prediction in operator space
+            ``(B, C, G)`` prediction in operator space
             (already denormalized with ``norm_y`` on the device). For a
             distributional model, the distribution parameters in normalized
-            space: ``(B, 3, ...)`` (Bernoulli-Gamma) or ``(B, C, 2, ...)``
+            space: ``(B, 1, 3, G)`` (Bernoulli-Gamma) or ``(B, C, 2, G)``
             (Gaussian).
 
         rng : np.random.Generator, optional
@@ -1419,10 +1434,6 @@ class Downscaler:
                 "rng is only used to sample from the output of a distributional "
                 "model (NLLBerGammaLoss or NLLGaussianLoss)."
             )
-        if self.transform_to_2D_y:
-            # (..., H, W) -> (..., H*W); distributional outputs carry an extra
-            # parameter dimension before the spatial ones.
-            data = data.reshape(*data.shape[:-2], -1)
         if rng is None:
             data = self.post_func(data, **self.post_func_kwargs)
         else:

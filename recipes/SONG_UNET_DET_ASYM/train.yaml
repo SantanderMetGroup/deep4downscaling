@@ -45,7 +45,6 @@ data:
     # No operator / normalizer: the Asym loss fits a Gamma distribution directly
     # on the raw precipitation values and evaluates the CDF in physical units.
     # Adding a transform here would invalidate those Gamma parameters.
-    transform_to_2D: true  # reshape to (1, H_y, W_y); required by SongUNet
 
   # Optional: pooling several simulations (multi GCM-RCM training).
   # Uncomment to train on several independent simulations at once. d4d then

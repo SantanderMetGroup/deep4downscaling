@@ -163,8 +163,8 @@ never converted (see [Units](../getting-started/data-conventions.md#units)).
 
 | Training loss | Post-processing (`deep4downscaling.deep.postprocessors`) |
 | --- | --- |
-| `NLLBerGammaLoss` | `from_bergamma_to_pred`: input `(B, 3, ...)` (`p`, `log_shape`, `log_scale`). Samples occurrence from Bernoulli(`p`) and amount from Gamma(`exp(log_shape)`, `exp(log_scale)`), adds `threshold` (from the loss kwargs, optional: without it the amount is not shifted) to the amount. With a predictand normalizer the threshold is in normalized units and is added in normalized space, as in training; the downscaler logs one INFO line in that case. Returns `(B, 1, ...)` |
-| `NLLGaussianLoss` | `from_gaussian_to_pred`: input `(B, C, 2, ...)` (mean and log-variance on axis 2). Samples Normal(`mean`, `exp(log_var) ** 0.5`). Returns `(B, C, ...)` |
+| `NLLBerGammaLoss` | `from_bergamma_to_pred`: input `(B, 1, 3, GP)` (`p`, `log_shape`, `log_scale` on axis 2). Samples occurrence from Bernoulli(`p`) and amount from Gamma(`exp(log_shape)`, `exp(log_scale)`), adds `threshold` (from the loss kwargs, optional: without it the amount is not shifted) to the amount. With a predictand normalizer the threshold is in normalized units and is added in normalized space, as in training; the downscaler logs one INFO line in that case. Returns `(B, 1, ...)` |
+| `NLLGaussianLoss` | `from_gaussian_to_pred`: input `(B, V, 2, GP)` (mean and log-variance on axis 2). Samples Normal(`mean`, `exp(log_var) ** 0.5`). Returns `(B, V, GP)` |
 | any other | `standard`: the output unchanged |
 
 For both stochastic losses, the sample is drawn in normalized space and the inverse

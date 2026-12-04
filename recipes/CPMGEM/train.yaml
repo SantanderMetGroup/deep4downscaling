@@ -52,7 +52,6 @@ data:
     normalizer:
       path_reference: path_to_your_y_file_1.zarr
       default: minmax_neg1_1  # 2*(x-min)/(max-min) - 1
-    transform_to_2D: true
 
 
 # --- Data loader ---

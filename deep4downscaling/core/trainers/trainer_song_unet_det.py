@@ -192,7 +192,11 @@ class SongUNetDetTrainer(Trainer):
         else:
             with self._amp_ctx():
                 prediction = self._forward_whole(model, x, y, f)
-                loss = loss_function(target=y, output=prediction)
+                # (B, C, H, W) -> (B, C, GP)
+                loss = loss_function(
+                    target=y.flatten(start_dim=2),
+                    output=prediction.flatten(start_dim=2),
+                )
 
         if is_this_training:
             self._backward(loss)
@@ -219,15 +223,16 @@ class SongUNetDetTrainer(Trainer):
         Returns
         -------
         torch.Tensor
-            Prediction, in the normalized space of the model.
+            Prediction, in the normalized space of the model, (B, C, GP).
 
         torch.Tensor
-            Target, in the normalized space of the model.
+            Target, in the normalized space of the model, (B, C, GP).
         """
         x, y, f = self._prepare_batch_with_cond_high(data, device)
         with self._amp_ctx():
             prediction = self._forward_whole(model, x, y, f)
-        return prediction, y
+        # (B, C, H, W) -> (B, C, GP)
+        return prediction.flatten(start_dim=2), y.flatten(start_dim=2)
 
     def _forward_whole(
         self,
@@ -394,4 +399,8 @@ class SongUNetDetTrainer(Trainer):
             prediction = model(
                 x=x_in, t=t, cond_low=None, cond_high=cond_high, pos_embd=pos_embd
             )
-            return loss_function(target=y_patches, output=prediction)
+            # (Pn * B, C, Py, Px) -> (Pn * B, C, Py * Px)
+            return loss_function(
+                target=y_patches.flatten(start_dim=2),
+                output=prediction.flatten(start_dim=2),
+            )

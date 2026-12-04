@@ -26,8 +26,8 @@ Probabilistic losses for models that output distribution parameters rather than 
 
 | Class | Description |
 |---|---|
-| `NLLGaussianLoss` | NLL for a Gaussian distribution. Expects the model output to have shape `(B, C, 2, ...)` with `(mean, log_var)` along the third dimension. |
-| `NLLBerGammaLoss` | NLL for a Bernoulli-Gamma distribution. Suitable for precipitation: models the occurrence probability jointly with the intensity distribution. Expects output shape `(B, 3, ...)` with `(p, log_shape, log_scale)` along the second dimension and a target with one channel, `(B, 1, ...)` (any other number of channels raises `ValueError`). The optional `threshold` is subtracted from the target, so it is in the units of the target the loss receives: normalized units when the predictand has a normalizer. |
+| `NLLGaussianLoss` | NLL for a Gaussian distribution. Expects the model output to have shape `(B, V, 2, GP)` with `(mean, log_var)` along the third dimension. |
+| `NLLBerGammaLoss` | NLL for a Bernoulli-Gamma distribution. Suitable for precipitation: models the occurrence probability jointly with the intensity distribution. Expects output shape `(B, 1, 3, GP)` with `(p, log_shape, log_scale)` along the third dimension and a target with one variable, `(B, 1, GP)` (any other number of variables raises `ValueError`). The optional `threshold` is subtracted from the target, so it is in the units of the target the loss receives: normalized units when the predictand has a normalizer. |
 
 ______________________________________________________________________
 
