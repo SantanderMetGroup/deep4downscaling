@@ -39,7 +39,11 @@ from deep4downscaling.utils.temporal import (
     get_sample_map,
     load_dates,
 )
-from deep4downscaling.utils.trans import compute_valid_mask, from_pred_to_xarray
+from deep4downscaling.utils.trans import (
+    compute_valid_mask,
+    from_pred_to_xarray,
+    invalid_gridpoints_of_template,
+)
 from deep4downscaling.utils.zarr import open_zarr_store
 
 logger = logging.getLogger(__name__)
@@ -95,11 +99,15 @@ class Downscaler:
         time chunk). A relative ``file`` or ``prefix`` is resolved under the
         run's predictions folder and an absolute one is used as it is; a
         ``prefix`` may include a folder part. Missing folders are created.
-        Optional keys: ``template`` (NetCDF whose coordinates and NaN mask are
-        used for the output) and ``formatting`` (``name`` and ``kwargs`` of a
-        function in ``deep4downscaling.utils.formatting``). If not provided,
-        nothing is configured for writing and the coordinates are taken from
-        the checkpoint metadata. By default None.
+        Optional keys: ``template`` (NetCDF whose dimensions, coordinates and
+        NaN mask are used for the output) and ``formatting`` (``name`` and
+        ``kwargs`` of a function in ``deep4downscaling.utils.formatting``).
+        Without a template, a gridded predictand is written on the grid
+        rebuilt from the coordinates of the checkpoint, with NaN at the
+        gridpoints that had no target data (see :meth:`_setup_coordinates`).
+        If ``saving_info`` is not provided, nothing is configured for writing
+        and :meth:`downscale` returns the predictions on a ``point``
+        dimension, without NaN. By default None.
 
     ensemble_size : int, optional
         Number of ensemble members. Deterministic models predict once and the
@@ -209,11 +217,6 @@ class Downscaler:
         # Generators of ensemble members 1..M-1 of distributional models,
         # created on first use by _member_generators.
         self._member_rngs = None
-
-        # Cached so from_pred_to_xarray does not recompute it for every member.
-        self._template_mask = (
-            compute_valid_mask(self.template) if self.template is not None else None
-        )
 
         # Runtime inference flags, set by downscale().
         self._amp_dtype = None
@@ -472,10 +475,12 @@ class Downscaler:
         ``member`` is.
         """
         data = self._postprocess_numpy(data)
+        # (B, C, H, W) -> (B, C, G)
+        data = data.reshape(data.shape[0], data.shape[1], -1)
+        self._mask_invalid(data)
         date = np.datetime64(date)
-        ds_pred = from_pred_to_xarray(
-            data, date, vars, lats, lons, template, self.H_y, self.W_y
-        )
+        H, W = self._grid_shape
+        ds_pred = from_pred_to_xarray(data, date, vars, lats, lons, template, H, W)
         ds_pred = ds_pred.assign_coords({"member": member})
         return ds_pred
 
@@ -729,23 +734,104 @@ class Downscaler:
 
     def _setup_coordinates(self) -> None:
         """
-        Set the output coordinates: ``template`` from ``saving_info["template"]``
-        when given, otherwise ``lats`` and ``lons`` from the checkpoint
-        metadata.
+        Set the layout of the output and the gridpoints written as NaN.
+
+        The layout is the first that applies:
+
+        1. ``saving_info["template"]``: the dimensions and coordinates of the
+           template. Gridpoints where the template is NaN are written as NaN.
+        2. A ``saving_info`` and a gridded predictand: the grid rebuilt from
+           the coordinates of the checkpoint, ``(lat, lon)`` or ``(y, x)`` with
+           2D coordinates.
+        3. Otherwise (station predictands, or no ``saving_info``): a ``point``
+           dimension with ``lat`` / ``lon`` coordinates.
+
+        In layouts 2 and 3, with a ``saving_info``, the gridpoints that had no
+        target data in training (``fixed_nan_y`` of the checkpoint) are written
+        as NaN. Without a ``saving_info`` nothing is masked: that is how the
+        trainer uses the downscaler for the tracker diagnostics.
+
+        Sets ``template``, ``lats``, ``lons``, ``_template_mask``,
+        ``_grid_shape`` and ``_invalid_y``.
+
+        Raises
+        ------
+        ValueError
+            If the mask of the template or of the checkpoint does not have one
+            value per predictand variable and gridpoint.
         """
         template_path = None
         if self.saving_info is not None:
             template_path = self.saving_info.get("template", None)
+
+        self.template = None
+        # Cached so from_pred_to_xarray does not recompute it for every member.
+        self._template_mask = None
+        self.lats = None
+        self.lons = None
+        # (H, W) given to from_pred_to_xarray; (None, None) keeps the points.
+        self._grid_shape = (self.H_y, self.W_y)
+        # (C_y, G_y) gridpoints written as NaN, or None when there are none.
+        invalid = None
+
         if template_path is not None:
             self.template = xr.open_dataset(template_path)
-            self.lats = None
-            self.lons = None
-            logger.info("Using provided template for coordinates.")
+            self._template_mask = compute_valid_mask(self.template)
+            invalid = invalid_gridpoints_of_template(self._template_mask, self.vars_y)
+            logger.info("Using the template for the output grid and its NaN mask.")
         else:
-            self.template = None
             self.lats = self.metadata["lats_y"]
             self.lons = self.metadata["lons_y"]
-            logger.warning("No template provided; using lats/lons from metadata.")
+            if self.saving_info is None:
+                self._grid_shape = (None, None)
+            else:
+                invalid = self.metadata.get("fixed_nan_y", None)
+                if invalid is None:
+                    logger.warning(
+                        "The checkpoint does not list the gridpoints without "
+                        "target data, so none is written as NaN. Give "
+                        "saving_info.template to mask them."
+                    )
+                if self.H_y is not None and self.W_y is not None:
+                    logger.info(
+                        "No template provided; the output grid is rebuilt from "
+                        "the coordinates of the checkpoint."
+                    )
+                else:
+                    logger.info(
+                        "No template provided; the output keeps the 'point' "
+                        "dimension of the predictand."
+                    )
+
+        if invalid is not None:
+            invalid = np.asarray(invalid, dtype=bool)
+            expected_shape = (len(self.vars_y), self.G_y)
+            if invalid.shape != expected_shape:
+                raise ValueError(
+                    "The mask of gridpoints without data has shape "
+                    f"{invalid.shape}, expected {expected_shape} (predictand "
+                    "variables, gridpoints). Check that saving_info.template is "
+                    "on the grid of the predictand."
+                )
+            if not invalid.any():
+                invalid = None
+        self._invalid_y = invalid
+
+    def _mask_invalid(self, preds: np.ndarray) -> None:
+        """
+        Set the gridpoints without target data to NaN, in place.
+
+        Parameters
+        ----------
+        preds : np.ndarray
+            Predictions in physical space, ``(..., C, G)``.
+
+        Returns
+        -------
+        None
+        """
+        if self._invalid_y is not None:
+            preds[..., self._invalid_y] = np.nan
 
     def _setup_formatting(self) -> None:
         """
@@ -1829,8 +1915,16 @@ class Downscaler:
         Returns
         -------
         xr.Dataset
-            Predictions with a ``member`` dimension.
+            Predictions with a ``member`` dimension, in the layout chosen by
+            :meth:`_setup_coordinates`.
+
+        Notes
+        -----
+        ``preds`` is modified in place: the gridpoints without target data
+        are set to NaN.
         """
+        self._mask_invalid(preds)
+        H, W = self._grid_shape
         members = [
             from_pred_to_xarray(
                 preds[m],
@@ -1839,8 +1933,8 @@ class Downscaler:
                 self.lats,
                 self.lons,
                 self.template,
-                self.H_y,
-                self.W_y,
+                H,
+                W,
                 precomputed_mask=self._template_mask,
             )
             for m in range(preds.shape[0])

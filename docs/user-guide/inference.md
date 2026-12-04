@@ -100,13 +100,27 @@ saving_info:
 | Key | Meaning |
 | --- | --- |
 | `file` | Output file: a relative path goes under `id_dir/outputs/predictions/`, an absolute path is used as it is |
-| `template` | Optional NetCDF whose grid and NaN mask are used for the output |
+| `template` | Optional NetCDF whose dimensions, coordinates and NaN mask are used for the output |
 | `formatting` | Optional function of `deep4downscaling.utils.formatting` (`name`) and its `kwargs`; give `kwargs` whenever `formatting` is set |
 
-Without a template, the variables have dimensions `(member, time, point)` with `lat` and
-`lon` coordinates per point, taken from the checkpoint. With a template, they are written on
-the template grid (`member`, `time` and the template's spatial dimensions), masked where the
-template is NaN. One data variable is written per predictand.
+One data variable is written per predictand, with dimensions `member`, `time` and the grid
+of the predictand:
+
+| Predictand | `template` | Spatial dimensions | Written as NaN |
+| --- | --- | --- | --- |
+| Any | given | Those of the template, with its coordinates | Gridpoints where the template variable has a NaN |
+| Latitude-longitude grid | none | `lat`, `lon` | Gridpoints without target data in training |
+| Other regular grids (rotated, projected) | none | `y`, `x`, with 2D `lat` and `lon` coordinates | Gridpoints without target data in training |
+| Stations | none | `point`, with `lat` and `lon` coordinates | Stations without target data in training |
+
+Without a template, the grid is rebuilt from the coordinates stored in the checkpoint. The
+original names of the dimensions and the projection coordinates are not stored, so give a
+template to keep them. The gridpoints without target data are those that are NaN at every
+time step of the predictand stores. Checkpoints written before version 2 do not list them
+and keep the coordinates in single precision: with those, give a template to mask the output
+and to get the exact coordinates.
+
+A multi-variable template gives each predictand the mask of the variable with the same name.
 
 `cordex_ml` replaces the global attributes with those of `attributes_dict` (the CORDEX
 ML-Benchmark attributes: `project_id`, `activity_id`, `source_type`, `esd_method_id`, ...;

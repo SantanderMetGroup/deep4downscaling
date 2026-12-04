@@ -25,6 +25,7 @@ Author: Jorge Baño-Medina
 
 import logging
 
+import numpy as np
 import xarray as xr
 from torch.utils.data import ConcatDataset
 
@@ -173,6 +174,18 @@ class MultiSourceDataset(ConcatDataset):
             ``(lats, lons)`` of the reference source.
         """
         return self.reference.get_coords()
+
+    def get_fixed_nan(self) -> np.ndarray:
+        """
+        Return the predictand gridpoints that never have data.
+
+        Returns
+        -------
+        np.ndarray
+            Boolean array of shape (C_y, G_y): True where a predictand variable
+            is NaN at every time step of every source.
+        """
+        return np.logical_and.reduce([d.get_fixed_nan() for d in self.datasets])
 
     def get_transform2D(self) -> bool:
         """

@@ -370,15 +370,15 @@ Run:
 d4d-downscale deepesd_mse/inference.yaml
 ```
 
-**Expected output.** The log reports the loaded checkpoint, the output path, the number of dates to downscale (365 for 1981), one line per batch, a warning that no template was given (the coordinates are then taken from the checkpoint metadata) and the file written. The predictions are in `deepesd_mse/outputs/predictions/1981.nc`.
+**Expected output.** The log reports the loaded checkpoint, the output path, the number of dates to downscale (365 for 1981), one line per batch, a note that no template was given (the grid is then rebuilt from the coordinates of the checkpoint) and the file written. The predictions are in `deepesd_mse/outputs/predictions/1981.nc`.
 
-Without a template, the file has dimensions `(member, time, point)`, with `lat` and `lon` coordinates on `point`. The time stamps are those of the predictor store (12:00 for this benchmark).
+The file has dimensions `member`, `time` and the two dimensions of the predictand grid, with `lat` and `lon` coordinates. Gridpoints without target data in training are NaN. The time stamps are those of the predictor store (12:00 for this benchmark).
 
 ```python
 import xarray as xr
 
 pred = xr.open_dataset("deepesd_mse/outputs/predictions/1981.nc")
-print(pred["tasmax"].dims)   # ('member', 'time', 'point')
+print(pred["tasmax"].dims)   # ('member', 'time') and the two dimensions of the grid
 ```
 
 ## 5. Plot the results
@@ -486,6 +486,7 @@ target = xr.open_dataset(
     "path/to/data/ALPS_domain/test/historical/target/pr_tasmax_CNRM-CM5_1981-2000.nc"
 ).stack(point=("y", "x"))
 pred = xr.open_dataset("deepesd_mse/outputs/predictions/1981.nc").isel(member=0)
+pred = pred.stack(point=pred["tasmax"].dims[1:])   # (time, grid) -> (time, point)
 
 fig = plot_date_from_1D_spatial_field(
     data=[target["tasmax"], pred["tasmax"]],

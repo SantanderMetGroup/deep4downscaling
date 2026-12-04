@@ -244,7 +244,7 @@ Run:
 d4d-downscale deepesd_anemoi/inference.yaml
 ```
 
-**Expected output.** `deepesd_anemoi/outputs/predictions/1981.nc`, with dimensions `(member, time, point)` and `lat`/`lon` coordinates, as in the DeepESD tutorial. The output time stamps are those of the predictor store.
+**Expected output.** `deepesd_anemoi/outputs/predictions/1981.nc`, with dimensions `member`, `time` and the two dimensions of the predictand grid and `lat`/`lon` coordinates, as in the DeepESD tutorial. The output time stamps are those of the predictor store.
 
 ## 5. Plot the results
 

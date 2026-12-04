@@ -241,7 +241,7 @@ inference_params:
 d4d-downscale deepesd_ddp/inference.yaml
 ```
 
-**Expected output.** `deepesd_ddp/outputs/predictions/1981.nc`, with dimensions `(member, time, point)`. The keys are explained in [step 4 of the DeepESD tutorial](deepesd.md#4-downscale).
+**Expected output.** `deepesd_ddp/outputs/predictions/1981.nc`, with dimensions `member`, `time` and the two dimensions of the predictand grid. The keys are explained in [step 4 of the DeepESD tutorial](deepesd.md#4-downscale).
 
 ## 5. Plot the results
 

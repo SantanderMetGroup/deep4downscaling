@@ -113,8 +113,9 @@ the gradient stays in operator space.
 | Geographic point | `{type: point, lat: 46.0, lon: 10.0}` |
 | Flat (1D) predictand grids | `{type: box, g: [0, 500]}` |
 
-`i` indexes rows (`H_y`), `j` columns (`W_y`). The region is intersected with the valid
-(non-NaN) mask of the template when one is given.
+`i` indexes rows (`H_y`), `j` columns (`W_y`). The region is intersected with the
+gridpoints that have target data: the valid (non-NaN) mask of the template when one is given,
+otherwise the gridpoints that had target data in training.
 
 ## Output
 

@@ -488,7 +488,14 @@ def from_pred_to_xarray(
     precomputed_mask: xr.Dataset | None = None,
 ) -> xr.Dataset:
     """
-    Convert numpy predictions into a dataset, with or without a template.
+    Convert numpy predictions into a dataset.
+
+    The layout of the result is the first that applies:
+
+    1. With ``template``: its spatial dimensions and coordinates.
+    2. With ``H`` and ``W``: the grid rebuilt from ``lats`` and ``lons``
+       (see :func:`grid_coords_from_points`).
+    3. Otherwise: a ``point`` dimension with ``lat`` / ``lon`` coordinates.
 
     Parameters
     ----------
@@ -502,23 +509,24 @@ def from_pred_to_xarray(
         Names of the output channels (length C).
 
     lats : np.ndarray
-        Flattened latitudes of the ``point`` dimension, used when ``template``
-        is None.
+        Latitude of each gridpoint (length G, row-major), used when
+        ``template`` is None.
 
     lons : np.ndarray
-        Flattened longitudes of the ``point`` dimension, used when ``template``
-        is None.
+        Longitude of each gridpoint (length G, row-major), used when
+        ``template`` is None.
 
     template : xr.Dataset, optional
-        When provided, the spatial mask and coordinates are taken from it.
+        When provided, the spatial dimensions and coordinates are taken from
+        it.
 
     H : int, optional
-        Grid height used to reshape (B, C, G) predictions when a template is
-        given.
+        Grid height. Reshapes (B, C, G) predictions; without a template, it
+        also selects the grid layout.
 
     W : int, optional
-        Grid width used to reshape (B, C, G) predictions when a template is
-        given.
+        Grid width. Reshapes (B, C, G) predictions; without a template, it
+        also selects the grid layout.
 
     precomputed_mask : xr.Dataset, optional
         Spatial NaN mask (output of ``compute_valid_mask(template)``). When
@@ -528,13 +536,19 @@ def from_pred_to_xarray(
     Returns
     -------
     xr.Dataset
-        The predictions, as float32 on the template grid, or on a ``point``
-        dimension with ``lat``/``lon`` coordinates when there is no template.
+        The predictions: float32 on the grid (layouts 1 and 2), or on a
+        ``point`` dimension (layout 3).
 
     Raises
     ------
     ValueError
         If ``data_pred`` is not 3D or 4D.
+
+    Notes
+    -----
+    No gridpoint is masked here: the template only lends its dimensions and
+    coordinates. The downscaler sets the gridpoints without target data to NaN
+    before calling this function (see :func:`invalid_gridpoints_of_template`).
     """
     # Normalise to datetime64[ns] so xarray/NetCDF always writes a typed time
     # axis, whether the caller passed a string, a numpy scalar or a list.
@@ -559,10 +573,98 @@ def from_pred_to_xarray(
         )
         return _pred_to_xarray_on_template(data_pred, time, vars, mask)
 
-    if data_pred.ndim == 4:
-        # (B, C, H, W) -> (B, C, G)
-        data_pred = data_pred.reshape(B, C, H * W)
+    if H is not None and W is not None:
+        # (B, C, G) -> (B, C, H, W)
+        data_pred = data_pred.reshape(B, C, H, W)
+        return _pred_to_xarray_on_grid(data_pred, time, vars, lats, lons)
+
     return _pred_to_xarray_on_points(data_pred, time, vars, lats, lons)
+
+
+def grid_coords_from_points(
+    lats: np.ndarray, lons: np.ndarray, H: int, W: int
+) -> tuple[tuple[str, str], dict]:
+    """
+    Rebuild the dimensions and coordinates of a regular grid from the
+    coordinates of its gridpoints.
+
+    Parameters
+    ----------
+    lats : np.ndarray
+        Latitude of each gridpoint, of length ``H * W`` in row-major order (as
+        ``d4d-create`` writes it).
+
+    lons : np.ndarray
+        Longitude of each gridpoint, of length ``H * W`` in row-major order.
+
+    H : int
+        Grid height.
+
+    W : int
+        Grid width.
+
+    Returns
+    -------
+    tuple[str, str]
+        Names of the spatial dimensions: ``("lat", "lon")`` when every row has
+        one latitude and every column one longitude, ``("y", "x")`` otherwise
+        (rotated or projected grids).
+
+    dict
+        Coordinates for ``xr.DataArray``: 1D ``lat`` and ``lon`` for a
+        latitude-longitude grid, 2D ``lat`` and ``lon`` on ``(y, x)``
+        otherwise.
+
+    Raises
+    ------
+    ValueError
+        If ``lats`` or ``lons`` do not have ``H * W`` values.
+    """
+    lats = np.asarray(lats)
+    lons = np.asarray(lons)
+    if lats.size != H * W or lons.size != H * W:
+        raise ValueError(
+            f"Cannot rebuild a {H} x {W} grid from {lats.size} latitudes and "
+            f"{lons.size} longitudes."
+        )
+    lats_2d = lats.reshape(H, W)
+    lons_2d = lons.reshape(H, W)
+
+    one_lat_per_row = np.array_equal(lats_2d, np.broadcast_to(lats_2d[:, :1], (H, W)))
+    one_lon_per_column = np.array_equal(lons_2d, np.broadcast_to(lons_2d[:1, :], (H, W)))
+    if one_lat_per_row and one_lon_per_column:
+        return ("lat", "lon"), {"lat": lats_2d[:, 0], "lon": lons_2d[0, :]}
+    return ("y", "x"), {"lat": (("y", "x"), lats_2d), "lon": (("y", "x"), lons_2d)}
+
+
+def invalid_gridpoints_of_template(mask: xr.Dataset, vars: list[str]) -> np.ndarray:
+    """
+    Gridpoints where a template has no data, for each output variable.
+
+    Parameters
+    ----------
+    mask : xr.Dataset
+        Spatial mask of the template (``compute_valid_mask(template)``).
+
+    vars : list[str]
+        Names of the output variables (length C).
+
+    Returns
+    -------
+    np.ndarray
+        Boolean array of shape (C, G), in row-major order: True where the
+        template variable has a NaN at any time.
+
+    Notes
+    -----
+    Each output variable takes the mask variable that gives it its coordinates
+    (see :func:`_template_mask_variable`).
+    """
+    invalid = []
+    for position, var_name in enumerate(vars):
+        valid = mask[_template_mask_variable(mask, var_name, position)].values
+        invalid.append(valid.reshape(-1) == 0)
+    return np.stack(invalid)
 
 
 def _scaling_delta_correction_month(
@@ -634,25 +736,11 @@ def _pred_to_xarray_on_template(
         One float32 variable per channel on the template grid.
     """
     ds_list = []
-    mask_vars = list(mask.data_vars)
     for c, var_name in enumerate(vars):
-        # Pick THIS output variable's spatial mask. Priority:
-        #   1. a mask variable with the same name -> multi-variable templates
-        #      (e.g. all_vars_template.nc) give each field its own valid mask;
-        #   2. the lone mask variable -> single-variable template renamed to
-        #      every target (univariate case);
-        #   3. positional fallback for a multi-variable mask whose names do
-        #      not line up with the targets.
-        if var_name in mask.data_vars:
-            src = var_name
-        elif len(mask_vars) == 1:
-            src = mask_vars[0]
-        else:
-            src = mask_vars[c] if c < len(mask_vars) else mask_vars[0]
         # The mask only lends dims and coords: wrap the prediction directly
         # instead of broadcasting an int mask over time and overwriting it,
         # which cost ~2x the output size per variable on long runs.
-        spatial = mask[src]
+        spatial = mask[_template_mask_variable(mask, var_name, c)]
         ds_list.append(
             xr.DataArray(
                 data_pred[:, c].astype("float32", copy=False),
@@ -662,6 +750,88 @@ def _pred_to_xarray_on_template(
             )
         )
     return xr.Dataset({da.name: da for da in ds_list})
+
+
+def _template_mask_variable(mask: xr.Dataset, var_name: str, position: int) -> str:
+    """
+    Name of the template variable that gives an output variable its grid.
+
+    Parameters
+    ----------
+    mask : xr.Dataset
+        Spatial mask of the template (``compute_valid_mask(template)``).
+
+    var_name : str
+        Name of the output variable.
+
+    position : int
+        Position of the output variable among the output variables.
+
+    Returns
+    -------
+    str
+        The first that applies:
+
+        1. the variable with the same name, so multi-variable templates give
+           each field its own grid and mask;
+        2. the only variable of a single-variable template, used for every
+           output variable;
+        3. the variable at the same position, for a multi-variable template
+           whose names do not match the output variables (the first variable
+           when the template has fewer).
+    """
+    mask_vars = list(mask.data_vars)
+    if var_name in mask.data_vars:
+        return var_name
+    if len(mask_vars) == 1:
+        return mask_vars[0]
+    return mask_vars[position] if position < len(mask_vars) else mask_vars[0]
+
+
+def _pred_to_xarray_on_grid(
+    data_pred: np.ndarray,
+    time: np.ndarray,
+    vars: list[str],
+    lats: np.ndarray,
+    lons: np.ndarray,
+) -> xr.Dataset:
+    """
+    Wrap (B, C, H, W) predictions with the grid rebuilt from the coordinates
+    of the gridpoints.
+
+    Parameters
+    ----------
+    data_pred : np.ndarray
+        Predictions of shape (B, C, H, W).
+
+    time : np.ndarray
+        Time stamps of the samples (length B).
+
+    vars : list[str]
+        Names of the output channels (length C).
+
+    lats : np.ndarray
+        Latitude of each gridpoint (length ``H * W``, row-major).
+
+    lons : np.ndarray
+        Longitude of each gridpoint (length ``H * W``, row-major).
+
+    Returns
+    -------
+    xr.Dataset
+        One float32 variable per channel with dimensions (time, lat, lon), or
+        (time, y, x) with 2D ``lat`` / ``lon`` coordinates.
+    """
+    H, W = data_pred.shape[2:]
+    dims, coords = grid_coords_from_points(lats, lons, H, W)
+    ds = xr.Dataset()
+    for c, var_name in enumerate(vars):
+        ds[var_name] = xr.DataArray(
+            data_pred[:, c].astype("float32", copy=False),
+            dims=("time",) + dims,
+            coords={**coords, "time": time},
+        )
+    return ds
 
 
 def _pred_to_xarray_on_points(

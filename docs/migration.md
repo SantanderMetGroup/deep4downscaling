@@ -37,6 +37,13 @@ The predictand is always flat inside the library (see [Tensor layout](user-guide
 - The loss functions accept only these layouts. A custom model that returned `(B, V, H, W)` must end with `flatten(start_dim=2)`.
 - Existing checkpoints still load: the weights do not change.
 
+The flat layout is internal. Prediction files are written on the grid of the predictand (see
+[Output](user-guide/inference.md#output)):
+
+- Without `saving_info.template`, the variables had dimensions `(member, time, point)`. They now have `(member, time, lat, lon)`, or `(member, time, y, x)` with 2D `lat` and `lon` coordinates for rotated and projected grids. Station predictands keep `point`.
+- Gridpoints without target data are written as NaN: where the template has a NaN, or, without a template, where the predictand was NaN at every time step in training. The template used to give only its grid.
+- New checkpoints store the predictand coordinates in double precision (`lats_y`, `lons_y`) and the gridpoints without target data (`fixed_nan_y`).
+
 ## Renamed names
 
 Recipe **keys** do not change (`run_ID`, `output_dir`, `d4d_trainer`, `d4d_pydataset`, `d4d_downscaler`, `d4d_explainer`, `model_info`, ...). Only the `module:` and `name:` **values** below change.

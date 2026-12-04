@@ -266,14 +266,40 @@ class PyDataset(Dataset):
         Returns
         -------
         np.ndarray
-            Latitudes, float32 of shape (G_y,).
+            Latitudes, float64 of shape (G_y,).
 
         np.ndarray
-            Longitudes, float32 of shape (G_y,).
+            Longitudes, float64 of shape (G_y,).
+
+        Notes
+        -----
+        The values are kept in double precision, as the store holds them:
+        prediction files rebuild their grid from these coordinates, and
+        rounded coordinates would not align with the source data.
         """
-        lats = np.array(self.y[0]["latitudes"][:], dtype=np.float32)
-        lons = np.array(self.y[0]["longitudes"][:], dtype=np.float32)
+        lats = np.array(self.y[0]["latitudes"][:], dtype=np.float64)
+        lons = np.array(self.y[0]["longitudes"][:], dtype=np.float64)
         return lats, lons
+
+    def get_fixed_nan(self) -> np.ndarray:
+        """
+        Return the predictand gridpoints that never have data.
+
+        Returns
+        -------
+        np.ndarray
+            Boolean array of shape (C_y, G_y): True where a predictand variable
+            is NaN at every time step of every predictand store
+            (``idx_fixed_nan`` of the stores).
+        """
+        fixed_nan = np.ones((len(self.vars_y), self.G_y), dtype=bool)
+        for store in self.y:
+            idx_fixed_nan = store.attrs.get("idx_fixed_nan", {})
+            for c, var in enumerate(self.vars_y):
+                in_store = np.zeros(self.G_y, dtype=bool)
+                in_store[np.asarray(idx_fixed_nan.get(var, []), dtype=np.int64)] = True
+                fixed_nan[c] &= in_store
+        return fixed_nan
 
     def get_spatial_dims(self) -> tuple[int | None, int | None, int | None, int | None]:
         """

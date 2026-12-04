@@ -581,13 +581,13 @@ class Explainer(Downscaler):
                 g: [g0, g1]
 
         target_var : str
-            Target variable, used to pick the template's valid mask.
+            Target variable, used to pick its gridpoints with data.
 
         Returns
         -------
         torch.Tensor
-            (G_y,) float32 mask on ``self.device``, intersected with the
-            template's valid (non-NaN) mask.
+            (G_y,) float32 mask on ``self.device``, without the gridpoints
+            that have no target data (see ``_valid_mask_for``).
 
         Notes
         -----
@@ -616,13 +616,13 @@ class Explainer(Downscaler):
 
     def _valid_mask_for(self, target_var: str, spatial: tuple[int, ...]) -> np.ndarray:
         """
-        Boolean valid (non-NaN) mask from the template, or all True.
+        Boolean mask of the gridpoints that have target data.
 
         Parameters
         ----------
         target_var : str
-            Template variable to read; the first data variable is used when it
-            is missing.
+            Predictand variable; the first one is used when it is not a
+            predictand.
 
         spatial : tuple[int, ...]
             Shape of the predictand grid.
@@ -630,23 +630,15 @@ class Explainer(Downscaler):
         Returns
         -------
         np.ndarray
-            Boolean mask of shape ``spatial``. All True when there is no
-            template or its mask cannot be matched to ``spatial``.
+            Boolean mask of shape ``spatial``: False where the downscaler
+            writes NaN (NaN of the template, or gridpoints without target data
+            in training). All True when there are none.
         """
-        if self._template_mask is None:
+        if self._invalid_y is None:
             return np.ones(spatial, dtype=bool)
-        try:
-            m = self._template_mask
-            name = target_var if target_var in m else list(m.data_vars)[0]
-            arr = np.asarray(m[name].values).astype(bool)
-            if arr.shape == tuple(spatial):
-                return arr
-            if arr.size == int(np.prod(spatial)):
-                return arr.reshape(spatial)
-        except Exception as e:  # pragma: no cover - defensive
-            logger.warning("Could not derive valid mask from template (%s).", e)
-        logger.warning("Using all gridpoints as valid.")
-        return np.ones(spatial, dtype=bool)
+        idx_var = self.vars_y.index(target_var) if target_var in self.vars_y else 0
+        # (G_y,) -> (H_y, W_y) or (G_y,)
+        return ~self._invalid_y[idx_var].reshape(spatial)
 
     def _region_to_indices_2d(self, region: dict) -> tuple[int, int, int, int]:
         """

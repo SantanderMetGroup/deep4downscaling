@@ -396,7 +396,7 @@ Run:
 d4d-downscale resdiff/inference.yaml
 ```
 
-**Expected output.** The log reports the loaded checkpoint and regressor, the sampler settings, the number of dates (365) and the progress of the batches. The predictions are in `resdiff/outputs/predictions/1981.nc`, with dimensions `(member, time, point)`, in mm per day.
+**Expected output.** The log reports the loaded checkpoint and regressor, the sampler settings, the number of dates (365) and the progress of the batches. The predictions are in `resdiff/outputs/predictions/1981.nc`, with dimensions `member`, `time` and the two dimensions of the predictand grid, in mm per day.
 
 ## 5. Plot the results
 

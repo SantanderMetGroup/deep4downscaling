@@ -232,7 +232,7 @@ Run:
 d4d-downscale cpmgem/inference.yaml
 ```
 
-**Expected output.** The log reports the loaded checkpoint, the number of dates (365) and the progress of the batches. The predictions are in `cpmgem/outputs/predictions/1981.nc`, with dimensions `(member, time, point)` and one independent sample per member, in mm per day.
+**Expected output.** The log reports the loaded checkpoint, the number of dates (365) and the progress of the batches. The predictions are in `cpmgem/outputs/predictions/1981.nc`, with dimensions `member`, `time` and the two dimensions of the predictand grid and one independent sample per member, in mm per day.
 
 Typical summaries of the ensemble:
 

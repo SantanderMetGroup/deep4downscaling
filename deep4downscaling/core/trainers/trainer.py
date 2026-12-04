@@ -427,6 +427,9 @@ class Trainer:
         self.metadata_dict["lats_y"], self.metadata_dict["lons_y"] = (
             pydataset.get_coords()
         )
+        # (C_y, G_y) gridpoints without target data: the downscaler writes
+        # them as NaN.
+        self.metadata_dict["fixed_nan_y"] = pydataset.get_fixed_nan()
         self.metadata_dict["transform_to_2D_x"] = pydataset.get_transform2D()
         (
             self.metadata_dict["H_x"],
