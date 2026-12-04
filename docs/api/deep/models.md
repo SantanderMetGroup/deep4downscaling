@@ -7,6 +7,25 @@
       members:
         - DeepESD
 
+::: deep4downscaling.deep.models.cnn.noisy_deepesd
+    options:
+      members:
+        - NoisyDeepESD
+
+::: deep4downscaling.deep.models.cnn.discriminator
+    options:
+      members:
+        - DeepESDDiscriminator
+
+## Vision Transformers
+
+::: deep4downscaling.deep.models.vit.downvit
+    options:
+      members:
+        - DownViT
+
+::: deep4downscaling.deep.models.vit.blocks
+
 ## U-Nets
 
 ::: deep4downscaling.deep.models.unet.unet

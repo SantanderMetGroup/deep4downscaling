@@ -1,6 +1,6 @@
 # Models
 
-Models live in `deep4downscaling.deep.models`, organized by family (`cnn`, `unet`,
+Models live in `deep4downscaling.deep.models`, organized by family (`cnn`, `unet`, `vit`,
 `diffusion`). A recipe selects a model by module path and class name under
 `model_info.model_params`, and passes `kwargs` to its constructor. The checkpoint stores this
 block, so inference rebuilds the same model.
@@ -41,7 +41,10 @@ data.
 
 | Model | Module | Class | Called as | Trainer | Downscaler | PyDataset |
 | --- | --- | --- | --- | --- | --- | --- |
-| DeepESD | `deep4downscaling.deep.models.cnn.deepesd` | `DeepESD` | `model(x, f)` | `Trainer` (or `DeepESDTrainer`) | `Downscaler` | `PyDataset` |
+| DeepESD | `deep4downscaling.deep.models.cnn.deepesd` | `DeepESD` | `model(x, f)` | `Trainer` | `Downscaler` | `PyDataset` |
+| NoisyDeepESD | `deep4downscaling.deep.models.cnn.noisy_deepesd` | `NoisyDeepESD` | `model(x, f)` (`f` ignored) | `EnsembleTrainer` | `Downscaler` | `PyDataset` |
+| DownViT | `deep4downscaling.deep.models.vit.downvit` | `DownViT` | `model(x, f)` | `Trainer`; `EnsembleTrainer` with `noise_injection` | `Downscaler` | `PyDataset` |
+| DeepESD discriminator | `deep4downscaling.deep.models.cnn.discriminator` | `DeepESDDiscriminator` | `model(x, y)` | none (it is the discriminator of a conditional GAN, not a model to train on its own) | none | `PyDataset` |
 | U-Net | `deep4downscaling.deep.models.unet.unet` | `UNet` | `model(x)` | see note | see note | `PyDataset` |
 | SongUNet (deterministic) | `deep4downscaling.deep.models.unet.song_unet` | `SongUNet` | `model(x, t, cond_low, cond_high)` | `SongUNetDetTrainer` | `SongUNetDetDownscaler` | `PyDataset` |
 | ResDiff | `deep4downscaling.deep.models.diffusion.edm_precond` | `build_edm_model` (returns `EDMPrecond` around a `SongUNet`) | `model(x, sigma, cond_low, cond_high)` | `ResDiffTrainer` | `ResDiffDownscaler` | `ResDiffPyDataset` |
@@ -51,6 +54,14 @@ Module paths of the trainers, downscalers and datasets are listed in
 [Training](training.md#model-specific-classes) and [Inference](inference.md#model-specific-downscalers).
 Explainability is available for DeepESD (`Explainer`) and the deterministic SongUNet
 (`ExplainerSongUNetDet`).
+
+!!! note "Stochastic models"
+    A model whose forward pass draws random noise (`NoisyDeepESD`, and `DownViT` with
+    `noise_injection`) has the attribute `stochastic_forward = True`. Each call of
+    `forward` returns one ensemble member, a tensor of shape `(B, V, GP)`. The
+    `EnsembleTrainer` (`deep4downscaling.core.trainers.trainer_ensemble`) calls the model
+    `members` times per batch and scores the ensemble with `CRPSLoss` or
+    `CRPSSpectralLoss`, and the downscaler calls it once per ensemble member.
 
 !!! note "U-Net"
     `UNet.forward` takes only the predictors, while the base `Trainer`
@@ -102,6 +113,144 @@ with deep learning (DeepESD): contribution to CORDEX EUR-44, Geosci. Model Dev.,
 6747–6758, <https://doi.org/10.5194/gmd-15-6747-2022>, 2022.
 
 Recipes: `recipes/DEEPESD_MSE`, `recipes/DEEPESD_ASYM`, `recipes/DEEPESD_BG`.
+
+## NoisyDeepESD
+
+Stochastic DeepESD for ensemble training. Gaussian noise channels are concatenated to the
+input of each of the three convolutions (`noise_channels` before the first one, then
+`noise_channels - ceil(0.3 * noise_channels)` and `noise_channels - ceil(0.6 * noise_channels)`),
+so every forward pass returns a different member. It has only the deterministic head and
+no forcing input: `forward(x, f)` accepts `f` and ignores it. Requires
+`transform_to_2D: true` on the predictors.
+
+| Argument | Default | Meaning |
+| --- | --- | --- |
+| `x_shape` | required | `(C, H, W)` of the predictors |
+| `y_shape` | required | `(V, H, W)` or `(V, GP)` of the predictands |
+| `noise_channels` | required | Noise channels before the first convolution (greater than 0) |
+| `filters` | `[50, 25, 10]` | Filters of the three convolutions |
+| `kernel_size` | `3` | Kernel size (padding keeps the size) |
+| `output_activation` | none | Per-variable activations of the output |
+
+```yaml
+d4d_trainer:
+  name: EnsembleTrainer
+  module: deep4downscaling.core.trainers.trainer_ensemble
+model_info:
+  loss_params:
+    name: CRPSLoss
+    module: deep4downscaling.deep.loss
+    kwargs: {ignore_nans: true}
+  model_params:
+    name: NoisyDeepESD
+    module: deep4downscaling.deep.models.cnn.noisy_deepesd
+    kwargs:
+      x_shape: [15, 16, 16]
+      y_shape: [1, 128, 128]
+      noise_channels: 10
+      filters: [50, 25, 10]
+  training_params:
+    kwargs: {members: 2}
+```
+
+## DeepESDDiscriminator
+
+Discriminator for a DeepESD-based conditional GAN. The predictors go through three
+convolutions with LeakyReLU (slope 0.2); the flattened features are concatenated with the
+flattened high-resolution field and passed through fully connected layers of 256, 64 and 1
+units. It is called as `model(x, y)`, with `x` of shape `(B, C, H, W)` and the real or
+generated field `y` of shape `(B, V, GP)`, and returns logits of shape `(B, 1)`: there is
+no final sigmoid, so use it with `torch.nn.BCEWithLogitsLoss` (or apply `torch.sigmoid`
+to get the probability that `y` is real).
+
+| Argument | Default | Meaning |
+| --- | --- | --- |
+| `x_shape` | required | `(C, H, W)` of the predictors |
+| `y_shape` | required | `(V, H, W)` or `(V, GP)` of the predictands |
+| `filters` | `[50, 25, 25]` | Filters of the three convolutions |
+| `kernel_size` | `3` | Kernel size (padding keeps the size) |
+
+```yaml
+name: DeepESDDiscriminator
+module: deep4downscaling.deep.models.cnn.discriminator
+kwargs:
+  x_shape: [15, 16, 16]
+  y_shape: [1, 128, 128]
+  filters: [50, 25, 25]
+```
+
+## DownViT
+
+Vision Transformer. Patches of `patch_size x patch_size` predictor cells are embedded as
+tokens (with learned positional embeddings) and processed by `depth` transformer blocks.
+The tokens are reshaped into the coarse token grid, refined by a residual CNN block and
+decoded to the predictand grid, which must be the token grid upscaled by an integer factor
+`scale` in both directions. Optional forcings on the predictand grid (e.g. orography) are
+cut into the `scale x scale` patch under each token, projected to `dim` and added to the
+tokens after the transformer. Requires `transform_to_2D: true` on the predictors.
+
+| Argument | Default | Meaning |
+| --- | --- | --- |
+| `x_shape` | required | `(C, H, W)` of the predictors; `H` and `W` divisible by `patch_size` |
+| `y_shape` | required | `(V, H, W)` or `(V, GP)` of the predictands (with `(V, GP)` the grid is square) |
+| `patch_size` | required | Side of the patches embedded as tokens |
+| `dim` | required | Token dimension (divisible by `num_heads`) |
+| `depth` | required | Number of transformer blocks |
+| `num_heads` | required | Attention heads per block |
+| `mlp_dim` | required | Hidden size of the MLP of each block |
+| `dropout` | `0.0` | Dropout of the embeddings, attention and MLPs |
+| `decoder` | `pixelshuffle` | `pixelshuffle` (x2 PixelShuffle stages and convolutions at full resolution; `scale` must be a power of 2) or `linear` (each token decoded independently into its patch; can show seams) |
+| `noise_injection` | none | none (deterministic), `cln` or `concat` (see below) |
+| `noise_channels` | none | Channels of each noise sample; required with `noise_injection` |
+| `noise_dim` | none | Dimension of the noise embedding; required with `cln` |
+| `noise_mode` | `patch` | `patch` (noise varies in space) or `global` (one value per sample and channel) |
+| `f_shape` | none | `(C_f, GP)` or `(C_f, H, W)` of the forcings; enables the forcing input |
+| `output_activation` | none | Per-variable activations of the output |
+
+With `noise_injection`, the model draws Gaussian noise in every forward pass and returns
+one ensemble member per call (`stochastic_forward = True`):
+
+- `cln`: one noise sample is embedded by a small MLP and conditions every transformer block
+  through conditional layer normalization, as in AIFS-CRPS.
+- `concat`: noise channels are concatenated to the predictors before the patch embedding,
+  to the tokens at each transformer block (a new sample per block) and to the token grid
+  before the CNN block, as in `NoisyDeepESD`.
+
+```yaml
+d4d_trainer:
+  name: EnsembleTrainer
+  module: deep4downscaling.core.trainers.trainer_ensemble
+model_info:
+  loss_params:
+    name: CRPSLoss
+    module: deep4downscaling.deep.loss
+    kwargs: {ignore_nans: true}
+  model_params:
+    name: DownViT
+    module: deep4downscaling.deep.models.vit.downvit
+    kwargs:
+      x_shape: [15, 16, 16]
+      y_shape: [1, 128, 128]
+      patch_size: 2
+      dim: 256
+      depth: 6
+      num_heads: 8
+      mlp_dim: 512
+      decoder: pixelshuffle
+      noise_injection: cln
+      noise_channels: 8
+      noise_dim: 32
+      noise_mode: patch
+  training_params:
+    kwargs: {members: 2}
+```
+
+Without `noise_injection` it is a deterministic model trained with the base `Trainer` and
+any deterministic loss.
+
+Reference: Lang, S., Alexe, M., Clare, M. C., Roberts, C., Adewoyin, R., Bouallègue, Z. B.,
+et al. (2024). AIFS-CRPS: ensemble forecasting using a model trained with a loss function
+based on the continuous ranked probability score. arXiv preprint arXiv:2412.15832.
 
 ## U-Net
 
