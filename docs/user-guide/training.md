@@ -322,7 +322,7 @@ checkpoint. See [Models](models.md) and [Losses](losses.md).
 | `compile` | `false` | `torch.compile` the model: `true` (mode `default`) or a mode name (`reduce-overhead`, `max-autotune`) |
 | `ddp_find_unused_parameters` | `false` | Passed to `DistributedDataParallel` |
 | `metrics` | none | Training-time metrics, see below |
-| `kwargs` | `{}` | Extra keyword arguments of the trainer's `model_backprop` (for example `noise_params` of the diffusion trainers, `members` of `DeepESDTrainer`) |
+| `kwargs` | `{}` | Extra keyword arguments of the trainer's `model_backprop` (for example `noise_params` of the diffusion trainers, `members` of `EnsembleTrainer`) |
 | `patching` | none | Patch-based training, `SongUNetDetTrainer` and `ResDiffTrainer` only |
 | `pad_to_multiple` | none | Reflection padding of the predictand grid, `SongUNetDetTrainer` and `ResDiffTrainer` only |
 
@@ -384,8 +384,9 @@ metrics is the expected value of the predicted distribution, in the normalized m
 `p * (shape * scale + threshold)` for the Bernoulli-gamma.
 
 Metrics need a `validation_period`, and trainers that override `model_backprop` must also
-override `predict_batch` (`SongUNetDetTrainer` does; `DeepESDTrainer`, `CPMGEMTrainer` and
-`ResDiffTrainer` do not, and raise `NotImplementedError`).
+override `predict_batch` (`SongUNetDetTrainer` and `EnsembleTrainer` do; `CPMGEMTrainer` and
+`ResDiffTrainer` do not, and raise `NotImplementedError`). `EnsembleTrainer` scores the mean of
+its members.
 
 #### Patching and padding (SongUNet-based trainers)
 
@@ -427,7 +428,7 @@ d4d_pydataset:
 | Class | Module | Use |
 | --- | --- | --- |
 | `Trainer` | `deep4downscaling.core.trainers.trainer` | Default. Calls `model(x, f)` |
-| `DeepESDTrainer` | `deep4downscaling.core.trainers.trainer_deepesd` | Runs `members` forward passes per batch (`training_params.kwargs.members`, default 2) and passes the stacked `(B, M, C, ...)` output to the loss |
+| `EnsembleTrainer` | `deep4downscaling.core.trainers.trainer_ensemble` | For models with a random forward pass (`NoisyDeepESD`, `DownViT` with noise). Runs `members` forward passes per batch (`training_params.kwargs.members`, default 2, at least 2) and passes the stacked `(B, M, V, GP)` ensemble to a CRPS loss (`CRPSLoss` or `CRPSSpectralLoss`, required) |
 | `SongUNetDetTrainer` | `deep4downscaling.core.trainers.trainer_song_unet_det` | Deterministic SongUNet: `model(x=0, t=0, cond_low=x, cond_high=f)`; optional patching and padding |
 | `CPMGEMTrainer` | `deep4downscaling.core.trainers.trainer_cpmgem` | Sub-VP SDE diffusion; `training_params.kwargs.noise_params` (`beta_min`, `beta_max`, `t_min` default 1e-5) |
 | `ResDiffTrainer` | `deep4downscaling.core.trainers.trainer_resdiff` | EDM residual diffusion; `training_params.kwargs.noise_params` (`P_mean`, `P_std`, `sigma_min`, `sigma_max`); needs `ResDiffPyDataset` |

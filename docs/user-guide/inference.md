@@ -44,7 +44,7 @@ inference_params:                   # optional
 | --- | --- | --- | --- |
 | `run_ID`, `output_dir` | yes | | Run directory, the same as in training |
 | `input_data` | yes | | Predictors to downscale, see below |
-| `ensemble_size` | yes | | Number of members. Deterministic models predict once and the field is repeated in every member. Models trained with `NLLBerGammaLoss` or `NLLGaussianLoss` draw one independent sample per member, see [Stochastic losses](#stochastic-losses) |
+| `ensemble_size` | yes | | Number of members. Deterministic models predict once and the field is repeated in every member. Models trained with `NLLBerGammaLoss` or `NLLGaussianLoss` draw one independent sample per member, see [Stochastic losses](#stochastic-losses). Models with a random forward pass (`NoisyDeepESD`, `DownViT` with noise) run one forward pass per member |
 | `model_file` | yes | | Checkpoint file name in `id_dir/outputs/models/` |
 | `saving_info` | yes | | Output files, see [Output](#output) |
 | `forcing_data` | no | none | Forcings, needed when the model was trained with `data.forcings` |

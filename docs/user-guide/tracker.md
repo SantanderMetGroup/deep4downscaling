@@ -121,10 +121,11 @@ dropped.
 
 ```
 outputs/tracker/
-  losses.csv                     # epoch, train_loss, val_loss (rewritten every epoch)
+  losses.csv                     # epoch, train_loss, val_loss and the loss terms (rewritten every epoch)
   metric_<name>_<var>.csv        # epoch, min, mean, max (one row per diagnostic epoch)
   epoch_0010/
     loss_curve.png               # losses up to this epoch
+    loss_components.png          # terms of the loss up to this epoch (losses with terms only)
     evolution_<name>_<var>.png   # min-max line and mean marker per diagnostic epoch
     group_<name>.png             # combined panel of `group: true` entries
     map_<var>_<YYYY-MM-DD>.png   # ground truth vs prediction (and difference)
@@ -159,7 +160,10 @@ rmse = pd.read_csv("outputs/tracker/metric_rmse_tasmax.csv")
 best_epoch = losses.loc[losses["val_loss"].idxmin(), "epoch"]
 ```
 
-- `losses.csv` has one row per epoch; `val_loss` is empty without validation.
+- `losses.csv` has one row per epoch; `val_loss` is empty without validation. Losses made of
+  several terms add one `train_<term>` and one `val_<term>` column per term: `accuracy` and
+  `spread` for `CRPSLoss`; `field_accuracy`, `field_spread`, `spectral_accuracy` and
+  `spectral_spread` for `CRPSSpectralLoss`. Other losses keep the three columns.
 - In `metric_*.csv`, `mean` is the spatial mean of the diagnostic; `min` and `max` show its
   spread across gridpoints. With `abs: true` the mean is a mean absolute error. A resumed
   run does not write the rows of an epoch a second time.

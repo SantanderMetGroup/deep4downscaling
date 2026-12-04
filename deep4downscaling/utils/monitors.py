@@ -65,7 +65,9 @@ class Monitor:
         """
 
     def log_losses(self, epoch: int, train_losses: list[float],
-                   valid_losses: list[float] | None) -> None:
+                   valid_losses: list[float] | None,
+                   loss_components: dict[str, dict[str, list[float]]] | None = None,
+                   ) -> None:
         """
         Record the training and validation losses up to the current epoch.
 
@@ -79,6 +81,11 @@ class Monitor:
 
         valid_losses : list[float] or None
             Validation loss of every epoch so far, or None without validation data.
+
+        loss_components : dict[str, dict[str, list[float]]], optional
+            Terms of the loss of every epoch so far, for losses made of several
+            terms: ``{"train": {term: values}, "val": {term: values}}``. By
+            default None.
 
         Returns
         -------
@@ -146,6 +153,7 @@ class TrackerMonitor(Monitor):
         # Kept so the diagnostics snapshot can redraw the loss curve.
         self._train_losses = []
         self._valid_losses = None
+        self._loss_components = None
 
     def on_training_start(self, epoch_init: int) -> None:
         """
@@ -190,7 +198,9 @@ class TrackerMonitor(Monitor):
             self._diag_ref = (last_epoch // self.compute_every) * self.compute_every
 
     def log_losses(self, epoch: int, train_losses: list[float],
-                   valid_losses: list[float] | None) -> None:
+                   valid_losses: list[float] | None,
+                   loss_components: dict[str, dict[str, list[float]]] | None = None,
+                   ) -> None:
         """
         Write the loss history to ``losses.csv``.
 
@@ -205,13 +215,20 @@ class TrackerMonitor(Monitor):
         valid_losses : list[float] or None
             Validation loss of every epoch so far, or None without validation data.
 
+        loss_components : dict[str, dict[str, list[float]]], optional
+            Terms of the loss of every epoch so far, written as extra columns
+            (see ``tracker_write_losses``). By default None.
+
         Returns
         -------
         None
         """
         self._train_losses = train_losses
         self._valid_losses = valid_losses
-        tracker_write_losses(train_losses, valid_losses, self.tracker_dir)
+        self._loss_components = loss_components
+        tracker_write_losses(
+            train_losses, valid_losses, self.tracker_dir, loss_components
+        )
 
     def maybe_log_diagnostics(self, epoch: int, vars: list[str], tgt: xr.Dataset,
                               predict: Callable[[], xr.Dataset],
@@ -266,6 +283,7 @@ class TrackerMonitor(Monitor):
             maps_info=self.maps,
             tgt_model=tgt_model,
             prd_model=prd_model,
+            loss_components=self._loss_components,
         )
 
     def _is_due(self, epoch: int) -> bool:

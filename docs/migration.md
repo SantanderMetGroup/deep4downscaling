@@ -44,6 +44,38 @@ The flat layout is internal. Prediction files are written on the grid of the pre
 - Gridpoints without target data are written as NaN: where the template has a NaN, or, without a template, where the predictand was NaN at every time step in training. The template used to give only its grid.
 - New checkpoints store the predictand coordinates in double precision (`lats_y`, `lons_y`) and the gridpoints without target data (`fixed_nan_y`).
 
+Ensembles:
+
+- `DeepESDTrainer` (`core.trainers.trainer_deepesd`) is now `EnsembleTrainer` (`core.trainers.trainer_ensemble`). The old names are mapped with a `FutureWarning`. It needs `CRPSLoss` or `CRPSSpectralLoss` and at least 2 `members` (`training_params.kwargs.members`).
+- `CRPSSpectralLoss` takes the ensemble as one tensor `(B, M, V, GP)` instead of a list of members.
+- The downscaler runs one forward pass per member for models with a random forward pass (`stochastic_forward`). Such a model used to run once, with its field copied to every member.
+- For losses made of several terms, `losses.csv` has one `train_<term>` and one `val_<term>` column per term. Other runs keep the three columns.
+
+## From deep4downscaling v1
+
+Version 2 runs through YAML recipes (`d4d-train`, `d4d-downscale`), so the v1 training loops and notebooks have no direct equivalent. The models and losses ported from v1 changed as follows.
+
+Models:
+
+| v1 | v2 |
+| --- | --- |
+| `ViT`, `NoisyViT` | `DownViT` (`deep.models.vit.downvit`): `noise_injection: null` is `ViT`; `cln` or `concat` is `NoisyViT` |
+| `NoisyDeepESD` | `NoisyDeepESD` (`deep.models.cnn.noisy_deepesd`) |
+| `DeepESD_Discriminator` | `DeepESDDiscriminator` (`deep.models.cnn.discriminator`) |
+
+- Shapes have no batch dimension: `x_shape` is `(C, H, W)` and `y_shape` is `(V, H, W)` or `(V, GP)`. The output is always `(B, V, GP)`, also for one variable. `num_vars` is removed.
+- `last_relu: true` becomes `output_activation` with a ReLU for each variable.
+- The `orog` tensor of `ViT` and `NoisyViT` is removed. Orography is a forcing on the predictand grid: set `f_shape: [1, GP]` and declare it in the `forcings` block of the recipe.
+- `members_for_training` and the list output are removed. Each forward pass returns one member; `EnsembleTrainer` runs `members` passes per batch.
+- `NoisyDeepESD`: `num_channels_noise` becomes `noise_channels` and `filters_last_conv` becomes `filters: [50, 25, <last>]`.
+- `DeepESDDiscriminator` returns logits (apply `torch.sigmoid` for the v1 probability), takes `y` as `(B, V, GP)`, and `filters_last_conv` becomes `filters` (default `[50, 25, 25]`).
+- The layers keep their v1 names, so a v1 `state_dict` loads into the v2 class.
+
+Losses:
+
+- `CRPSLoss` and `CRPSSpectralLoss` keep their arguments and give the same values and gradients. The ensemble is one tensor `(B, M, V, GP)` with the members on dimension 1, instead of a list; the target is `(B, V, GP)`.
+- `last_components` keeps its keys but holds detached 0-d tensors instead of Python floats. The tracker logs them (see [Files written](user-guide/tracker.md#files-written)).
+
 ## Renamed names
 
 Recipe **keys** do not change (`run_ID`, `output_dir`, `d4d_trainer`, `d4d_pydataset`, `d4d_downscaler`, `d4d_explainer`, `model_info`, ...). Only the `module:` and `name:` **values** below change.
@@ -54,7 +86,7 @@ Recipe **keys** do not change (`run_ID`, `output_dir`, `d4d_trainer`, `d4d_pydat
 | Training dataset class | `core.pydatasets.pydataset` : `pydataset` | same module : `PyDataset` |
 | ResDiff training dataset | `core.pydatasets.pydataset_resdiff` : `pydataset_custom` | same module : `ResDiffPyDataset` |
 | Base trainer | `core.trainers.trainer` : `trainer` | same module : `Trainer` |
-| DeepESD trainer | `core.trainers.trainer_deepesd` : `trainer_custom` | same module : `DeepESDTrainer` |
+| Ensemble trainer | `core.trainers.trainer_deepesd` : `trainer_custom` or `DeepESDTrainer` | `core.trainers.trainer_ensemble` : `EnsembleTrainer` |
 | SongUNet trainer | `core.trainers.trainer_song_unet_det` : `trainer_custom` | same module : `SongUNetDetTrainer` |
 | CPMGEM trainer | `core.trainers.trainer_cpmgem` : `trainer_custom` | same module : `CPMGEMTrainer` |
 | ResDiff trainer | `core.trainers.trainer_resdiff` : `trainer_custom` | same module : `ResDiffTrainer` |

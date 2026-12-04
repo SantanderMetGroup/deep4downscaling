@@ -22,6 +22,7 @@ _OLD_PKG = "deep4production"
 _LEGACY_MODULES = {
     f"{_PKG}.deep.models.cnn.DeepESD": f"{_PKG}.deep.models.cnn.deepesd",
     f"{_PKG}.deep.models.unet.abad_unet": f"{_PKG}.deep.models.unet.unet",
+    f"{_PKG}.core.trainers.trainer_deepesd": f"{_PKG}.core.trainers.trainer_ensemble",
 }
 
 # Classes renamed in the clean-up of the public API ((old module, old name) -> new name).
@@ -30,7 +31,8 @@ _LEGACY_NAMES = {
     (f"{_PKG}.core.pydatasets.pydataset", "pydataset"): "PyDataset",
     (f"{_PKG}.core.pydatasets.pydataset_resdiff", "pydataset_custom"): "ResDiffPyDataset",
     (f"{_PKG}.core.trainers.trainer", "trainer"): "Trainer",
-    (f"{_PKG}.core.trainers.trainer_deepesd", "trainer_custom"): "DeepESDTrainer",
+    (f"{_PKG}.core.trainers.trainer_deepesd", "trainer_custom"): "EnsembleTrainer",
+    (f"{_PKG}.core.trainers.trainer_deepesd", "DeepESDTrainer"): "EnsembleTrainer",
     (f"{_PKG}.core.trainers.trainer_song_unet_det", "trainer_custom"): "SongUNetDetTrainer",
     (f"{_PKG}.core.trainers.trainer_cpmgem", "trainer_custom"): "CPMGEMTrainer",
     (f"{_PKG}.core.trainers.trainer_resdiff", "trainer_custom"): "ResDiffTrainer",

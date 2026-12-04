@@ -33,7 +33,8 @@ model-specific class that subclasses `Trainer` and overrides `model_backprop` (a
   `NLLBerGammaLoss` score the expected value of the predicted distribution, in the
   normalized space; the `NLLBerGammaLoss` `threshold` is in the normalized units of the
   target when the predictands have a normalizer.
-- `trainer_deepesd.py`: DeepESD trained on an ensemble of forward passes.
+- `trainer_ensemble.py`: models with a random forward pass, trained on an ensemble of
+  forward passes of each batch with a CRPS loss.
 - `trainer_song_unet_det.py`: deterministic SongUNet regressor, with optional patched
   training and reflection padding.
 - `trainer_cpmgem.py`: CPMGEM diffusion model (continuous-time sub-VP SDE).

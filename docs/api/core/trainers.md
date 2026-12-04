@@ -2,7 +2,7 @@
 
 ::: deep4downscaling.core.trainers.trainer
 
-::: deep4downscaling.core.trainers.trainer_deepesd
+::: deep4downscaling.core.trainers.trainer_ensemble
 
 ::: deep4downscaling.core.trainers.trainer_song_unet_det
 

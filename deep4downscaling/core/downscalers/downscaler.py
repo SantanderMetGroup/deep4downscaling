@@ -113,7 +113,9 @@ class Downscaler:
         Number of ensemble members. Deterministic models predict once and the
         field is replicated across members. Models trained with
         ``NLLBerGammaLoss`` or ``NLLGaussianLoss`` predict once and draw one
-        independent sample per member from the predicted distribution (see
+        independent sample per member from the predicted distribution. Models
+        with a random forward pass (``stochastic_forward``, e.g.
+        ``NoisyDeepESD``) run one forward pass per member (see
         :meth:`_predict_block`). By default 1.
 
     forcing_data : dict, optional
@@ -1371,6 +1373,26 @@ class Downscaler:
             torch.cuda.synchronize()
         return self._postprocess_numpy(pending_cpu.numpy())
 
+    def _collect_forward_members(self, pending_cpu: torch.Tensor) -> np.ndarray:
+        """
+        Wait for a pending device-to-host copy of one forward pass per member
+        and postprocess it.
+
+        Parameters
+        ----------
+        pending_cpu : torch.Tensor
+            CPU buffer returned by :meth:`_async_d2h`, holding the
+            ``(M * B, C, G)`` output of :meth:`_predict_batch_members`.
+
+        Returns
+        -------
+        np.ndarray
+            ``(M, B, C, G)`` prediction in physical space, with M
+            ``ensemble_size``.
+        """
+        preds = self._collect_prediction(pending_cpu)
+        return preds.reshape(self.ensemble_size, -1, *preds.shape[1:])
+
     def _collect_members(self, pending_cpu: torch.Tensor) -> np.ndarray:
         """
         Wait for a pending device-to-host copy of distribution parameters and
@@ -1796,7 +1818,10 @@ class Downscaler:
         :meth:`_build_dataset`. A distributional model (``NLLBerGammaLoss`` or
         ``NLLGaussianLoss``) also runs once per batch; with
         ``ensemble_size > 1`` one sample per member is drawn from its output
-        (:meth:`_collect_members`), otherwise a single sample. Stochastic
+        (:meth:`_collect_members`), otherwise a single sample. A model with a
+        random forward pass (attribute ``stochastic_forward``) runs
+        ``ensemble_size`` forward passes per batch, one per member, with the
+        inputs prepared once (:meth:`_predict_batch_members`). The diffusion
         subclasses override this method.
 
         Parameters
@@ -1817,8 +1842,9 @@ class Downscaler:
         -------
         np.ndarray
             ``(M, T, C, G)`` prediction in physical space, with M
-            ``ensemble_size`` for a distributional model with
-            ``ensemble_size > 1`` and M = 1 otherwise.
+            ``ensemble_size`` for a distributional model or a model with a
+            random forward pass when ``ensemble_size > 1``, and M = 1
+            otherwise.
 
         Notes
         -----
@@ -1827,8 +1853,18 @@ class Downscaler:
         values are needed for postprocessing.
         """
         sample_members = self._distributional and self.ensemble_size > 1
+        # One forward pass per member, unless the members are sampled from a
+        # predicted distribution.
+        forward_members = (
+            not sample_members
+            and self.ensemble_size > 1
+            and getattr(model, "stochastic_forward", False)
+        )
         if sample_members:
             collect = self._collect_members
+            n_members = self.ensemble_size
+        elif forward_members:
+            collect = self._collect_forward_members
             n_members = self.ensemble_size
         else:
             collect = self._collect_prediction
@@ -1839,7 +1875,10 @@ class Downscaler:
         for _, batch_dates in self._iter_date_batches(
             dates, batch_size, verbose, n_members=n_members
         ):
-            p_torch = self._predict_batch(batch_dates, model)
+            if forward_members:
+                p_torch = self._predict_batch_members(batch_dates, model)
+            else:
+                p_torch = self._predict_batch(batch_dates, model)
             p_torch = self._denormalize_prediction(p_torch)
 
             if pending_cpu is not None:
@@ -1851,7 +1890,7 @@ class Downscaler:
         if pending_cpu is not None:
             all_preds.append(collect(pending_cpu))
 
-        if sample_members:
+        if sample_members or forward_members:
             return np.concatenate(all_preds, axis=1)  # (M, T, C, G)
         return np.concatenate(all_preds, axis=0)[None]  # (1, T, C, G)
 
@@ -1878,6 +1917,57 @@ class Downscaler:
         torch.Tensor
             Model output in normalized space, on the device.
         """
+        inp, f = self._prepare_model_inputs(batch_dates)
+        with torch.inference_mode(), self._amp_ctx():
+            return model(inp, f)
+
+    def _predict_batch_members(
+        self, batch_dates: list[str], model: torch.nn.Module
+    ) -> torch.Tensor:
+        """
+        Preprocess a batch of dates once and run one forward pass per ensemble
+        member on it, for models that draw new noise in every pass.
+
+        Parameters
+        ----------
+        batch_dates : list[str]
+            Target dates of the batch.
+
+        model : torch.nn.Module
+            Model to run, called as ``model(x, f)``.
+
+        Returns
+        -------
+        torch.Tensor
+            ``(M * B, C, G)`` model outputs in normalized space, on the device:
+            the B dates of member 0, then those of member 1, and so on, with M
+            ``ensemble_size``.
+        """
+        inp, f = self._prepare_model_inputs(batch_dates)
+        with torch.inference_mode(), self._amp_ctx():
+            return torch.cat([model(inp, f) for _ in range(self.ensemble_size)])
+
+    def _prepare_model_inputs(
+        self, batch_dates: list[str]
+    ) -> tuple[torch.Tensor, torch.Tensor]:
+        """
+        Preprocess the predictors and forcings of a batch of dates and
+        normalize them on the device.
+
+        Parameters
+        ----------
+        batch_dates : list[str]
+            Target dates of the batch.
+
+        Returns
+        -------
+        torch.Tensor
+            Normalized predictors, ``(B, ..., H, W)``.
+
+        torch.Tensor
+            Forcings, ``(B, C_f, ...)`` (zeros when no forcing data is
+            configured).
+        """
         inp = self._stack_to_device(
             [self._preprocess_single_date(d) for d in batch_dates]
         )  # (B, ..., H, W)
@@ -1891,15 +1981,13 @@ class Downscaler:
             inp = self.norm_x(inp, channel_dim=channel_dim)
         if self.forcing_data is not None and self.norm_f is not None:
             f = self.norm_f(f)
-
-        with torch.inference_mode(), self._amp_ctx():
-            return model(inp, f)
+        return inp, f
 
     def _build_dataset(self, preds: np.ndarray, stamps: np.ndarray) -> xr.Dataset:
         """
         Build the output Dataset of one chunk.
 
-        Stochastic subclasses, and distributional models with
+        Stochastic subclasses and models, and distributional models with
         ``ensemble_size > 1``, pass one entry per ensemble member.
         Deterministic models pass a single entry, which is replicated across
         ``ensemble_size`` members.

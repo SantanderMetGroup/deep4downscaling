@@ -152,6 +152,12 @@ class _TrainingState:
     metrics_history : list[dict], optional
         One row per epoch with the losses and the training-time metrics.
         By default empty.
+
+    loss_components : dict[str, dict[str, list[float]]], optional
+        Terms of the loss, for losses made of several terms (for example the
+        accuracy and spread of the CRPS): ``{"train": {term: values},
+        "val": {term: values}}`` with one value per epoch, indexed by epoch.
+        By default no terms.
     """
 
     current_lr: float
@@ -165,6 +171,9 @@ class _TrainingState:
     train_losses: list[float] = field(default_factory=list)
     valid_losses: list[float] = field(default_factory=list)
     metrics_history: list[dict] = field(default_factory=list)
+    loss_components: dict[str, dict[str, list[float]]] = field(
+        default_factory=lambda: {"train": {}, "val": {}}
+    )
 
 
 def _steps_on_metric(scheduler: torch.optim.lr_scheduler.LRScheduler) -> bool:
@@ -834,7 +843,7 @@ class Trainer:
             epoch_start = time.time()
             self._set_sampler_epoch(train_data, epoch)
 
-            train_loss = self._train_one_epoch(
+            train_loss, train_terms = self._train_one_epoch(
                 model, train_data, optimizer, scheduler, ema, loss_function,
                 device, grad_clip, state, kwargs,
             )
@@ -843,11 +852,12 @@ class Trainer:
             if hasattr(loss_function, "on_epoch_end"):
                 loss_function.on_epoch_end(epoch=epoch)
 
-            val_loss = self._validate_one_epoch(
+            val_loss, val_terms = self._validate_one_epoch(
                 model, valid_data, optimizer, loss_function, device, kwargs
             )
             if valid_data is not None:
                 state.valid_losses.append(val_loss)
+            self._record_loss_components(state, epoch, train_terms, val_terms)
 
             # Schedulers driven by a metric step once per epoch, on the validation
             # loss when there is validation data and on the training loss otherwise.
@@ -862,6 +872,7 @@ class Trainer:
                 epoch,
                 state.train_losses,
                 state.valid_losses if valid_data is not None else None,
+                state.loss_components if state.loss_components["train"] else None,
             )
 
             epoch_time = np.round(time.time() - epoch_start, 2)
@@ -2059,7 +2070,9 @@ class Trainer:
         Notes
         -----
         Checkpoints store the loss of every epoch and the best validation loss
-        (``best_val_loss``). Older checkpoints kept only the last 100 losses and
+        (``best_val_loss``), and the terms of the loss of every epoch
+        (``loss_components``) when the loss has terms. Older checkpoints kept
+        only the last 100 losses and
         no ``best_val_loss``: their lists are padded at the front with NaN so
         the list index is the epoch again (with a warning), and the best
         validation loss falls back to the lowest stored one. See
@@ -2084,6 +2097,14 @@ class Trainer:
                 num_stored,
                 num_done,
             )
+        stored_components = checkpoint.get("loss_components") or {}
+        state.loss_components = {
+            split: {
+                term: self._pad_loss_history(values, num_done)
+                for term, values in (stored_components.get(split) or {}).items()
+            }
+            for split in ("train", "val")
+        }
         if state.valid_losses:
             self._restore_best_val_loss(state, checkpoint.get("best_val_loss", None))
         if metric_setup.metrics and checkpoint.get("metrics_history"):
@@ -2444,7 +2465,7 @@ class Trainer:
         grad_clip: float | None,
         state: _TrainingState,
         kwargs: dict,
-    ) -> float:
+    ) -> tuple[float, dict[str, float]]:
         """
         Train the model for one epoch.
 
@@ -2488,11 +2509,16 @@ class Trainer:
         -------
         float
             Mean training loss of the epoch, averaged over the DDP ranks.
+
+        dict[str, float]
+            Mean of every term of the loss (see ``_batch_components``),
+            averaged in the same way. Empty for losses without terms.
         """
         num_batches = len(train_data)
         model.train()
         # Accumulated on the device: one GPU sync (.item()) per epoch.
         train_loss_sum = torch.zeros((), device=device)
+        term_sums = {}
         for batch_data in train_data:
             batch_loss = self.model_backprop(
                 model=model,
@@ -2504,13 +2530,17 @@ class Trainer:
                 **kwargs,
             )
             train_loss_sum = self._accumulate_loss(train_loss_sum, batch_loss, device)
+            self._accumulate_components(
+                term_sums, self._batch_components(loss_function), device
+            )
             state.current_lr = self._optimizer_step(
                 model, optimizer, scheduler, grad_clip, state.current_lr
             )
             if ema is not None:
                 ema.update()
             state.global_step += 1
-        return self._epoch_mean_loss(train_loss_sum, num_batches)
+        train_loss = self._epoch_mean_loss(train_loss_sum, num_batches)
+        return train_loss, self._epoch_mean_components(term_sums, num_batches)
 
     def _validate_one_epoch(
         self,
@@ -2520,7 +2550,7 @@ class Trainer:
         loss_function: Callable,
         device: str | torch.device,
         kwargs: dict,
-    ) -> float | None:
+    ) -> tuple[float | None, dict[str, float]]:
         """
         Compute the validation loss of the epoch.
 
@@ -2549,13 +2579,19 @@ class Trainer:
         float or None
             Mean validation loss, averaged over the DDP ranks, or None without
             validation data.
+
+        dict[str, float]
+            Mean of every term of the loss (see ``_batch_components``),
+            averaged in the same way. Empty for losses without terms and
+            without validation data.
         """
         if valid_data is None:
-            return None
+            return None, {}
         model.eval()
         with torch.no_grad():
             num_batches = len(valid_data)
             val_loss_sum = torch.zeros((), device=device)
+            term_sums = {}
             for batch_data in valid_data:
                 batch_loss = self.model_backprop(
                     model=model,
@@ -2567,7 +2603,11 @@ class Trainer:
                     **kwargs,
                 )
                 val_loss_sum = self._accumulate_loss(val_loss_sum, batch_loss, device)
-            return self._epoch_mean_loss(val_loss_sum, num_batches)
+                self._accumulate_components(
+                    term_sums, self._batch_components(loss_function), device
+                )
+            val_loss = self._epoch_mean_loss(val_loss_sum, num_batches)
+            return val_loss, self._epoch_mean_components(term_sums, num_batches)
 
     @staticmethod
     def _accumulate_loss(
@@ -2619,6 +2659,124 @@ class Trainer:
         loss_local = loss_sum / num_batches
         loss_local = all_reduce_mean(loss_local)
         return loss_local.item()
+
+    def _batch_components(self, loss_function: Callable) -> dict[str, torch.Tensor]:
+        """
+        Terms of the loss of the batch that ``model_backprop`` just processed.
+
+        Parameters
+        ----------
+        loss_function : Callable
+            Loss function of the run.
+
+        Returns
+        -------
+        dict[str, torch.Tensor]
+            Detached scalar of every term, keyed by its name: the
+            ``last_components`` of the loss (set by ``CRPSLoss`` and
+            ``CRPSSpectralLoss``), or an empty dict for losses without terms.
+
+        Notes
+        -----
+        The terms are logged by the tracker as extra columns of ``losses.csv``
+        and stored in the checkpoints. Trainers whose loss is built in
+        ``model_backprop`` override this method to return their own terms.
+        """
+        return getattr(loss_function, "last_components", None) or {}
+
+    def _accumulate_components(
+        self,
+        term_sums: dict[str, torch.Tensor],
+        components: dict[str, torch.Tensor],
+        device: str | torch.device,
+    ) -> None:
+        """
+        Add the terms of a batch to their running sums.
+
+        Parameters
+        ----------
+        term_sums : dict[str, torch.Tensor]
+            Running sum of every term, updated in place. A term seen for the
+            first time starts at zero.
+
+        components : dict[str, torch.Tensor]
+            Terms of the batch (see ``_batch_components``).
+
+        device : str or torch.device
+            Device of the running sums.
+
+        Returns
+        -------
+        None
+        """
+        for term, value in components.items():
+            term_sum = term_sums.get(term, torch.zeros((), device=device))
+            term_sums[term] = self._accumulate_loss(term_sum, value, device)
+
+    def _epoch_mean_components(
+        self, term_sums: dict[str, torch.Tensor], num_batches: int
+    ) -> dict[str, float]:
+        """
+        Average the summed terms of the loss over the batches and the DDP ranks.
+
+        Parameters
+        ----------
+        term_sums : dict[str, torch.Tensor]
+            Sum of every term over the batches of the epoch.
+
+        num_batches : int
+            Number of batches.
+
+        Returns
+        -------
+        dict[str, float]
+            Mean of every term (one GPU sync per term and epoch).
+        """
+        return {
+            term: self._epoch_mean_loss(term_sum, num_batches)
+            for term, term_sum in term_sums.items()
+        }
+
+    @staticmethod
+    def _record_loss_components(
+        state: _TrainingState,
+        epoch: int,
+        train_terms: dict[str, float],
+        val_terms: dict[str, float],
+    ) -> None:
+        """
+        Append the terms of the loss of one epoch to the training state.
+
+        Parameters
+        ----------
+        state : _TrainingState
+            Training state; ``loss_components`` is updated in place.
+
+        epoch : int
+            Current epoch.
+
+        train_terms : dict[str, float]
+            Training mean of every term.
+
+        val_terms : dict[str, float]
+            Validation mean of every term (empty without validation data).
+
+        Returns
+        -------
+        None
+
+        Notes
+        -----
+        A term without values for the earlier epochs (a run resumed from a
+        checkpoint that did not store it) is padded with NaN, so the index of
+        every list is the epoch.
+        """
+        for split, terms in (("train", train_terms), ("val", val_terms)):
+            history = state.loss_components[split]
+            for term, value in terms.items():
+                values = history.setdefault(term, [])
+                values.extend([float("nan")] * (epoch - len(values)))
+                values.append(value)
 
     def _optimizer_step(
         self,
@@ -3062,8 +3220,9 @@ class Trainer:
         dict
             Keyword arguments of ``save_model`` (everything but ``path``). The
             ``extra`` entries are ``best_val_loss`` (with validation data: the
-            best validation loss so far, this epoch included) and
-            ``metrics_history`` (with training-time metrics). The
+            best validation loss so far, this epoch included),
+            ``metrics_history`` (with training-time metrics) and
+            ``loss_components`` (for losses made of several terms). The
             ``resume_state`` is added by ``_save_checkpoints``.
         """
         extra = {}
@@ -3071,6 +3230,8 @@ class Trainer:
             extra["best_val_loss"] = state.best_val_loss
         if metric_setup.metrics:
             extra["metrics_history"] = state.metrics_history
+        if state.loss_components["train"]:
+            extra["loss_components"] = state.loss_components
         return {
             "epoch": epoch,
             "global_step": state.global_step,

@@ -23,6 +23,7 @@ the detail)::
         metric_<name>_<var>.csv          # min/mean/max history per metric
         epoch_0000/
             loss_curve.png
+            loss_components.png          # only for losses made of several terms
             evolution_<name>_<var>.png   # per-gridpoint min/mean/max so far
             group_<name>.png             # cross-variable panel (group: true)
             map_<var>_<date>.png         # ground truth vs prediction
@@ -65,7 +66,10 @@ _EPOCH_DIR_NAME = re.compile(r"epoch_([0-9]{4})")
 
 
 def tracker_write_losses(
-    train_losses: list[float], valid_losses: list[float] | None, tracker_dir: str
+    train_losses: list[float],
+    valid_losses: list[float] | None,
+    tracker_dir: str,
+    loss_components: dict[str, dict[str, list[float]]] | None = None,
 ) -> None:
     """
     Persist the per-epoch train/validation losses to ``tracker/losses.csv``.
@@ -73,6 +77,11 @@ def tracker_write_losses(
     The file is fully rewritten, one row per epoch. This is cheap, so it is
     refreshed every epoch; the matching figure is only rendered on diagnostic
     epochs (see ``tracker_epoch_logs``).
+
+    Losses made of several terms (e.g. the accuracy and spread terms of the
+    CRPS) add one ``train_<term>`` and one ``val_<term>`` column per term after
+    the three standard columns. Without terms the file has the three standard
+    columns only.
 
     Parameters
     ----------
@@ -88,15 +97,54 @@ def tracker_write_losses(
 
     tracker_dir : str
         Root folder of the tracker. Created if it does not exist.
+
+    loss_components : dict[str, dict[str, list[float]]], optional
+        Terms of the loss: ``{"train": {term: values}, "val": {term: values}}``
+        with one value per epoch, indexed by epoch. By default None (no terms).
     """
     os.makedirs(tracker_dir, exist_ok=True)
     have_val = valid_losses is not None and len(valid_losses) > 0
+    component_columns = _loss_component_columns(loss_components)
     with open(os.path.join(tracker_dir, "losses.csv"), "w", newline="") as f:
         writer = csv.writer(f)
-        writer.writerow(["epoch", "train_loss", "val_loss"])
+        writer.writerow(["epoch", "train_loss", "val_loss", *component_columns])
         for epoch, tr in enumerate(train_losses):
             val = valid_losses[epoch] if have_val and epoch < len(valid_losses) else ""
-            writer.writerow([epoch, tr, val])
+            terms = [
+                values[epoch] if epoch < len(values) else ""
+                for values in component_columns.values()
+            ]
+            writer.writerow([epoch, tr, val, *terms])
+
+
+def _loss_component_columns(
+    loss_components: dict[str, dict[str, list[float]]] | None,
+) -> dict[str, list[float]]:
+    """
+    Lay out the terms of the loss as columns of ``losses.csv``.
+
+    Parameters
+    ----------
+    loss_components : dict[str, dict[str, list[float]]] or None
+        Terms of the loss, see ``tracker_write_losses``.
+
+    Returns
+    -------
+    dict[str, list[float]]
+        Values per epoch keyed by column name: for every term,
+        ``train_<term>`` and then ``val_<term>`` (the latter only when the
+        term has validation values). Empty without terms.
+    """
+    if not loss_components:
+        return {}
+    train_terms = loss_components.get("train") or {}
+    valid_terms = loss_components.get("val") or {}
+    columns = {}
+    for term, values in train_terms.items():
+        columns[f"train_{term}"] = values
+        if valid_terms.get(term):
+            columns[f"val_{term}"] = valid_terms[term]
+    return columns
 
 
 def tracker_truncate_metrics(tracker_dir: str, epoch_init: int) -> None:
@@ -213,11 +261,13 @@ def tracker_epoch_logs(
     maps_info: dict | None = None,
     tgt_model: xr.Dataset | None = None,
     prd_model: xr.Dataset | None = None,
+    loss_components: dict[str, dict[str, list[float]]] | None = None,
 ) -> None:
     """
     Render a full per-epoch snapshot into ``tracker/epoch_XXXX/``.
 
-    The snapshot holds the loss curve, the per-gridpoint metric-evolution
+    The snapshot holds the loss curve (and the curves of the loss terms, for
+    losses that have them), the per-gridpoint metric-evolution
     figures and the random-date ground-truth vs. prediction maps. Persistent
     metric CSVs are appended at the tracker root. Called on diagnostic epochs
     only.
@@ -261,9 +311,15 @@ def tracker_epoch_logs(
     prd_model : xr.Dataset, optional
         Predicted fields in the model's normalized space. Maps always use the
         physical fields.
+
+    loss_components : dict[str, dict[str, list[float]]], optional
+        Terms of the loss (see ``tracker_write_losses``), drawn into
+        ``loss_components.png``. By default None (no figure).
     """
     fig_dir = _epoch_dir(tracker_dir, epoch)
     _plot_losses(train_losses, valid_losses, fig_dir)
+    if loss_components and loss_components.get("train"):
+        _plot_loss_components(loss_components, fig_dir)
     if metrics_info is not None:
         _metric_logs(
             tgt, prd, tgt_model, prd_model, vars, metrics_info, tracker_dir, fig_dir, epoch
@@ -436,6 +492,46 @@ def _plot_losses(
     ax.legend()
     ax.grid(True, alpha=0.3)
     fig.savefig(os.path.join(fig_dir, "loss_curve.png"), bbox_inches="tight", dpi=150)
+    plt.close(fig)
+
+
+def _plot_loss_components(
+    loss_components: dict[str, dict[str, list[float]]], fig_dir: str
+) -> None:
+    """
+    Render the terms of the loss, one panel per term, into
+    ``fig_dir/loss_components.png``.
+
+    Parameters
+    ----------
+    loss_components : dict[str, dict[str, list[float]]]
+        Terms of the loss: ``{"train": {term: values}, "val": {term: values}}``
+        with one value per epoch. It must have at least one training term.
+
+    fig_dir : str
+        Snapshot folder of the epoch.
+    """
+    train_terms = loss_components["train"]
+    valid_terms = loss_components.get("val") or {}
+    fig, axes = plt.subplots(
+        1, len(train_terms), figsize=(5 * len(train_terms), 4), squeeze=False
+    )
+    for ax, (term, values) in zip(axes[0], train_terms.items()):
+        ax.plot(np.arange(len(values)), values, label="train", color="tab:blue")
+        if valid_terms.get(term):
+            ax.plot(
+                np.arange(len(valid_terms[term])),
+                valid_terms[term],
+                label="validation",
+                color="tab:orange",
+            )
+        ax.set_xlabel("epoch")
+        ax.set_title(term)
+        ax.legend()
+        ax.grid(True, alpha=0.3)
+    fig.savefig(
+        os.path.join(fig_dir, "loss_components.png"), bbox_inches="tight", dpi=150
+    )
     plt.close(fig)
 
 

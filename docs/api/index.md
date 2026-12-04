@@ -16,7 +16,7 @@ deep4downscaling/
 │   ├── downscalers/      # Base and model-specific downscalers (inference)
 │   └── explainers/       # Gradient-based input attribution
 ├── deep/
-│   ├── models/           # Architectures: cnn/, unet/, diffusion/, blocks.py
+│   ├── models/           # Architectures: cnn/, vit/, unet/, diffusion/, blocks.py
 │   ├── loss/             # Loss functions
 │   ├── preprocessing/    # InputNormalizer
 │   ├── utils.py          # Checkpoints, EMA, dataset helpers
@@ -37,14 +37,15 @@ The following are considered **stable public API**:
 | `deep4downscaling.core.pydatasets.pydataset_resdiff` | `ResDiffPyDataset`, `pool_residual_norm` |
 | `deep4downscaling.core.pydatasets.pydataset_multi` | `MultiSourceDataset`, `merge_source_block` |
 | `deep4downscaling.core.trainers.trainer` | `Trainer` |
-| `deep4downscaling.core.trainers.trainer_*` | `DeepESDTrainer`, `SongUNetDetTrainer`, `CPMGEMTrainer`, `ResDiffTrainer` |
+| `deep4downscaling.core.trainers.trainer_*` | `EnsembleTrainer`, `SongUNetDetTrainer`, `CPMGEMTrainer`, `ResDiffTrainer` |
 | `deep4downscaling.core.downscalers.downscaler` | `Downscaler` |
 | `deep4downscaling.core.downscalers.downscaler_*` | `SongUNetDetDownscaler`, `CPMGEMDownscaler`, `ResDiffDownscaler` |
 | `deep4downscaling.core.explainers` | `Explainer`, `ExplainerSongUNetDet` |
-| `deep4downscaling.deep.models.cnn` | `DeepESD` (`cnn.deepesd`) |
+| `deep4downscaling.deep.models.cnn` | `DeepESD` (`cnn.deepesd`), `NoisyDeepESD` (`cnn.noisy_deepesd`), `DeepESDDiscriminator` (`cnn.discriminator`) |
+| `deep4downscaling.deep.models.vit` | `DownViT` (`vit.downvit`) |
 | `deep4downscaling.deep.models.unet` | `UNet` (`unet.unet`), `SongUNet` (`unet.song_unet`), `ReflectPadder`, `build_padder` |
 | `deep4downscaling.deep.models.diffusion` | `EDMPrecond`, `build_edm_model` and the patching utilities |
-| `deep4downscaling.deep.loss` | `MseLoss`, `MaeLoss`, `QuantisedMSELoss`, `WeightedMseLoss`, `DWAWeightedMseLoss`, `NLLGaussianLoss`, `NLLBerGammaLoss`, `Asym`, `CRPSSpectralLoss`, `WeightedDenoisingScoreMatchingLoss`, `BinaryCrossEntropyLoss`, `BernoulliFocalLoss` |
+| `deep4downscaling.deep.loss` | `MseLoss`, `MaeLoss`, `QuantisedMSELoss`, `WeightedMseLoss`, `DWAWeightedMseLoss`, `NLLGaussianLoss`, `NLLBerGammaLoss`, `Asym`, `CRPSLoss`, `CRPSSpectralLoss`, `WeightedDenoisingScoreMatchingLoss`, `BinaryCrossEntropyLoss`, `BernoulliFocalLoss` |
 | `deep4downscaling.deep.preprocessing` | `InputNormalizer` |
 | `deep4downscaling.deep.utils` | `save_model`, `load_model`, `resume_model`, `EMA` |
 | `deep4downscaling.deep.schedulers` | `rampup_expdecay` |
