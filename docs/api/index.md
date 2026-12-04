@@ -14,7 +14,7 @@ deep4downscaling/
 │   ├── pydatasets/       # PyTorch datasets over Zarr stores
 │   ├── trainers/         # Base and model-specific trainers
 │   ├── downscalers/      # Base and model-specific downscalers (inference)
-│   └── explainers/       # Gradient-based input attribution
+│   └── explainers/       # Input attribution: gradient, ASM and SDM
 ├── deep/
 │   ├── models/           # Architectures: cnn/, vit/, unet/, diffusion/, blocks.py
 │   ├── loss/             # Loss functions
@@ -40,7 +40,7 @@ The following are considered **stable public API**:
 | `deep4downscaling.core.trainers.trainer_*` | `EnsembleTrainer`, `CGANTrainer`, `SongUNetDetTrainer`, `CPMGEMTrainer`, `ResDiffTrainer` |
 | `deep4downscaling.core.downscalers.downscaler` | `Downscaler` |
 | `deep4downscaling.core.downscalers.downscaler_*` | `SongUNetDetDownscaler`, `CPMGEMDownscaler`, `ResDiffDownscaler` |
-| `deep4downscaling.core.explainers` | `Explainer`, `ExplainerSongUNetDet` |
+| `deep4downscaling.core.explainers` | `Explainer`, `ExplainerSongUNetDet`; `postprocess_saliency`, `haversine_distance` (`explainers.saliency_maps`) |
 | `deep4downscaling.deep.models.cnn` | `DeepESD` (`cnn.deepesd`), `NoisyDeepESD` (`cnn.noisy_deepesd`), `DeepESDDiscriminator` (`cnn.discriminator`) |
 | `deep4downscaling.deep.models.vit` | `DownViT` (`vit.downvit`) |
 | `deep4downscaling.deep.models.unet` | `UNet` (`unet.unet`), `SongUNet` (`unet.song_unet`), `ReflectPadder`, `build_padder` |

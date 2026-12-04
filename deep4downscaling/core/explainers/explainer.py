@@ -10,6 +10,11 @@ show which predictor channels a trained model relies on, e.g. to compare a
 univariate with a multivariate emulator, or perfect (UPSRCM) with imperfect (GCM)
 predictors.
 
+Two more methods summarise the saliency maps of every predictand gridpoint
+(González-Abad et al., 2023): the aggregated saliency map (``asm``), on the
+predictor grid, and the saliency dispersion map (``sdm``), on the predictand
+grid. See ``Explainer._explain_gridpoints``.
+
 ``Explainer`` subclasses ``downscaler`` and reuses its model, metadata,
 normalizer, date and preprocessing machinery. Only the output location
 (``{id_dir}/outputs/xai/``) and the forward call differ. Architectures with a
@@ -28,7 +33,12 @@ import torch
 import xarray as xr
 
 from deep4downscaling.core.downscalers.downscaler import Downscaler
+from deep4downscaling.core.explainers.saliency_maps import (
+    haversine_distance,
+    postprocess_saliency,
+)
 from deep4downscaling.utils.paths import xai_dir
+from deep4downscaling.utils.trans import from_pred_to_xarray, grid_coords_from_points
 
 logger = logging.getLogger(__name__)
 
@@ -94,17 +104,24 @@ class Explainer(Downscaler):
         time_reduction: str = "none",
         batch_size: int = 32,
         verbose: bool = True,
+        noise_threshold: float = 0.1,
+        gridpoint_batch_size: int = 256,
         **kwargs: Any,
     ) -> xr.Dataset:
         """
-        Compute and save per-date input-attribution maps.
+        Compute and save input-attribution maps.
 
         Parameters
         ----------
         method : str, optional
             ``"gradient"`` (aliases ``"grad"``, ``"saliency"``): saliency
-            ``dS/dx``. ``"integrated-gradients"`` is recognised but not
-            implemented. By default ``"gradient"``.
+            ``dS/dx`` of every date. ``"asm"``: aggregated saliency map.
+            ``"sdm"``: saliency dispersion map. The last two use one saliency
+            map per gridpoint of ``target_region`` and date, and read only
+            ``target_var``, ``target_region``, ``input_space``, ``verbose``,
+            ``noise_threshold`` and ``gridpoint_batch_size`` (see
+            ``_explain_gridpoints``). ``"integrated-gradients"`` is recognised
+            but not implemented. By default ``"gradient"``.
 
         target_var : str or None, optional
             Predictand whose response is differentiated. Required when the model
@@ -148,7 +165,16 @@ class Explainer(Downscaler):
             Dates per forward/backward pass. By default 32.
 
         verbose : bool, optional
-            Log one line per batch. By default True.
+            Log one line per batch (per date for ``asm`` and ``sdm``). By
+            default True.
+
+        noise_threshold : float, optional
+            Only for ``asm`` and ``sdm``: values of a saliency map below this
+            share of its maximum are set to 0. By default 0.1.
+
+        gridpoint_batch_size : int, optional
+            Only for ``asm`` and ``sdm``: gridpoints per forward/backward
+            pass. By default 256.
 
         **kwargs : Any
             Accepted for recipe compatibility and ignored.
@@ -161,8 +187,8 @@ class Explainer(Downscaler):
         Raises
         ------
         ValueError
-            If an argument has an invalid value or ``target_region`` selects no
-            valid gridpoint.
+            If an argument has an invalid value, ``target_region`` selects no
+            valid gridpoint, or the SDM has no coordinates to work with.
         NotImplementedError
             For lagged predictors, integrated gradients or distributional losses.
 
@@ -191,6 +217,18 @@ class Explainer(Downscaler):
         n_region = int(region_mask.sum().item())
         if n_region == 0:
             raise ValueError("target_region selects no valid gridpoints.")
+        if method in ("asm", "sdm"):
+            ds = self._explain_gridpoints(
+                method,
+                c,
+                region_mask,
+                target_region,
+                input_space,
+                noise_threshold,
+                gridpoint_batch_size,
+                verbose,
+            )
+            return self._save_maps(ds)
         if reduction not in ("mean", "sum"):
             raise ValueError(f"reduction must be 'mean' or 'sum'; got {reduction!r}")
         logger.info(
@@ -268,9 +306,378 @@ class Explainer(Downscaler):
                 chan_weights=chan_weights,
             )
 
+        return self._save_maps(ds)
+
+    def _save_maps(self, ds: xr.Dataset) -> xr.Dataset:
+        """
+        Write an attribution Dataset to ``self.output_path``.
+
+        Parameters
+        ----------
+        ds : xr.Dataset
+            The attribution Dataset.
+
+        Returns
+        -------
+        xr.Dataset
+            ``ds``, unchanged.
+        """
         os.makedirs(os.path.dirname(self.output_path), exist_ok=True)
         logger.info("Writing attribution Dataset to %s", self.output_path)
         ds.to_netcdf(self.output_path)
+        return ds
+
+    def _explain_gridpoints(
+        self,
+        method: str,
+        c: int,
+        region_mask: torch.Tensor,
+        target_region: dict | None,
+        input_space: str,
+        noise_threshold: float,
+        gridpoint_batch_size: int,
+        verbose: bool,
+    ) -> xr.Dataset:
+        """
+        Aggregated saliency map (ASM) or saliency dispersion map (SDM).
+
+        For every date and every gridpoint of the region, the saliency map of
+        that gridpoint (the gradient of its output with respect to the
+        predictors) is turned into weights that add up to 1 (see
+        ``postprocess_saliency``). Then:
+
+        - ``"asm"``: the mean of the maps over gridpoints and dates. It shows
+          where, and in which predictor variables, the model looks.
+        - ``"sdm"``: for each gridpoint, the mean over dates of the distance
+          (km) from the gridpoint to the predictors, weighted by its map. Low
+          values mean that the gridpoint is explained by nearby predictors.
+
+        Parameters
+        ----------
+        method : str
+            ``"asm"`` or ``"sdm"``.
+
+        c : int
+            Index of the target variable in ``self.vars_y``.
+
+        region_mask : torch.Tensor
+            (G_y,) float mask of the gridpoints to explain.
+
+        target_region : dict or None
+            Target region, stored as a string attribute.
+
+        input_space : str
+            ``"normalized"`` or ``"raw"`` (see ``explain``).
+
+        noise_threshold : float
+            Share of the maximum of each map below which values are set to 0,
+            between 0 and 1.
+
+        gridpoint_batch_size : int
+            Gridpoints per forward/backward pass.
+
+        verbose : bool
+            Log one line per date.
+
+        Returns
+        -------
+        xr.Dataset
+            ``asm`` on the predictor grid (see ``_build_asm_dataset``) or
+            ``sdm`` on the predictand grid (see ``_build_sdm_dataset``).
+
+        Raises
+        ------
+        ValueError
+            If ``noise_threshold`` or ``gridpoint_batch_size`` is out of range,
+            or the SDM lacks the coordinates of the predictors or predictands.
+
+        Notes
+        -----
+        The cost is one forward and backward pass per gridpoint and date, in
+        batches of ``gridpoint_batch_size`` gridpoints. Each map is divided by
+        its own maximum, so the units of the target cancel out: the output of
+        the model is differentiated as it is, without the inverse normalizer.
+        """
+        if not 0.0 <= noise_threshold <= 1.0:
+            raise ValueError(
+                f"noise_threshold must be between 0 and 1; got {noise_threshold!r}"
+            )
+        if gridpoint_batch_size < 1:
+            raise ValueError(
+                f"gridpoint_batch_size must be at least 1; got {gridpoint_batch_size!r}"
+            )
+
+        # Positions in the output of the model of the gridpoints to explain.
+        gridpoints = torch.nonzero(region_mask).flatten()  # (N,)
+        num_gridpoints = gridpoints.numel()
+        num_dates = len(self.target_dates)
+        logger.info(
+            "Computing the %s of '%s': %d gridpoint(s), %d date(s)",
+            method.upper(),
+            self.vars_y[c],
+            num_gridpoints,
+            num_dates,
+        )
+
+        total = None
+        if method == "sdm":
+            lats_x, lons_x = self._predictor_point_coords()
+            lats_y, lons_y = self._predictand_point_coords()
+            total = torch.zeros(num_gridpoints, dtype=torch.float64, device=self.device)
+
+        self.model.eval()
+        for position, date in enumerate(self.target_dates):
+            if verbose:
+                logger.info("Date %d/%d: %s", position + 1, num_dates, date)
+            inp = self._stack_to_device([self._preprocess_single_date(date)])  # (1, C_x, ...)
+
+            for start in range(0, num_gridpoints, gridpoint_batch_size):
+                batch = gridpoints[start : start + gridpoint_batch_size]  # (n,)
+                maps = self._gridpoint_saliency(inp, date, c, batch, input_space)
+                maps = postprocess_saliency(maps, noise_threshold)  # (n, C_x, ...)
+
+                if method == "asm":
+                    batch_sum = maps.sum(dim=0, dtype=torch.float64)  # (C_x, ...)
+                    total = batch_sum if total is None else total + batch_sum
+                else:
+                    distances = haversine_distance(
+                        lats_x, lons_x, lats_y[batch], lons_y[batch]
+                    )  # (n, P)
+                    # (n, C_x, ...) -> (n, P): weight of each predictor gridpoint
+                    weights = maps.sum(dim=1).flatten(start_dim=1)
+                    total[start : start + batch.numel()] += (weights * distances).sum(dim=1)
+
+        attrs = {
+            "method": method,
+            "target_var": self.vars_y[c],
+            "target_region": str(target_region),
+            "input_space": input_space,
+            "noise_threshold": float(noise_threshold),
+            "n_dates": num_dates,
+            "n_gridpoints": num_gridpoints,
+            "id_dir": str(getattr(self, "id_dir", "")),
+            "output_path": str(getattr(self, "output_path", "")),
+        }
+        if method == "asm":
+            asm = total / (num_gridpoints * num_dates)
+            return self._build_asm_dataset(asm.cpu().numpy(), attrs)
+        sdm = total / num_dates
+        return self._build_sdm_dataset(
+            sdm.cpu().numpy(), gridpoints.cpu().numpy(), self.vars_y[c], attrs
+        )
+
+    def _gridpoint_saliency(
+        self,
+        inp: torch.Tensor,
+        date: str,
+        c: int,
+        gridpoints: torch.Tensor,
+        input_space: str,
+    ) -> torch.Tensor:
+        """
+        Saliency maps of several gridpoints for one date.
+
+        The predictors of the date are repeated once per gridpoint, so one
+        backward pass of the sum of the selected outputs gives the gradient of
+        each gridpoint in its own row.
+
+        Parameters
+        ----------
+        inp : torch.Tensor
+            (1, C_x, ...) preprocessed, unnormalised predictors of the date.
+
+        date : str
+            Target date, used to build the forcings if any.
+
+        c : int
+            Index of the target variable in ``self.vars_y``.
+
+        gridpoints : torch.Tensor
+            (n,) positions of the gridpoints in the output of the model.
+
+        input_space : str
+            ``"normalized"`` or ``"raw"`` (see ``explain``).
+
+        Returns
+        -------
+        torch.Tensor
+            (n, C_x, ...) signed gradients on ``self.device``.
+        """
+        num_gridpoints = gridpoints.numel()
+        # A copy, not a view: the normalizer works in place.
+        repeated = inp.repeat(num_gridpoints, *([1] * (inp.dim() - 1)))
+        grad_leaf, x_model = self._select_gradient_leaf(repeated, input_space)
+
+        out = self._attribution_forward(x_model, [date] * num_gridpoints)  # (n, C_y, G_y)
+        rows = torch.arange(num_gridpoints, device=out.device)
+        selected = out[rows, c, gridpoints]  # (n,)
+
+        self.model.zero_grad(set_to_none=True)
+        selected.sum().backward()
+        return grad_leaf.grad.detach()
+
+    def _predictor_point_coords(self) -> tuple[torch.Tensor, torch.Tensor]:
+        """
+        Latitude and longitude of every predictor gridpoint.
+
+        Returns
+        -------
+        tuple[torch.Tensor, torch.Tensor]
+            ``(lats, lons)``: float64 tensors of shape (P,) on ``self.device``,
+            in the order of a flattened saliency map (row-major for 2D
+            predictors).
+
+        Raises
+        ------
+        ValueError
+            If the coordinates are not available or do not match the predictor
+            grid.
+        """
+        lat, lon = self._load_predictor_latlon()
+        if lat is None or lon is None:
+            raise ValueError(
+                "The SDM needs the latitude and longitude of the predictors, and "
+                "the predictor store has none: set saving_info.predictor_template."
+            )
+        on_grid = bool(self.transform_to_2D_x)
+        num_points = self.H_x * self.W_x if on_grid else self.G_x
+        one_per_axis = lat.ndim == 1 and lon.ndim == 1
+        if on_grid and one_per_axis and (lat.size, lon.size) == (self.H_x, self.W_x):
+            # One latitude per row and one longitude per column -> one per gridpoint.
+            lat, lon = np.meshgrid(lat, lon, indexing="ij")
+        if lat.size != num_points or lon.size != num_points:
+            raise ValueError(
+                f"The predictor coordinates (shapes {lat.shape} and {lon.shape}) do "
+                f"not match the {num_points} predictor gridpoints."
+            )
+        return self._coords_to_device(lat), self._coords_to_device(lon)
+
+    def _predictand_point_coords(self) -> tuple[torch.Tensor, torch.Tensor]:
+        """
+        Latitude and longitude of every predictand gridpoint.
+
+        Returns
+        -------
+        tuple[torch.Tensor, torch.Tensor]
+            ``(lats, lons)``: float64 tensors of shape (G_y,) on
+            ``self.device``, in the order of the output of the model.
+
+        Raises
+        ------
+        ValueError
+            If the checkpoint does not hold one coordinate per gridpoint.
+        """
+        lat = np.asarray(self.metadata.get("lats_y"))
+        lon = np.asarray(self.metadata.get("lons_y"))
+        if lat.size != self.G_y or lon.size != self.G_y:
+            raise ValueError(
+                "The SDM needs the latitude and longitude of every predictand "
+                f"gridpoint; the checkpoint has {lat.size} latitudes and {lon.size} "
+                f"longitudes for {self.G_y} gridpoints."
+            )
+        return self._coords_to_device(lat), self._coords_to_device(lon)
+
+    def _coords_to_device(self, coords: np.ndarray) -> torch.Tensor:
+        """
+        Flatten coordinates into a float64 tensor on ``self.device``.
+
+        Parameters
+        ----------
+        coords : np.ndarray
+            Latitudes or longitudes, of any shape.
+
+        Returns
+        -------
+        torch.Tensor
+            (P,) float64 tensor.
+        """
+        flat = np.asarray(coords, dtype=np.float64).reshape(-1)
+        return torch.from_numpy(flat).to(self.device)
+
+    def _build_asm_dataset(self, asm: np.ndarray, attrs: dict) -> xr.Dataset:
+        """
+        Wrap the aggregated saliency map into an ``xr.Dataset``.
+
+        Parameters
+        ----------
+        asm : np.ndarray
+            (C_x, *spatial_x) map.
+
+        attrs : dict
+            Global attributes.
+
+        Returns
+        -------
+        xr.Dataset
+            Dataset with ``asm`` on the predictor variables and grid, which
+            adds up to 1 (less when some maps were 0 everywhere). Predictor
+            lat/lon are attached when available.
+        """
+        dims, coords, _ = self._predictor_dims_coords()
+        ds = xr.Dataset({"asm": (dims, asm.astype("float32"))}, coords=coords)
+        ds.attrs.update(attrs)
+        ds.attrs["description"] = (
+            "Aggregated saliency map: mean, over the gridpoints of the target "
+            "region and the dates, of the saliency map of each gridpoint (the "
+            "absolute gradient of its output w.r.t. the predictors, divided by "
+            "its maximum, filtered below noise_threshold and scaled to add up "
+            "to 1)."
+        )
+        return self._attach_predictor_coords(ds)
+
+    def _build_sdm_dataset(
+        self, sdm: np.ndarray, gridpoints: np.ndarray, target_var: str, attrs: dict
+    ) -> xr.Dataset:
+        """
+        Wrap the saliency dispersion map into an ``xr.Dataset``.
+
+        Parameters
+        ----------
+        sdm : np.ndarray
+            (N,) dispersion of the explained gridpoints, in km.
+
+        gridpoints : np.ndarray
+            (N,) positions of those gridpoints in the output of the model.
+
+        target_var : str
+            Target variable, used to pick its grid in a multi-variable
+            template.
+
+        attrs : dict
+            Global attributes.
+
+        Returns
+        -------
+        xr.Dataset
+            Dataset with ``sdm`` in the layout of a prediction file without
+            ``time`` and ``member`` (see ``Downscaler._setup_coordinates``).
+            Gridpoints outside the target region or without data are NaN.
+        """
+        values = np.full((1, 1, self.G_y), np.nan, dtype=np.float32)
+        values[0, 0, gridpoints] = sdm
+        H, W = self._grid_shape
+        ds = from_pred_to_xarray(
+            values,
+            self.target_stamps[:1],
+            [target_var],
+            self.lats,
+            self.lons,
+            self.template,
+            H,
+            W,
+            precomputed_mask=self._template_mask,
+        )
+        ds = ds.isel(time=0, drop=True).rename({target_var: "sdm"})
+        ds["sdm"].attrs["units"] = "km"
+        ds.attrs.update(attrs)
+        ds.attrs["description"] = (
+            "Saliency dispersion map: for each gridpoint of the target region, "
+            "the mean over the dates of the Haversine distance (km) from the "
+            "gridpoint to the predictor gridpoints, weighted by its saliency map "
+            "(the absolute gradient of its output w.r.t. the predictors, divided "
+            "by its maximum, filtered below noise_threshold and scaled to add up "
+            "to 1)."
+        )
         return ds
 
     def _attribution_forward(
@@ -365,8 +772,11 @@ class Explainer(Downscaler):
             raise NotImplementedError(
                 "integrated-gradients is not yet implemented; use method: gradient."
             )
-        if method not in ("gradient", "grad", "saliency"):
-            raise ValueError(f"Unknown attribution method: {method!r}")
+        if method not in ("gradient", "grad", "saliency", "asm", "sdm"):
+            raise ValueError(
+                f"Unknown attribution method: {method!r}. Use 'gradient', 'asm' "
+                "or 'sdm'."
+            )
         return method
 
     def _check_deterministic_loss(self) -> None:
@@ -669,6 +1079,13 @@ class Explainer(Downscaler):
         if "lat" in region or "lon" in region:
             lats = np.asarray(self.metadata.get("lats_y"))
             lons = np.asarray(self.metadata.get("lons_y"))
+            num_gridpoints = self.H_y * self.W_y
+            if lats.size == num_gridpoints and lons.size == num_gridpoints:
+                # One value per gridpoint, as d4d-create writes them: keep one
+                # latitude per row and one longitude per column.
+                dims, coords = grid_coords_from_points(lats, lons, self.H_y, self.W_y)
+                if dims == ("lat", "lon"):
+                    lats, lons = coords["lat"], coords["lon"]
             if (
                 lats.ndim != 1
                 or lons.ndim != 1
@@ -676,8 +1093,9 @@ class Explainer(Downscaler):
                 or len(lons) != self.W_y
             ):
                 raise ValueError(
-                    "Geographic target_region requires 1D lats_y (len H_y) and "
-                    "lons_y (len W_y) in metadata; use index-based i/j instead."
+                    "A geographic target_region needs a latitude-longitude grid "
+                    "(one latitude per row and one longitude per column); use the "
+                    "index keys i/j instead."
                 )
             i0, i1 = self._geo_span(region.get("lat"), lats, rtype)
             j0, j1 = self._geo_span(region.get("lon"), lons, rtype)

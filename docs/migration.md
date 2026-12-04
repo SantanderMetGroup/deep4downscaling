@@ -85,6 +85,14 @@ Conditional GAN:
 - With validation data, the best checkpoint follows the validation reconstruction loss (`<model>_best.pt`); v1 overwrote the generator at every epoch. Checkpoints hold the generator, and the discriminator only in their `resume_state`.
 - The adversarial training with FGSM (`adversarial_training_loop`) is not ported.
 
+Explainability:
+
+- `compute_asm` and `compute_sdm` (`deep.xai`) become `method: asm` and `method: sdm` of `d4d-explain` (see [ASM and SDM](user-guide/explainability.md#asm-and-sdm)). captum is not needed: the saliency is the gradient that `Explainer` computes.
+- The ASM is the mean over the gridpoints. v1 divided the sum over `N` gridpoints by `N + 1`, so the v2 values are those of v1 times `(N + 1) / N`. The SDM has the v1 values.
+- The maps are always post-processed (`postprocess=True` in v1); `noise_threshold: 0` turns the filter off. `batch_size` of v1 is `gridpoint_batch_size`.
+- No mask is given: the gridpoints without data come from the template or from the checkpoint, and `target_region` selects a part of the domain.
+- `compute_ism` (the saliency maps of one gridpoint) is `method: gradient` with a `point` `target_region`. It writes the signed gradient and its relative view `saliency_percent`; the noise filter of v1 is not applied.
+
 ## Renamed names
 
 Recipe **keys** do not change (`run_ID`, `output_dir`, `d4d_trainer`, `d4d_pydataset`, `d4d_downscaler`, `d4d_explainer`, `model_info`, ...). Only the `module:` and `name:` **values** below change.

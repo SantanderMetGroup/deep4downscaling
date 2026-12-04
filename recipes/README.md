@@ -167,6 +167,9 @@ checkpoint from `id_dir/outputs/models/` and writes maps to `id_dir/outputs/xai/
 
 Base `Explainer` (forward `model(x, f)`) for a deterministic DeepESD CNN. [\[1\]](#ref-1)
 
+The same recipe computes the aggregated saliency map (`method: asm`) and the saliency
+dispersion map (`method: sdm`); its last comment block shows the keys.
+
 ### SongUNet (deterministic)
 
 **File:** `SONG_UNET_DET_ASYM/explain.yaml`

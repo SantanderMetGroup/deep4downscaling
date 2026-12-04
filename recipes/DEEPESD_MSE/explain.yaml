@@ -31,7 +31,7 @@ d4d_explainer:
 
 # Passed as keyword arguments to Explainer.explain().
 explain_params:
-  method: gradient               # gradient | integrated-gradients (not implemented)
+  method: gradient               # gradient | asm | sdm (see the end of this file)
   target_var: tasmax             # predictand whose response is differentiated (train.yaml predicts tasmax)
   reduction: mean                # mean | sum  over the target region
   input_space: normalized        # normalized (comparable across channels) | raw (physical predictor units)
@@ -42,9 +42,21 @@ explain_params:
   #   whole valid domain:   {type: all}
   #   index box:            {type: box, i: [40, 88], j: [40, 88]}   (half-open, numpy-style)
   #   single gridpoint:     {type: point, i: 64, j: 64}
-  #   geographic box:       {type: box, lat: [44, 48], lon: [5, 15]}  (needs 1D lats_y/lons_y)
+  #   geographic box:       {type: box, lat: [44, 48], lon: [5, 15]}  (latitude-longitude grids)
   #   geographic point:     {type: point, lat: 46.0, lon: 10.0}
   target_region:
     type: box
     i: [40, 88]
     j: [40, 88]
+
+# Aggregated saliency map (asm, on the predictor grid) or saliency dispersion map
+# (sdm, in km on the predictand grid). They take one forward and backward pass per
+# gridpoint and date: start with a few dates or a target_region. Replace the block
+# above with:
+#
+# explain_params:
+#   method: asm                  # or sdm; use a different saving_info.file for each
+#   target_var: tasmax
+#   input_space: normalized
+#   noise_threshold: 0.1         # values below this share of the maximum of a map are set to 0
+#   gridpoint_batch_size: 256    # gridpoints per forward/backward pass
