@@ -55,8 +55,7 @@ inference_params:                   # optional
 | `inference_params` | no | `{}` | Keyword arguments of `downscale()` |
 
 A recipe with a non-empty `graph` key (graph models were removed) or `unit_conversion` key
-(units are not converted) is rejected with `ValueError` (see the
-[Migration guide](../migration.md)). An empty `graph:` or `unit_conversion:` line is accepted.
+(units are not converted) is rejected with `ValueError`. An empty `graph:` or `unit_conversion:` line is accepted.
 
 ### `input_data` and `forcing_data`
 

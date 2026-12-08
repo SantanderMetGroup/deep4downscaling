@@ -1,5 +1,5 @@
 # Direct dependencies of deep4downscaling, pinned to one set of versions verified by the
-# full smoke test (CPU and GPU, Python 3.13). They are the lower bounds of the ranges in
+# full tests (CPU and GPU, Python 3.13). They are the lower bounds of the ranges in
 # pyproject.toml. Install them with `pip install -r requirements.txt` before
 # `pip install .` to reproduce this environment. `pip install .` alone uses the ranges
 # in pyproject.toml; the newest versions tested are listed in

@@ -2,7 +2,7 @@
 
 ## Requirements
 
-- Python 3.12 or later (the smoke test runs on Python 3.13)
+- Python 3.12 or later (tested on Python 3.13)
 - A working PyTorch installation (CPU or CUDA)
 
 The library depends on common scientific Python packages: `torch`, `numpy`, `xarray`, `pandas`, `zarr` (zarr-python 2 only; zarr-python 3 is not supported), `numcodecs`, `netcdf4`, `cftime`, `scipy`, `matplotlib`, `cartopy` and `pyyaml`. The version ranges are in `pyproject.toml` and in [Tested versions](#tested-versions).
@@ -42,7 +42,7 @@ pip install .
 
 ## Tested versions
 
-`pip install .` only accepts versions inside the ranges of `pyproject.toml`. Each range starts at the oldest version verified by the smoke test and stops before the next release line that has not been tested.
+`pip install .` only accepts versions inside the ranges of `pyproject.toml`. Each range starts at the oldest version that was tested and stops before the next release line that has not been tested.
 
 | Package | Oldest tested | Newest tested | Range in `pyproject.toml` |
 | --- | --- | --- | --- |
@@ -59,7 +59,7 @@ pip install .
 | `cartopy` | 0.24.0 | 0.26.0 | `>=0.24.0,<0.27` |
 | `pyyaml` | 6.0.2 | 6.0.4 | `>=6.0.2,<7` |
 
-Both sets were tested on Python 3.13. The oldest set passed the full smoke test on CPU and GPU. The newest set passed the dataset checks, the training checks and DeepESD on real data on CPU, with results identical to the oldest set. Versions between the two are expected to work but were not tested one by one.
+Both sets were tested on Python 3.13. The oldest set passed the full tests on CPU and GPU. The newest set passed the dataset checks, the training checks and DeepESD on real data on CPU, with results identical to the oldest set. Versions between the two are expected to work but were not tested one by one.
 
 `requirements.txt` pins the direct dependencies to the oldest tested set. To reproduce that environment, install them before the library:
 

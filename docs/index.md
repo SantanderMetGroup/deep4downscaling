@@ -48,7 +48,7 @@ This site follows the [Diátaxis](https://diataxis.fr/) framework:
 | [Tutorials](tutorials/index.md) | End-to-end Jupyter notebook workflows |
 | [How-to guides](how-to/index.md) | Solve specific tasks quickly |
 | [API reference](api/index.md) | Look up modules, classes and functions |
-| [Migration guide](migration.md) | Update recipes and code to the current names |
+| [Migration guide](migration.md) | Move from version 1 to version 2 |
 
 ## Quick install
 

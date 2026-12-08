@@ -81,7 +81,6 @@ nav:
   - Tutorials: tutorials/index.md
   - How-to guides:
       - Overview: how-to/index.md
-      - Run the smoke test: how-to/smoke-test.md
       - Add a model: how-to/add-a-model.md
       - Train on several GPUs: how-to/multi-gpu.md
       - Resume training: how-to/resume-training.md

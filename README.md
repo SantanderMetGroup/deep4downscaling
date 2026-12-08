@@ -19,11 +19,10 @@ input attribution shows which predictors a model relies on. Training is monitore
 built-in file-based tracker that writes loss curves, validation metrics and sample maps to
 the run directory, so no tracking server is needed.
 
-Version 2 is the former `deep4production` under the `deep4downscaling` name, with the
-models, losses and explainability methods kept from version 1. The same recipes scale from a
+The models, losses and explainability methods of version 1 are kept in version 2. The same recipes scale from a
 laptop to multi-GPU HPC jobs. The
 [migration guide](https://deep4downscaling.readthedocs.io/en/latest/migration/) lists what
-changed for users of either library.
+changed for users of version 1.
 
 **Documentation:** [deep4downscaling.readthedocs.io](https://deep4downscaling.readthedocs.io/en/latest/) (or build locally with `mkdocs serve`)
 

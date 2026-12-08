@@ -57,7 +57,7 @@ The full rules are in the contribution guidelines shared with `deep4downscaling`
 | Errors | Raise exceptions (`ValueError`, `TypeError`, ...) for runtime checks, never `assert`; no mutable default arguments |
 | Paths | No absolute or personal paths in code, recipes or docs; use placeholders such as `path/to/your/data.zarr` |
 | Data | Never commit data (`.nc`, `.zarr`), checkpoints (`.pt`) or outputs |
-| Refactors | Changes that should not alter results are checked before and after with the [smoke test](how-to/smoke-test.md) |
+| Refactors | Changes that should not alter results are checked by running the same recipes with fixed seeds before and after, and comparing the outputs |
 | PyTorch modules | Named layers in `__init__`, explicit `forward`, shapes commented on reshapes; keep layer order and attribute names so existing checkpoints still load |
 
 ## Documentation contributions

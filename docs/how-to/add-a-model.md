@@ -166,8 +166,7 @@ d4d_downscaler:              # inference.yaml
 2. Add the model to the folder README, to [Models](../user-guide/models.md) (table and a
    subsection with its main arguments and reference) and to the
    [models API page](../api/deep/models.md).
-3. Add a small configuration to the smoke test (`recipes/<model>/` and `tier2_models.txt`)
-   and run it, see [Run the smoke test](smoke-test.md).
+3. Train and downscale with the new recipe on a small dataset before opening the pull request.
 
 ## Related
 

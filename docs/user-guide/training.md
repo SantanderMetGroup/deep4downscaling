@@ -109,8 +109,7 @@ A recipe with an `Mlflow` block is rejected: MLflow is not supported any more. U
 [`tracker`](tracker.md) block.
 
 A recipe with a non-empty `graph` key (graph models were removed) or `unit_conversion` key
-(units are not converted) is rejected with `ValueError` (see the
-[Migration guide](../migration.md)). An empty `graph:` or `unit_conversion:` line is accepted.
+(units are not converted) is rejected with `ValueError`. An empty `graph:` or `unit_conversion:` line is accepted.
 
 ## `data`
 

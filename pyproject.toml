@@ -8,7 +8,7 @@ classifiers = [
   "Programming Language :: Python :: 3",
   "Operating System :: OS Independent"
 ]
-# Each range starts at the oldest version verified by the smoke test and stops before
+# Each range starts at the oldest version that was tested and stops before
 # the next release line that has not been tested. See docs/getting-started/installation.md.
 dependencies = [
   # Core libraries
