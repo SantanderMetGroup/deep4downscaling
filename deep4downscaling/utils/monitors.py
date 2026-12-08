@@ -4,8 +4,8 @@
 Training monitors: the interface between the trainer and the training tracker.
 
 The trainer calls the hooks of a single monitor object and never checks which
-backend is active. Two monitors exist: ``Monitor``, which does nothing (used on
-non-main ranks and when no tracker is configured), and ``TrackerMonitor``, which
+backend is active. Two monitors exist: ``Monitor``, which does nothing (used
+when no tracker is configured), and ``TrackerMonitor``, which
 writes CSV files and figures under ``<id_dir>/outputs/tracker/`` through
 ``deep4downscaling.utils.tracker``.
 
@@ -306,9 +306,9 @@ class TrackerMonitor(Monitor):
         return (epoch - self._diag_ref) >= self.compute_every
 
 
-def build_monitor(tracker_cfg: dict | None, *, id_dir: str, is_main: bool) -> Monitor:
+def build_monitor(tracker_cfg: dict | None, *, id_dir: str) -> Monitor:
     """
-    Build the monitor of this process.
+    Build the monitor of the training.
 
     Parameters
     ----------
@@ -318,16 +318,13 @@ def build_monitor(tracker_cfg: dict | None, *, id_dir: str, is_main: bool) -> Mo
     id_dir : str
         Run directory (``output_dir/run_ID``).
 
-    is_main : bool
-        Whether this is the main process (rank 0). Other ranks record nothing.
-
     Returns
     -------
     Monitor
-        A ``TrackerMonitor`` on the main process when a tracker is configured,
-        otherwise the no-op ``Monitor``.
+        A ``TrackerMonitor`` when a tracker is configured, otherwise the
+        no-op ``Monitor``.
     """
-    if not is_main or tracker_cfg is None:
+    if tracker_cfg is None:
         return Monitor()
     return TrackerMonitor(tracker_cfg, id_dir)
 

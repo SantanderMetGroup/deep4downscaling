@@ -13,7 +13,7 @@ This tutorial trains ResDiff, a residual diffusion model in the style of CorrDif
 
 - **Installation.** `deep4downscaling` installed as described in the [installation guide](https://deep4downscaling.readthedocs.io/en/latest/getting-started/installation/).
 - **Data.** The CORDEX-ML-Bench Alps domain, downloaded as in the [DeepESD tutorial](deepesd.md#data).
-- **Hardware.** One CUDA GPU. Both stages use large U-Nets; reduce `batch_size` if the GPU runs out of memory, or train on several GPUs as in the [multi-GPU tutorial](deepesd_multi_gpu.md).
+- **Hardware.** One CUDA GPU. Both stages use large U-Nets; reduce `batch_size` if the GPU runs out of memory.
 
 ## Data
 
@@ -439,7 +439,6 @@ With `tracker: {}`, the tracker writes `resdiff/outputs/tracker/losses.csv` at t
 - [CPMGEM](cpmgem.md): direct (single-stage) diffusion downscaling.
 - [DeepESD explainability](deepesd_explainability.md): explain the deterministic SongUNet regressor with `ExplainerSongUNetDet`.
 - [DeepESD](deepesd.md): deterministic baseline.
-- [DeepESD on multiple GPUs](deepesd_multi_gpu.md): the `hardware` block applies to both stages.
 - Documentation: <https://deep4downscaling.readthedocs.io/en/latest/>.
 
 ## References

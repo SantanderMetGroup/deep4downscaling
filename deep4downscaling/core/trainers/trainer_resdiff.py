@@ -79,9 +79,6 @@ class ResDiffTrainer(Trainer):
 
     normalizer_info_f : dict, optional
         Normalizer block of the forcings. By default None.
-
-    hardware : dict, optional
-        The ``hardware`` block of the recipe. By default None.
     """
 
     def __init__(
@@ -95,7 +92,6 @@ class ResDiffTrainer(Trainer):
         normalizer_info_x: dict | None = None,
         normalizer_info_y: dict | None = None,
         normalizer_info_f: dict | None = None,
-        hardware: dict | None = None,
     ) -> None:
         """
         Build the trainer. See the class docstring for the parameters.
@@ -110,7 +106,6 @@ class ResDiffTrainer(Trainer):
             normalizer_info_x=normalizer_info_x,
             normalizer_info_y=normalizer_info_y,
             normalizer_info_f=normalizer_info_f,
-            hardware=hardware,
         )
 
         self.noise_params = model_info["training_params"]["kwargs"]["noise_params"]

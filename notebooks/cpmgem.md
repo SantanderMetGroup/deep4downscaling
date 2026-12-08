@@ -13,7 +13,7 @@ This tutorial trains CPMGEM (Addison et al., 2024), a score-based diffusion mode
 
 - **Installation.** `deep4downscaling` installed as described in the [installation guide](https://deep4downscaling.readthedocs.io/en/latest/getting-started/installation/).
 - **Data.** The CORDEX-ML-Bench Alps domain, downloaded as in the [DeepESD tutorial](deepesd.md#data).
-- **Hardware.** One CUDA GPU. The backbone is a large U-Net, training runs for hundreds of epochs, and sampling needs hundreds of network evaluations per date and member. Reduce `batch_size` if the GPU runs out of memory; the [multi-GPU tutorial](deepesd_multi_gpu.md) shows how to spread training over several GPUs.
+- **Hardware.** One CUDA GPU. The backbone is a large U-Net, training runs for hundreds of epochs, and sampling needs hundreds of network evaluations per date and member. Reduce `batch_size` if the GPU runs out of memory.
 
 ## Data
 
@@ -295,7 +295,6 @@ The tracker downscaler uses the default sampling settings (500 steps, one member
 
 - [ResDiff](resdiff.md): a two-stage alternative in which a regressor predicts the mean and a diffusion model samples only the residual, with far fewer sampling steps.
 - [DeepESD](deepesd.md): the deterministic baseline and the Bernoulli-gamma model for precipitation.
-- [DeepESD on multiple GPUs](deepesd_multi_gpu.md): the `hardware` block applies to any trainer.
 - Documentation: <https://deep4downscaling.readthedocs.io/en/latest/>.
 
 ## References

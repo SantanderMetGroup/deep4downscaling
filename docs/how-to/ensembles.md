@@ -93,6 +93,5 @@ The prediction file has a `member` dimension.
   `Trainer` and a deterministic loss (`recipes/DOWNVIT/train_mse.yaml`).
 - **Spectral term**: `CRPSSpectralLoss` needs `H_shape` and `W_shape`, the size of the
   predictand grid, so it applies to predictands on a grid.
-- **One process**: `EnsembleTrainer` is not verified for multi-GPU (DDP) training.
 - **As a generator**: a model with noise can also be the generator of a
   [conditional GAN](cgan.md).

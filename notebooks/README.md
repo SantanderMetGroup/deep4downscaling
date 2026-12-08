@@ -6,7 +6,6 @@ These tutorials apply `deep4downscaling` to the Alps domain of the CORDEX-ML-Ben
 | --- | --- | --- | --- |
 | [deepesd.md](deepesd.md) | DeepESD (MSE on `tasmax`; Bernoulli-gamma on `pr`) | The complete workflow: `d4d-create`, `d4d-inspect`, `d4d-train`, `d4d-downscale`, the tracker and plotting | CPU or one GPU |
 | [deepesd_anemoi.md](deepesd_anemoi.md) | DeepESD | Building the Zarr stores with `anemoi-datasets` and reading them with `format: anemoi` | CPU or one GPU |
-| [deepesd_multi_gpu.md](deepesd_multi_gpu.md) | DeepESD | Data-parallel training with the `hardware` block, SLURM and `torchrun` | SLURM cluster with two or more CUDA GPUs |
 | [deepesd_explainability.md](deepesd_explainability.md) | DeepESD (MSE) | Gradient input attribution with `d4d-explain` | CPU or one GPU |
 | [cpmgem.md](cpmgem.md) | CPMGEM | Score-based (sub-VP SDE) diffusion, predictand transforms and ensemble sampling | One GPU |
 | [resdiff.md](resdiff.md) | SongUNet regressor + ResDiff | Two-stage residual diffusion with EDM and the Heun sampler | One GPU |

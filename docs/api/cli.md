@@ -15,7 +15,7 @@ The console commands are registered in `pyproject.toml` and each one calls the `
 | Command | Required | Optional |
 | --- | --- | --- |
 | `d4d-create` | `date_init`, `date_end`, `freq`, `data` | `output_path` (default `./`), `overwrite` (default false) |
-| `d4d-train` | `run_ID`, `output_dir`, `data`, `dataloader`, `model_info` | `overwrite`, `d4d_trainer`, `d4d_pydataset`, `tracker`, `hardware` |
+| `d4d-train` | `run_ID`, `output_dir`, `data`, `dataloader`, `model_info` | `overwrite`, `d4d_trainer`, `d4d_pydataset`, `tracker` |
 | `d4d-downscale` | `run_ID`, `output_dir`, `input_data`, `ensemble_size`, `model_file`, `saving_info` | `d4d_downscaler`, `inference_params`, `forcing_data`, `physical_bounds`, `normalizer_x`, `normalizer_y`, `normalizer_f` |
 | `d4d-explain` | `run_ID`, `output_dir`, `input_data`, `model_file`, `saving_info` | `d4d_explainer`, `explain_params`, `ensemble_size` (default 1), `forcing_data` |
 

@@ -276,10 +276,10 @@ def save_model(
 
 def strip_wrapper_prefixes(state_dict: dict) -> dict:
     """
-    Remove the wrapper prefixes from the keys of a ``state_dict``.
+    Remove the wrapper prefix from the keys of a ``state_dict``.
 
-    Drops the ``_orig_mod.`` (``torch.compile``) and ``module.`` (DDP) prefixes,
-    repeatedly, of checkpoints saved from a wrapped model.
+    Drops the ``_orig_mod.`` prefix (``torch.compile``), repeatedly, of
+    checkpoints saved from a compiled model.
 
     Parameters
     ----------
@@ -289,15 +289,34 @@ def strip_wrapper_prefixes(state_dict: dict) -> dict:
     Returns
     -------
     dict
-        New state dict with the same values and the prefixes removed.
+        New state dict with the same values and the prefix removed.
     """
-    prefixes = ("_orig_mod.", "module.")
+    prefix = "_orig_mod."
     clean = {}
     for key, value in state_dict.items():
-        while key.startswith(prefixes):
-            key = key.split(".", 1)[1]
+        while key.startswith(prefix):
+            key = key[len(prefix):]
         clean[key] = value
     return clean
+
+
+def unwrap_model(model: torch.nn.Module) -> torch.nn.Module:
+    """
+    Remove the ``torch.compile`` wrapper of a model.
+
+    Parameters
+    ----------
+    model : torch.nn.Module
+        Possibly compiled model.
+
+    Returns
+    -------
+    torch.nn.Module
+        The underlying module (or the model itself if it is not compiled).
+    """
+    while hasattr(model, "_orig_mod"):
+        model = model._orig_mod
+    return model
 
 
 def resume_model(

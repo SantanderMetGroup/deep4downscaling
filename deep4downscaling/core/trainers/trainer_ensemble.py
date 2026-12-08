@@ -76,9 +76,6 @@ class EnsembleTrainer(Trainer):
     normalizer_info_f : dict, optional
         Normalizer block of the forcings. By default None.
 
-    hardware : dict, optional
-        The ``hardware`` block of the recipe. By default None.
-
     Raises
     ------
     ValueError
@@ -103,7 +100,6 @@ class EnsembleTrainer(Trainer):
         normalizer_info_x: dict | None = None,
         normalizer_info_y: dict | None = None,
         normalizer_info_f: dict | None = None,
-        hardware: dict | None = None,
     ) -> None:
         """
         Build the trainer. See the class docstring for the parameters.
@@ -118,7 +114,6 @@ class EnsembleTrainer(Trainer):
             normalizer_info_x=normalizer_info_x,
             normalizer_info_y=normalizer_info_y,
             normalizer_info_f=normalizer_info_f,
-            hardware=hardware,
         )
         loss_name = self.loss_params.get("name")
         if loss_name not in ENSEMBLE_LOSSES:

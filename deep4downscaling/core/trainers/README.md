@@ -11,7 +11,7 @@ model-specific class that subclasses `Trainer` and overrides `model_backprop` (a
 
 - `trainer.py`: base `Trainer`. Builds the pydatasets, data loaders, model, loss and
   input normalizers, and runs the training loop: optimizer and scheduler, mixed
-  precision, EMA, multi-GPU (DDP), early stopping, training-time metrics, checkpoints
+  precision, EMA, early stopping, training-time metrics, checkpoints
   (`<model>_best.pt`, `<model>_epoch<n>.pt`, `<model>_step<n>.pt`) and monitoring
   through the file-based tracker (`tracker` block). With validation data,
   `<model>_best.pt` is written whenever the validation loss improves, with or without

@@ -51,10 +51,6 @@ dataloader:
   shuffle: true
   num_workers: 0
 
-hardware:
-  num_nodes: 1
-  gpus_per_node: 1
-
 model_info:
   saving_params:
     model_save_name: DEEPESD_MSE
@@ -96,7 +92,6 @@ tracker:
 | `overwrite` | no | `false` | Train even if `outputs/models/` already holds a checkpoint of `model_save_name` |
 | `d4d_trainer` | no | base `Trainer` | Trainer class, see [Model-specific classes](#model-specific-classes) |
 | `d4d_pydataset` | no | `PyDataset` | Training dataset class, see [Model-specific classes](#model-specific-classes) |
-| `hardware` | no | single process | Multi-GPU settings, see [Distributed training](distributed.md) |
 | `tracker` | no | no monitoring | File-based training tracker, see [Training tracker](tracker.md) |
 
 `d4d-train` skips training when `overwrite` is false, `saving_params.resume_checkpoint` is
@@ -251,8 +246,8 @@ data:
 
 | Key | Default | Meaning |
 | --- | --- | --- |
-| `batch_size` | `1` (with a warning) | Samples per batch. Per GPU under DDP |
-| `shuffle` | `false` (with a warning) | Shuffle the training samples. Under DDP the `DistributedSampler` shuffles |
+| `batch_size` | `1` (with a warning) | Samples per batch |
+| `shuffle` | `false` (with a warning) | Shuffle the training samples |
 | `num_workers` | `0` (with a warning) | Data loader workers |
 | `pin_memory` | `true` on CUDA | Pinned host memory |
 | `persistent_workers` | `true` when `num_workers > 0` | Keep workers alive between epochs |
@@ -260,19 +255,12 @@ data:
 
 The validation loader uses the same settings.
 
-## `hardware`
+## Device
 
-```yaml
-hardware:
-  num_nodes: 1
-  gpus_per_node: 4
-  master_port: 29500    # optional, used under SLURM when MASTER_PORT is unset
-```
-
-With `num_nodes * gpus_per_node > 1` the run uses DistributedDataParallel and must be
-launched with `srun` or `torchrun`. Without the block, or with one device, training runs in
-a single process on the GPU if available, otherwise on the CPU. See
-[Distributed training](distributed.md).
+Training runs in a single process on one device: the GPU if CUDA is available, otherwise
+the CPU. A recipe with a `hardware` block is rejected with `ValueError`, and `d4d-train`
+stops when it is started as one of several parallel tasks (`srun` or `torchrun` with more
+than one task).
 
 ## `model_info`
 
@@ -320,7 +308,6 @@ checkpoint. See [Models](models.md) and [Losses](losses.md).
 | `ema_decay` | none | Keep an exponential moving average of the weights with this decay; checkpoints hold the EMA weights (and the raw training weights in `resume_state`) |
 | `amp` | `false` | Mixed precision on CUDA: bfloat16 if the GPU supports it, otherwise float16 with a `GradScaler` |
 | `compile` | `false` | `torch.compile` the model: `true` (mode `default`) or a mode name (`reduce-overhead`, `max-autotune`) |
-| `ddp_find_unused_parameters` | `false` | Passed to `DistributedDataParallel` |
 | `metrics` | none | Training-time metrics, see below |
 | `kwargs` | `{}` | Extra keyword arguments of the trainer's `model_backprop` (for example `noise_params` of the diffusion trainers, `members` of `EnsembleTrainer`) |
 | `patching` | none | Patch-based training, `SongUNetDetTrainer` and `ResDiffTrainer` only |
@@ -470,7 +457,7 @@ A checkpoint is a dictionary saved with `torch.save`:
 | `epoch`, `global_step` | Epoch index and optimizer steps at saving time |
 | `train_losses`, `valid_losses` | Loss of every epoch, indexed by epoch (`valid_losses` is None without validation) |
 | `best_val_loss` | Best validation loss so far, this epoch included; only with validation data |
-| `model_state_dict` | Model weights (EMA weights when `ema_decay` is set), without DDP or compile prefixes |
+| `model_state_dict` | Model weights (EMA weights when `ema_decay` is set), without the `torch.compile` prefix |
 | `optimizer_state_dict`, `scheduler_state_dict` | Optimizer and scheduler states |
 | `metadata` | `model_params` and `loss_params` (with `module`, `name`, `kwargs`), variables, grid sizes and coordinates, lags, operators, resolved normalizers, forcings and model-specific entries (noise parameters, patching, padding, regressor path) |
 | `metrics_history` | Per-epoch metric rows, only with training-time metrics |
@@ -500,8 +487,7 @@ The run continues from the state at the end of the checkpoint epoch. It restores
 A resumed run gives exactly the same results as a run that never stopped when it runs in a
 single process with `dataloader.num_workers: 0` (or `persistent_workers: false`). It is a
 valid continuation, but not bit-identical, with persistent data loader workers (the default
-when `num_workers > 0`), with several GPUs (only the random states of rank 0 are stored) or
-on GPU with non-deterministic kernels.
+when `num_workers > 0`) or on GPU with non-deterministic kernels.
 
 Checkpoints written by earlier versions have no `resume_state`. They still resume as before
 (counters derived from the loss history, random states not restored and, with `ema_decay`,

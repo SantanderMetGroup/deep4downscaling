@@ -15,7 +15,6 @@ Helper modules shared by the datasets, trainers, downscalers and commands. Sever
 | `metrics` | Streaming metrics computed during training |
 | `monitors` | Interface between the trainer and the tracker |
 | `tracker` | File-based training tracker |
-| `distributed` | DistributedDataParallel helpers |
 | `paths` | Layout of a run directory |
 | `log` | Logging configuration for entry points |
 | `general` | Dynamic imports, YAML reading, removed recipe keys, grid helpers |
@@ -41,8 +40,6 @@ Helper modules shared by the datasets, trainers, downscalers and commands. Sever
 ::: deep4downscaling.utils.monitors
 
 ::: deep4downscaling.utils.tracker
-
-::: deep4downscaling.utils.distributed
 
 ::: deep4downscaling.utils.paths
 

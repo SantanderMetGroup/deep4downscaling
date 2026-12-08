@@ -15,7 +15,6 @@ This folder contains the helper modules shared by the datasets, trainers, downsc
 - `imputers.py`: imputers that fill missing gridpoint values (`Imputers`), selected by name in the dataset recipes.
 - `temporal.py`: date handling: dates requested in the recipes, mapping of dates to store positions, lagged input pairs and CORDEX temporal chunking of output files.
 - `zarr.py`: Zarr I/O for the native d4d store and read-only anemoi-datasets stores (`open_zarr_store`, `zarr_inspect`, `read_statistics`), and the parts of the store format shared by the writers and readers: statistic names (`STATISTICS`), units of a variable without units (`MISSING_UNITS`), layout version (`FORMAT_VERSION`) and the array helpers `create_data_array` and `write_array`.
-- `distributed.py`: SLURM-aware DistributedDataParallel helpers (initialization, rank queries, all-reduce, model unwrapping).
 - `paths.py`: canonical layout of a run directory (`outputs/models`, `aux_files`, `predictions`, `tracker`, `xai`).
 - `general.py`: general helpers: `get_func_from_string`, YAML reading, `check_removed_keys` (rejection of removed recipe keys) and grid regularity detection.
 - `log.py`: logging configuration (`setup_logging`), called only by the command-line entry points. Library modules use `logging.getLogger(__name__)`.

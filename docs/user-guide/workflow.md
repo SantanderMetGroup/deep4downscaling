@@ -46,8 +46,7 @@ normalizers from the training recipe and runs the training loop. Model-specific 
 blocks. Checkpoints carry all the metadata that inference needs.
 
 See [Training](training.md), [Models](models.md), [Losses](losses.md),
-[Training tracker](tracker.md), [Logging](logging.md) and
-[Distributed training](distributed.md).
+[Training tracker](tracker.md) and [Logging](logging.md).
 
 ## 4. Downscale
 

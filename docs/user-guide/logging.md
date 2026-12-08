@@ -1,7 +1,7 @@
 # Logging
 
 `deep4downscaling` uses the standard-library `logging` module and nothing else, so logs
-behave the same in scripts, notebooks, SLURM jobs and distributed runs.
+behave the same in scripts, notebooks, and SLURM jobs.
 
 ## How it works
 
@@ -85,16 +85,7 @@ setup_logging("INFO", log_file="path/to/your/project/RUN/outputs/logs/train.log"
 `setup_logging`. To silence the library, use `setup_logging("WARNING")` or
 `logging.getLogger("deep4downscaling").setLevel(logging.WARNING)`.
 
-## Distributed runs
-
-Under DDP every rank runs the same code, but after the process group starts the
-`deep4downscaling` logger of every rank other than 0 is set to `ERROR`
-(`deep4downscaling.utils.distributed.silence_non_main_ranks`). Only rank 0 writes `INFO`
-messages and `train.log`, so SLURM output shows one line per epoch, not one per GPU.
-Errors of any rank are still shown.
-
 ## Related
 
 - [Training tracker](tracker.md)
-- [Distributed training](distributed.md)
 - [Utilities API](../api/utils.md)

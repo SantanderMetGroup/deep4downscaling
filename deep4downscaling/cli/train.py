@@ -14,13 +14,6 @@ from typing import Any
 
 import yaml
 
-from deep4downscaling.utils.distributed import (
-    barrier,
-    cleanup_distributed,
-    init_distributed,
-    is_main_process,
-    silence_non_main_ranks,
-)
 from deep4downscaling.utils.general import check_removed_keys, get_func_from_string
 from deep4downscaling.utils.log import add_log_file, setup_logging
 from deep4downscaling.utils.paths import (
@@ -47,8 +40,11 @@ def main() -> None:
 
     Notes
     -----
-    A recipe with a removed key (``graph`` or ``unit_conversion``) raises a
-    ``ValueError``, see ``deep4downscaling.utils.general.check_removed_keys``.
+    A recipe with a removed key (``graph``, ``unit_conversion`` or
+    ``hardware``) raises a ``ValueError``, see
+    ``deep4downscaling.utils.general.check_removed_keys``. Training runs on one
+    device, so the command stops when it is started as one of several parallel
+    tasks (see ``_check_single_process``).
     """
     setup_logging(level=os.environ.get("D4D_LOG_LEVEL", "INFO"))
 
@@ -58,27 +54,41 @@ def main() -> None:
     config = _read_config(sys.argv[1])
     check_removed_keys(config)
 
-    # Starts the process group for multi-GPU runs; does nothing on one device.
-    hardware = config.get("hardware", None)
-    dist_info = init_distributed(hardware)
-    silence_non_main_ranks()
+    _check_single_process()
     logger.info("d4d train: starting")
-    if dist_info["distributed"]:
-        logger.info(
-            "Distributed training: rank=%d/%d local_rank=%d device=%s",
-            dist_info["rank"],
-            dist_info["world_size"],
-            dist_info["local_rank"],
-            dist_info["device"],
-        )
 
-    try:
-        id_dir = _resolve_run_dir(config)
-        _create_run_dirs(id_dir)
-        _train(config, id_dir, hardware)
-    finally:
-        # Always release the process group so SLURM tasks do not hang.
-        cleanup_distributed()
+    id_dir = _resolve_run_dir(config)
+    _create_run_dirs(id_dir)
+    _train(config, id_dir)
+
+
+def _check_single_process() -> None:
+    """
+    Stop when the command is one of several tasks of a parallel launch.
+
+    Returns
+    -------
+    None
+
+    Raises
+    ------
+    RuntimeError
+        If the launcher gave this process a rank above 0 (``SLURM_PROCID`` of
+        ``srun`` or ``RANK`` of ``torchrun``).
+
+    Notes
+    -----
+    deep4downscaling trains on one device. Several tasks of the same recipe
+    would be independent trainings writing to the same run directory, so only
+    the first task is allowed to run.
+    """
+    for variable in ("SLURM_PROCID", "RANK"):
+        if int(os.environ.get(variable, 0)) > 0:
+            raise RuntimeError(
+                "deep4downscaling trains on one GPU, but this process is task "
+                f"{os.environ[variable]} of a parallel launch ({variable}). "
+                "Launch d4d-train as a single task."
+            )
 
 
 def _read_config(config_file: str) -> dict:
@@ -149,21 +159,14 @@ def _create_run_dirs(id_dir: str) -> None:
     Returns
     -------
     None
-
-    Notes
-    -----
-    Only the main process creates the folders. The other ranks wait until they
-    exist before reading from or writing to them.
     """
-    if is_main_process():
-        os.makedirs(models_dir(id_dir), exist_ok=True)
-        os.makedirs(aux_dir(id_dir), exist_ok=True)
-        os.makedirs(predictions_dir(id_dir), exist_ok=True)
-        add_log_file(os.path.join(outputs_dir(id_dir), "logs", "train.log"))
-    barrier()
+    os.makedirs(models_dir(id_dir), exist_ok=True)
+    os.makedirs(aux_dir(id_dir), exist_ok=True)
+    os.makedirs(predictions_dir(id_dir), exist_ok=True)
+    add_log_file(os.path.join(outputs_dir(id_dir), "logs", "train.log"))
 
 
-def _build_trainer_kwargs(config: dict, id_dir: str, hardware: dict | None) -> dict[str, Any]:
+def _build_trainer_kwargs(config: dict, id_dir: str) -> dict[str, Any]:
     """
     Collect the arguments of the trainer from the recipe.
 
@@ -174,9 +177,6 @@ def _build_trainer_kwargs(config: dict, id_dir: str, hardware: dict | None) -> d
 
     id_dir : str
         Run directory.
-
-    hardware : dict or None
-        The ``hardware`` block of the recipe.
 
     Returns
     -------
@@ -194,12 +194,10 @@ def _build_trainer_kwargs(config: dict, id_dir: str, hardware: dict | None) -> d
         "id_dir": id_dir,
         "model_info": config["model_info"],
         "d4dpy": config.get("d4d_pydataset", {}),
-        # Only the main process monitors the training.
-        "tracker": config.get("tracker", None) if is_main_process() else None,
+        "tracker": config.get("tracker", None),
         "normalizer_info_x": data.get("predictors", {}).get("normalizer", None),
         "normalizer_info_y": data.get("predictands", {}).get("normalizer", None),
         "normalizer_info_f": forcings.get("normalizer", None) if forcings else None,
-        "hardware": hardware,
     }
 
 
@@ -235,7 +233,7 @@ def _find_checkpoints(model_dir: str, model_save_name: str) -> list[str]:
     return sorted(name for name in os.listdir(model_dir) if pattern.match(name))
 
 
-def _train(config: dict, id_dir: str, hardware: dict | None) -> None:
+def _train(config: dict, id_dir: str) -> None:
     """
     Build the trainer and train the model, unless it is already trained.
 
@@ -246,9 +244,6 @@ def _train(config: dict, id_dir: str, hardware: dict | None) -> None:
 
     id_dir : str
         Run directory.
-
-    hardware : dict or None
-        The ``hardware`` block of the recipe.
 
     Returns
     -------
@@ -284,7 +279,7 @@ def _train(config: dict, id_dir: str, hardware: dict | None) -> None:
         trainer_info.get("module", DEFAULT_TRAINER_MODULE),
         trainer_info.get("name", DEFAULT_TRAINER_NAME),
     )
-    trainer = trainer_class(**_build_trainer_kwargs(config, id_dir, hardware))
+    trainer = trainer_class(**_build_trainer_kwargs(config, id_dir))
     train_dataset, valid_dataset = trainer.get_pydatasets()
     train_dataloader, valid_dataloader = trainer.get_dataloaders(train_dataset, valid_dataset)
     trainer.train(train_dataloader, valid_dataloader)

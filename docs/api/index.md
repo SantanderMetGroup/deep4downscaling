@@ -22,7 +22,7 @@ deep4downscaling/
 │   ├── utils.py          # Checkpoints, EMA, dataset helpers
 │   ├── schedulers.py     # Learning-rate schedules
 │   └── postprocessors.py # Model output to prediction
-├── utils/                # Zarr I/O, dates, diagnostics, tracker, logging, DDP, ...
+├── utils/                # Zarr I/O, dates, diagnostics, tracker, logging, ...
 └── viz/                  # Maps and power spectral density plots
 ```
 

@@ -1,7 +1,7 @@
 # NoisyDeepESD trained with the CRPS: a DeepESD with noise channels, so every
 # forward pass gives a different member of an ensemble.
 # Run it from the run directory: d4d-train train_crps.yaml
-# The keys shared by every recipe (run directory, data, tracker, hardware) are
+# The keys shared by every recipe (run directory, data, tracker) are
 # described in recipes/README.md and in the user guide.
 
 # --- General ---

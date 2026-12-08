@@ -7,7 +7,7 @@
 - **AI-ready datasets**: conversion of NetCDF files into chunked Zarr stores with statistics and NaN bookkeeping; anemoi-datasets stores are also readable
 - **Deep learning models**: CNNs (DeepESD, NoisyDeepESD), vision transformers (DownViT), U-Nets (U-Net, SongUNet), conditional GANs and diffusion models (EDM, CPMGEM, ResDiff)
 - **Losses**: regression, negative log-likelihood, asymmetric, CRPS, classification and diffusion losses
-- **Training**: early stopping, mixed precision, EMA, checkpointing and resuming, multi-GPU and multi-node training (DDP)
+- **Training**: early stopping, mixed precision, EMA, checkpointing and resuming
 - **Inference**: batched downscaling to NetCDF, optional CORDEX-style output files and formatting
 - **Monitoring**: a file-based training tracker (loss curves, diagnostics and maps), no external server
 - **Explainability (XAI)**: gradient-based input attribution of trained models, aggregated saliency maps and saliency dispersion maps

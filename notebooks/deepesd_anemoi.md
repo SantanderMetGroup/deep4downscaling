@@ -277,7 +277,7 @@ The `tracker` block works as described in the [DeepESD tutorial](deepesd.md#moni
 ## Next steps
 
 - [DeepESD](deepesd.md): the main tutorial, with `d4d-create` and the Bernoulli-gamma variant.
-- [DeepESD on multiple GPUs](deepesd_multi_gpu.md) and [DeepESD explainability](deepesd_explainability.md).
+- [DeepESD explainability](deepesd_explainability.md).
 - [CPMGEM](cpmgem.md) and [ResDiff](resdiff.md): other model families on the same data.
 - Documentation: <https://deep4downscaling.readthedocs.io/en/latest/>, in particular the data conventions page for the store layout.
 

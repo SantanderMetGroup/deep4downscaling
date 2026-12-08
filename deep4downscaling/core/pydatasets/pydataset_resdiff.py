@@ -14,7 +14,6 @@ Author: Jorge Baño-Medina
 
 import logging
 import os
-import time
 
 import numpy as np
 import torch
@@ -29,7 +28,6 @@ from deep4downscaling.deep.models.diffusion.patching import (
 )
 from deep4downscaling.deep.models.unet.padding import build_padder
 from deep4downscaling.deep.utils import load_model
-from deep4downscaling.utils.distributed import barrier, is_main_process
 from deep4downscaling.utils.zarr import (
     FORMAT_VERSION,
     MISSING_UNITS,
@@ -50,7 +48,7 @@ class ResDiffPyDataset(PyDataset):
     builds the CPU-side normalizers, which are needed here because the
     regressor takes normalized inputs and predicts in normalized space, and the
     residual is computed against the normalized predictand. The residuals store
-    is written once (by rank 0 under DDP) and reused if it is already complete.
+    is written once and reused if it is already complete.
 
     Parameters
     ----------
@@ -376,9 +374,7 @@ class ResDiffPyDataset(PyDataset):
         """
         Make sure a complete residuals store exists at ``path``.
 
-        Under DDP only rank 0 writes the store (when missing or incomplete);
-        the other ranks poll until it is complete. All ranks then meet at a
-        barrier.
+        The store is written when it is missing or incomplete.
 
         Parameters
         ----------
@@ -391,29 +387,23 @@ class ResDiffPyDataset(PyDataset):
         batch_size : int
             Number of dates per regressor forward pass.
         """
-        if is_main_process():
-            if not self._residuals_zarr_valid(path):
-                if os.path.exists(path):
-                    logger.warning(
-                        "Residuals zarr at %s is invalid or incomplete (stale from a "
-                        "previous failed run). Recomputing.",
-                        path,
-                    )
-                self._write_residuals_zarr(
-                    path,
-                    variables_residuals,
-                    batch_size=batch_size,
-                )
-            else:
-                logger.info(
-                    "Residuals zarr already available at %s, skipping computation.",
-                    path,
-                )
-        else:
-            # Poll instead of barrier(): the write outlasts NCCL's collective timeout.
-            while not self._residuals_zarr_valid(path):
-                time.sleep(30)
-        barrier()
+        if self._residuals_zarr_valid(path):
+            logger.info(
+                "Residuals zarr already available at %s, skipping computation.",
+                path,
+            )
+            return
+        if os.path.exists(path):
+            logger.warning(
+                "Residuals zarr at %s is invalid or incomplete (stale from a "
+                "previous failed run). Recomputing.",
+                path,
+            )
+        self._write_residuals_zarr(
+            path,
+            variables_residuals,
+            batch_size=batch_size,
+        )
 
     def _release_regressor(self) -> None:
         """

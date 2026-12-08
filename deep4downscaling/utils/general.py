@@ -23,6 +23,10 @@ _REMOVED_RECIPE_KEYS = {
         "The 'unit_conversion' recipe key is no longer supported: "
         "deep4downscaling does not convert units."
     ),
+    "hardware": (
+        "The 'hardware' recipe key is no longer supported: deep4downscaling "
+        "trains on one GPU."
+    ),
 }
 
 
@@ -89,8 +93,8 @@ def check_removed_keys(config: dict) -> None:
     Raises
     ------
     ValueError
-        If a removed key (``graph`` or ``unit_conversion``) has a non-empty
-        value. The message says why the key was removed.
+        If a removed key (``graph``, ``unit_conversion`` or ``hardware``) has
+        a non-empty value. The message says why the key was removed.
 
     Notes
     -----

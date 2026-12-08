@@ -22,7 +22,7 @@ Console scripts registered in `pyproject.toml`:
 
 - `d4d-create`: build an AI-ready Zarr dataset from NetCDF files.
 - `d4d-inspect`: print the metadata and statistics of a d4d or anemoi-datasets Zarr store.
-- `d4d-train`: train a model in a run directory, optionally on several GPUs.
+- `d4d-train`: train a model in a run directory.
 - `d4d-downscale`: apply a trained model to new inputs and write the predictions.
 - `d4d-explain`: compute gradient-based input-attribution maps of a trained model.
 
@@ -53,7 +53,7 @@ ______________________________________________________________________
 
 ### Utilities (`utils/`)
 
-Helper modules for diagnostics, training metrics, the file-based tracker, xarray transformations, operators, imputers, dates, Zarr I/O and the store format, distributed training, run-directory paths and logging configuration.
+Helper modules for diagnostics, training metrics, the file-based tracker, xarray transformations, operators, imputers, dates, Zarr I/O and the store format, run-directory paths and logging configuration.
 
 ______________________________________________________________________
 

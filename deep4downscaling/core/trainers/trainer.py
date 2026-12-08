@@ -6,8 +6,8 @@ Base trainer of deep4downscaling.
 The ``trainer`` class builds the pydatasets, data loaders, model and loss from the
 blocks of a training recipe and runs the training loop: optimizer and scheduler,
 mixed precision (AMP), exponential moving average (EMA) of the weights,
-multi-GPU training (DDP), early stopping, training-time metrics, checkpoints and
-monitoring through the file-based tracker. Model-specific trainers
+early stopping, training-time metrics, checkpoints and monitoring through the
+file-based tracker. Model-specific trainers
 (``trainer_<model>.py``) subclass it and override ``model_backprop``.
 
 Author: Jorge Baño-Medina
@@ -29,10 +29,8 @@ from typing import Any
 import numpy as np
 import torch
 import xarray as xr
-from torch.nn.parallel import DistributedDataParallel as DDP
 from torch.utils.data import DataLoader as TorchDataLoader
 from torch.utils.data import Dataset, Subset
-from torch.utils.data.distributed import DistributedSampler
 
 from deep4downscaling.core.pydatasets.pydataset_multi import (
     MultiSourceDataset,
@@ -40,16 +38,7 @@ from deep4downscaling.core.pydatasets.pydataset_multi import (
 )
 from deep4downscaling.deep.postprocessors import expected_value
 from deep4downscaling.deep.preprocessing.normalizer import InputNormalizer
-from deep4downscaling.deep.utils import EMA, resume_model, save_model
-from deep4downscaling.utils.distributed import (
-    all_reduce_mean,
-    barrier,
-    get_rank,
-    get_world_size,
-    is_distributed,
-    is_main_process,
-    unwrap_model,
-)
+from deep4downscaling.deep.utils import EMA, resume_model, save_model, unwrap_model
 from deep4downscaling.utils.general import get_func_from_string
 from deep4downscaling.utils.metrics import build_metrics, check_constraints, summarize
 from deep4downscaling.utils.monitors import build_monitor
@@ -314,11 +303,11 @@ class Trainer:
     normalizer_info_f : dict, optional
         Normalizer block of the forcings. By default None (no normalization).
 
-    hardware : dict, optional
-        The ``hardware`` block of the recipe. By default an empty dict.
-
     Notes
     -----
+    Training runs on one device: the GPU when CUDA is available, the CPU
+    otherwise.
+
     Mixed precision is enabled with ``training_params.amp: true`` on CUDA. It
     uses bfloat16 when the GPU supports it and float16 with a ``GradScaler``
     otherwise.
@@ -335,7 +324,6 @@ class Trainer:
         normalizer_info_x: dict | None = None,
         normalizer_info_y: dict | None = None,
         normalizer_info_f: dict | None = None,
-        hardware: dict | None = None,
     ) -> None:
         """
         Build the trainer. See the class docstring for the parameters.
@@ -359,7 +347,6 @@ class Trainer:
                 "deep4downscaling.core.pydatasets.pydataset", "PyDataset"
             )
 
-        self.hardware = hardware or {}
         self._setup_device()
         self._setup_amp()
 
@@ -379,9 +366,8 @@ class Trainer:
 
         self.metadata_dict = self.build_metadata()
 
-        # Non-main ranks get a no-op monitor, so monitoring I/O stays on rank 0.
         self._monitor_runner = None  # built on the first diagnostic epoch
-        self.monitor = build_monitor(tracker, id_dir=id_dir, is_main=self._is_main)
+        self.monitor = build_monitor(tracker, id_dir=id_dir)
         if self.monitor.needs_predictions:
             self._setup_monitor_inputs(tracker, data)
 
@@ -534,18 +520,8 @@ class Trainer:
 
         TorchDataLoader or None
             Validation data loader, or None without validation.
-
-        Notes
-        -----
-        Under DDP each rank reads its own shard through a ``DistributedSampler``,
-        which also takes over the shuffling.
         """
         kwargs_dataloader = self._dataloader_kwargs()
-        if self._distributed:
-            return self._get_distributed_dataloaders(
-                train_dataset, valid_dataset, kwargs_dataloader
-            )
-
         train_dataloader = TorchDataLoader(train_dataset, **kwargs_dataloader)
         valid_dataloader = None
         if valid_dataset is not None:
@@ -775,9 +751,9 @@ class Trainer:
 
         Notes
         -----
-        Checkpoints are written by rank 0 only and, with EMA, hold the EMA
-        weights. With validation data, every epoch whose validation loss is the
-        lowest so far (among the epochs that met the metric constraints) writes
+        With EMA, the checkpoints hold the EMA weights. With validation data,
+        every epoch whose validation loss is the lowest so far (among the
+        epochs that met the metric constraints) writes
         the best checkpoint (``<model>_best.pt``), whether or not
         ``patience_early_stopping`` is set; the patience only decides when the
         training stops. When early stopping triggers, the loop stops before the
@@ -816,7 +792,7 @@ class Trainer:
         state = _TrainingState(current_lr=optimizer_params["lr"])
         scheduler = self._build_scheduler(training_params, optimizer)
 
-        # EMA is built on the unwrapped module so its keys have no DDP prefix.
+        # EMA is built on the unwrapped module so its keys have no compile prefix.
         ema = None
         if ema_decay is not None:
             ema = EMA(unwrap_model(model), decay=ema_decay, device=device)
@@ -829,7 +805,7 @@ class Trainer:
         self.monitor.on_training_start(state.epoch_init)
 
         self._log_training_start(num_epochs, device)
-        if state.epoch_init > 0 and state.epoch_init >= num_epochs and self._is_main:
+        if state.epoch_init > 0 and state.epoch_init >= num_epochs:
             logger.info(
                 "The resumed checkpoint already completed %d of %d epochs: "
                 "nothing left to train.",
@@ -841,7 +817,6 @@ class Trainer:
             _restore_rng_state(resumed_rng)
         for epoch in range(state.epoch_init, num_epochs):
             epoch_start = time.time()
-            self._set_sampler_epoch(train_data, epoch)
 
             train_loss, train_terms = self._train_one_epoch(
                 model, train_data, optimizer, scheduler, ema, loss_function,
@@ -901,8 +876,6 @@ class Trainer:
                 kwargs_save, ema, loss_function, saving_params, valid_data, state,
                 epoch, is_best,
             )
-            # Other ranks wait until rank 0 has written the checkpoints.
-            barrier()
 
             # The diagnostics may sample: they must not shift the training RNG.
             with _preserved_rng_state():
@@ -914,23 +887,17 @@ class Trainer:
                     to_model_space=self._to_model_space,
                 )
 
-            if self._is_main:
-                logger.info("%s", log_msg)
+            logger.info("%s", log_msg)
 
         # Metrics always have validation data, so the best epoch is tracked.
-        if (
-            metric_setup.metrics
-            and math.isinf(state.best_val_loss)
-            and self._is_main
-        ):
+        if metric_setup.metrics and math.isinf(state.best_val_loss):
             logger.warning(
                 "No epoch met the metric constraints %s: no %s_best.pt was written.",
                 metric_setup.constraints,
                 self.model_save_name,
             )
 
-        if self._is_main:
-            logger.info("Training completed successfully.")
+        logger.info("Training completed successfully.")
         return state.train_losses, state.valid_losses if state.valid_losses else None
 
     def train(
@@ -975,10 +942,9 @@ class Trainer:
 
     def _setup_device(self) -> None:
         """
-        Select the training device and read the DDP rank information.
+        Select the training device.
 
-        Sets ``_distributed``, ``_world_size``, ``_rank``, ``_is_main``,
-        ``_local_rank``, ``device`` and ``device_type``.
+        Sets ``device`` and ``device_type``.
 
         Returns
         -------
@@ -986,23 +952,11 @@ class Trainer:
 
         Notes
         -----
-        Under DDP each rank uses its local GPU (``cuda:<LOCAL_RANK>``); otherwise
-        the device is ``"cuda"`` when available and ``"cpu"`` if not.
+        The device is ``"cuda"`` when available and ``"cpu"`` if not.
         ``device_type`` is the coarse type (``"cuda"`` or ``"cpu"``) used where
         the device index does not matter.
         """
-        self._distributed = is_distributed()
-        self._world_size = get_world_size()
-        self._rank = get_rank()
-        self._is_main = is_main_process()
-        if self._distributed:
-            self._local_rank = int(
-                os.environ.get("LOCAL_RANK", os.environ.get("SLURM_LOCALID", 0))
-            )
-            self.device = f"cuda:{self._local_rank}"
-        else:
-            self._local_rank = 0
-            self.device = "cuda" if torch.cuda.is_available() else "cpu"
+        self.device = "cuda" if torch.cuda.is_available() else "cpu"
         self.device_type = "cuda" if str(self.device).startswith("cuda") else "cpu"
 
     def _setup_amp(self) -> None:
@@ -1402,65 +1356,6 @@ class Trainer:
                 ]
         return kwargs_dataloader
 
-    def _get_distributed_dataloaders(
-        self,
-        train_dataset: Dataset,
-        valid_dataset: Dataset | None,
-        kwargs_dataloader: dict,
-    ) -> tuple[TorchDataLoader, TorchDataLoader | None]:
-        """
-        Build the data loaders of a DDP run, sharded with ``DistributedSampler``.
-
-        Parameters
-        ----------
-        train_dataset : Dataset
-            Training pydataset.
-
-        valid_dataset : Dataset or None
-            Validation pydataset, or None without validation.
-
-        kwargs_dataloader : dict
-            Keyword arguments from ``_dataloader_kwargs`` (modified in place).
-
-        Returns
-        -------
-        TorchDataLoader
-            Training data loader.
-
-        TorchDataLoader or None
-            Validation data loader, or None without validation.
-
-        Notes
-        -----
-        The sampler is incompatible with the ``shuffle`` argument of the data
-        loader, so it takes over the shuffling. The training loop calls its
-        ``set_epoch`` so the order changes at every epoch.
-        """
-        train_sampler = DistributedSampler(
-            train_dataset,
-            num_replicas=self._world_size,
-            rank=self._rank,
-            shuffle=kwargs_dataloader["shuffle"],
-            drop_last=False,
-        )
-        kwargs_dataloader["sampler"] = train_sampler
-        kwargs_dataloader["shuffle"] = False
-        train_dataloader = TorchDataLoader(train_dataset, **kwargs_dataloader)
-        valid_dataloader = None
-        if valid_dataset is not None:
-            valid_kwargs = {**kwargs_dataloader}
-            valid_kwargs["sampler"] = DistributedSampler(
-                valid_dataset,
-                num_replicas=self._world_size,
-                rank=self._rank,
-                shuffle=False,
-                drop_last=False,
-            )
-            valid_dataloader = TorchDataLoader(valid_dataset, **valid_kwargs)
-        if self._is_main:
-            logger.info("Dataloaders ready (DDP: world_size=%d)", self._world_size)
-        return train_dataloader, valid_dataloader
-
     # Batch helpers shared with the model-specific trainers
 
     def _amp_ctx(self) -> contextlib.AbstractContextManager:
@@ -1678,7 +1573,7 @@ class Trainer:
         self, model: torch.nn.Module, training_params: dict, device: str | torch.device
     ) -> torch.nn.Module:
         """
-        Move the model and normalizers to the device and wrap the model for DDP and compile.
+        Move the model and normalizers to the device and compile the model when requested.
 
         Parameters
         ----------
@@ -1686,8 +1581,7 @@ class Trainer:
             Model to train.
 
         training_params : dict
-            The ``training_params`` block (``ddp_find_unused_parameters``,
-            ``compile``).
+            The ``training_params`` block (``compile``).
 
         device : str or torch.device
             Training device.
@@ -1695,7 +1589,7 @@ class Trainer:
         Returns
         -------
         torch.nn.Module
-            The model, wrapped in DDP and/or compiled when requested.
+            The model, compiled when requested.
         """
         model = model.to(device)
         if self.norm_x is not None:
@@ -1706,20 +1600,9 @@ class Trainer:
             self.norm_f = self.norm_f.to(device)
         model_size = sum(p.numel() for p in model.parameters())
         model_mb = model_size * 4 / (1024**2)  # float32
-        if self._is_main:
-            logger.info(
-                "Model parameters: %s (%.2f MB)", format(model_size, ","), model_mb
-            )
-
-        # DDP wraps after .to(device) so its buckets live on the right GPU.
-        if self._distributed:
-            find_unused = bool(training_params.get("ddp_find_unused_parameters", False))
-            model = DDP(
-                model,
-                device_ids=[self._local_rank],
-                output_device=self._local_rank,
-                find_unused_parameters=find_unused,
-            )
+        logger.info(
+            "Model parameters: %s (%.2f MB)", format(model_size, ","), model_mb
+        )
 
         compile_cfg = training_params.get("compile", False)
         if compile_cfg:
@@ -1863,14 +1746,6 @@ class Trainer:
             kwargs["pin_memory"] = True
         if num_workers > 0:
             kwargs["persistent_workers"] = True
-        if self._distributed:
-            kwargs["sampler"] = DistributedSampler(
-                subset,
-                num_replicas=self._world_size,
-                rank=self._rank,
-                shuffle=False,
-                drop_last=False,
-            )
         logger.info(
             "Training-time metrics: scoring %d fixed training samples per epoch", len(idx)
         )
@@ -1974,9 +1849,8 @@ class Trainer:
         -------
         dict or None
             Random states to restore right before the first epoch (see
-            ``_collect_rng_state``), on rank 0 only. None when nothing is
-            resumed, on the other ranks, or when the checkpoint has no random
-            states.
+            ``_collect_rng_state``). None when nothing is resumed or when the
+            checkpoint has no random states.
 
         Notes
         -----
@@ -2000,16 +1874,14 @@ class Trainer:
             return None
         path_checkpoint = f"{self.model_dir}/{saving_params['resume_checkpoint']}"
         if not os.path.exists(path_checkpoint):
-            if self._is_main:
-                logger.warning(
-                    "Checkpoint specified for resuming training not found at %s; "
-                    "starting from scratch.",
-                    path_checkpoint,
-                )
+            logger.warning(
+                "Checkpoint specified for resuming training not found at %s; "
+                "starting from scratch.",
+                path_checkpoint,
+            )
             return None
 
-        if self._is_main:
-            logger.info("Resuming training from checkpoint: %s", path_checkpoint)
+        logger.info("Resuming training from checkpoint: %s", path_checkpoint)
         checkpoint = resume_model(
             path=path_checkpoint,
             model=unwrap_model(model),
@@ -2035,15 +1907,14 @@ class Trainer:
         self._warn_resume_gaps(
             path_checkpoint, resume_state is not None, missing + missing_rng
         )
-        if self._is_main:
-            logger.info(
-                "Resume training: checkpoint=%s last completed epoch=%d "
-                "global_step=%d; continuing at epoch %d",
-                path_checkpoint,
-                checkpoint["epoch"],
-                state.global_step,
-                state.epoch_init,
-            )
+        logger.info(
+            "Resume training: checkpoint=%s last completed epoch=%d "
+            "global_step=%d; continuing at epoch %d",
+            path_checkpoint,
+            checkpoint["epoch"],
+            state.global_step,
+            state.epoch_init,
+        )
         return rng
 
     def _restore_history(
@@ -2089,7 +1960,7 @@ class Trainer:
             self._pad_loss_history(stored_valid, num_done) if stored_valid else []
         )
         num_stored = min(len(stored_train), len(stored_valid or stored_train))
-        if num_stored < num_done and self._is_main:
+        if num_stored < num_done:
             logger.warning(
                 "The checkpoint holds the losses of the last %d of %d epochs: the "
                 "early loss history is not available in this checkpoint. The "
@@ -2212,7 +2083,7 @@ class Trainer:
 
     def _select_rng_state(self, rng: dict | None) -> tuple[dict | None, list[str]]:
         """
-        Select the stored random states that this process restores.
+        Select the stored random states that can be restored.
 
         Parameters
         ----------
@@ -2222,16 +2093,12 @@ class Trainer:
         Returns
         -------
         dict or None
-            States to restore. Only rank 0 restores them; the other ranks get
-            None and keep their current states. The CUDA states are left out
-            when they do not fit the CUDA devices of this process.
+            States to restore. The CUDA states are left out when they do not
+            fit the CUDA devices of this process.
 
         list[str]
-            Random states that cannot be restored (always empty on the other
-            ranks).
+            Random states that cannot be restored.
         """
-        if not self._is_main:
-            return None, []
         if rng is None or any(key not in rng for key in _RNG_KEYS):
             return None, ["the random number generator states"]
         if _cuda_rng_matches(rng["cuda"]):
@@ -2245,7 +2112,7 @@ class Trainer:
         self, path_checkpoint: str, has_resume_state: bool, missing: list[str]
     ) -> None:
         """
-        Warn once (rank 0) about the training state that a resume cannot restore.
+        Warn once about the training state that a resume cannot restore.
 
         Parameters
         ----------
@@ -2262,7 +2129,7 @@ class Trainer:
         -------
         None
         """
-        if not missing or not self._is_main:
+        if not missing:
             return
         if has_resume_state:
             logger.warning(
@@ -2411,14 +2278,8 @@ class Trainer:
         With ``NLLBerGammaLoss``, a ``threshold`` and a predictand normalizer,
         it also logs that the threshold is compared with the normalized target.
         """
-        if not self._is_main:
-            return
-        world_tag = f" (DDP, world_size={self._world_size})" if self._distributed else ""
         logger.info(
-            "Starting training for %d epochs on %s%s",
-            num_epochs,
-            str(device).upper(),
-            world_tag,
+            "Starting training for %d epochs on %s", num_epochs, str(device).upper()
         )
         threshold = self._loss_threshold()
         if (
@@ -2431,27 +2292,6 @@ class Trainer:
                 "target, so it is in normalized units, not in physical units.",
                 threshold,
             )
-
-    def _set_sampler_epoch(self, train_data: TorchDataLoader, epoch: int) -> None:
-        """
-        Reseed the DDP sampler so the shuffled order changes at every epoch.
-
-        Parameters
-        ----------
-        train_data : TorchDataLoader
-            Training data loader.
-
-        epoch : int
-            Current epoch.
-
-        Returns
-        -------
-        None
-        """
-        if self._distributed and hasattr(train_data, "sampler"):
-            sampler = train_data.sampler
-            if isinstance(sampler, DistributedSampler):
-                sampler.set_epoch(epoch)
 
     def _train_one_epoch(
         self,
@@ -2508,7 +2348,7 @@ class Trainer:
         Returns
         -------
         float
-            Mean training loss of the epoch, averaged over the DDP ranks.
+            Mean training loss of the epoch.
 
         dict[str, float]
             Mean of every term of the loss (see ``_batch_components``),
@@ -2577,8 +2417,7 @@ class Trainer:
         Returns
         -------
         float or None
-            Mean validation loss, averaged over the DDP ranks, or None without
-            validation data.
+            Mean validation loss, or None without validation data.
 
         dict[str, float]
             Mean of every term of the loss (see ``_batch_components``),
@@ -2641,7 +2480,7 @@ class Trainer:
     @staticmethod
     def _epoch_mean_loss(loss_sum: torch.Tensor, num_batches: int) -> float:
         """
-        Average the summed loss over the batches and the DDP ranks.
+        Average the summed loss over the batches.
 
         Parameters
         ----------
@@ -2654,11 +2493,9 @@ class Trainer:
         Returns
         -------
         float
-            Mean loss, identical on every rank.
+            Mean loss.
         """
-        loss_local = loss_sum / num_batches
-        loss_local = all_reduce_mean(loss_local)
-        return loss_local.item()
+        return (loss_sum / num_batches).item()
 
     def _batch_components(self, loss_function: Callable) -> dict[str, torch.Tensor]:
         """
@@ -2717,7 +2554,7 @@ class Trainer:
         self, term_sums: dict[str, torch.Tensor], num_batches: int
     ) -> dict[str, float]:
         """
-        Average the summed terms of the loss over the batches and the DDP ranks.
+        Average the summed terms of the loss over the batches.
 
         Parameters
         ----------
@@ -2846,8 +2683,8 @@ class Trainer:
         """
         Score the training-time metrics of the epoch and check the constraints.
 
-        The epoch row is appended to ``state.metrics_history`` and rank 0
-        rewrites ``<model>_metrics.csv``.
+        The epoch row is appended to ``state.metrics_history`` and
+        ``<model>_metrics.csv`` is rewritten.
 
         Parameters
         ----------
@@ -2899,8 +2736,7 @@ class Trainer:
             "constraints_ok": constraints_ok,
         }
         state.metrics_history.append(row)
-        if self._is_main:
-            self._write_metrics_csv(metric_setup.csv_path, state.metrics_history)
+        self._write_metrics_csv(metric_setup.csv_path, state.metrics_history)
         return constraints_ok, violated, metric_values
 
     def _compute_training_metrics(
@@ -3111,14 +2947,13 @@ class Trainer:
         state.early_stopping_counter += 1
         if patience is None or state.early_stopping_counter < patience:
             return False, False
-        if self._is_main:
-            logger.info(
-                "[%s] Early stopping triggered at epoch %04d (%d epochs without "
-                "improvement).",
-                timestamp,
-                epoch,
-                state.early_stopping_counter,
-            )
+        logger.info(
+            "[%s] Early stopping triggered at epoch %04d (%d epochs without "
+            "improvement).",
+            timestamp,
+            epoch,
+            state.early_stopping_counter,
+        )
         return False, True
 
     def _constraints_exhausted(
@@ -3164,14 +2999,13 @@ class Trainer:
         state.violation_counter = 0 if constraints_ok else state.violation_counter + 1
         if state.violation_counter < metric_setup.constraint_patience:
             return False
-        if self._is_main:
-            logger.info("%s", log_msg)
-            logger.info(
-                "[%s] Constraint(s) %s violated for %d consecutive epochs: stopping.",
-                timestamp,
-                ", ".join(violated),
-                state.violation_counter,
-            )
+        logger.info("%s", log_msg)
+        logger.info(
+            "[%s] Constraint(s) %s violated for %d consecutive epochs: stopping.",
+            timestamp,
+            ", ".join(violated),
+            state.violation_counter,
+        )
         return True
 
     def _checkpoint_kwargs(
@@ -3294,9 +3128,8 @@ class Trainer:
 
         Notes
         -----
-        Only rank 0 writes files and applies the EMA weights. Without validation
-        data at least one of ``save_every_n_epochs`` and ``save_every_n_steps``
-        is required.
+        Without validation data at least one of ``save_every_n_epochs`` and
+        ``save_every_n_steps`` is required.
 
         ``epoch_ref`` and ``step_ref`` are updated before the files are
         written, so the ``resume_state`` of every checkpoint of the epoch holds
@@ -3327,7 +3160,7 @@ class Trainer:
             state.epoch_ref = epoch
         if save_step:
             state.step_ref = state.global_step
-        if not self._is_main or not (is_best or save_epoch or save_step):
+        if not (is_best or save_epoch or save_step):
             return ""
 
         # Collected before the EMA weights are applied, to keep the raw weights.
@@ -3428,7 +3261,7 @@ class Trainer:
 
     def _write_checkpoint(self, path: str, kwargs_save: dict) -> None:
         """
-        Save a checkpoint on rank 0.
+        Save a checkpoint.
 
         Parameters
         ----------
@@ -3442,8 +3275,7 @@ class Trainer:
         -------
         None
         """
-        if self._is_main:
-            save_model(path=os.path.expanduser(path), **kwargs_save)
+        save_model(path=os.path.expanduser(path), **kwargs_save)
 
     # Monitoring helpers
 

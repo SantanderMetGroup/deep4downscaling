@@ -16,11 +16,10 @@ code. There is one folder per model and, inside it, one training recipe per loss
 | `CPMGEM/` | Diffusion model with a continuous-time sub-VP SDE [\[2\]](#ref-2) [\[5\]](#ref-5) | `CPMGEM/train.yaml`, `CPMGEM/inference.yaml` |
 | `RESDIFF/` | Residual diffusion model, inspired by CorrDiff [\[3\]](#ref-3) [\[4\]](#ref-4) | `RESDIFF/train.yaml`, `RESDIFF/inference.yaml` |
 | `create_datasets/` | Conversion of NetCDF files to a Zarr store | `template.yaml` |
-| `launch_ddp.sbatch` | SLURM launcher for training on several GPUs or nodes | |
 
 | Training recipe | Loss | What you get |
 | --- | --- | --- |
-| `train_mse.yaml` | Mean squared error | One deterministic field. The DeepESD one also shows the `hardware` and `tracker` blocks |
+| `train_mse.yaml` | Mean squared error | One deterministic field. The DeepESD one also shows the `tracker` block |
 | `train_asym.yaml` | Asymmetric loss for precipitation | One deterministic field, with less underestimation of extremes |
 | `train_bergamma.yaml` | Bernoulli-gamma negative log-likelihood | A distribution of precipitation per gridpoint; members are samples of it |
 | `train_crps.yaml` | CRPS of an ensemble (`EnsembleTrainer`) | A model with noise; every member is a forward pass |
@@ -104,7 +103,6 @@ These blocks mean the same in every recipe, so they are documented once, in the 
 | `data`, `dataloader` | `training.md` | `sources:` pools several simulations; `SONG_UNET/train_asym.yaml` has a commented example |
 | `model_info` | `models.md`, `losses.md`, `training.md` | Model, loss, optimizer, checkpoints |
 | `tracker` | `tracker.md` | Optional. `DEEPESD/train_mse.yaml` has an example |
-| `hardware` | `docs/how-to/multi-gpu.md` | Optional. Launch with `launch_ddp.sbatch` |
 | `patching`, `pad_to_multiple` | `training.md` | Only the SongUNet family; examples in `SONG_UNET/train_asym.yaml` |
 | `saving_info`, `physical_bounds`, `normalizer_x` | `inference.md` | Output layout, CORDEX-style files, clamps and normalizer overrides |
 | `explain_params` | `explainability.md` | Gradient maps, ASM and SDM |

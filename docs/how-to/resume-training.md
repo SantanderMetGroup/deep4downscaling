@@ -75,7 +75,6 @@ it runs in a single process with `dataloader.num_workers: 0` (or
 `dataloader.persistent_workers: false`). It is a valid continuation, but not bit-identical:
 
 - with persistent data loader workers (the default when `num_workers > 0`);
-- with several GPUs: only the random states of rank 0 are stored;
 - on GPU with non-deterministic kernels;
 - when the number of CUDA devices differs from the run that wrote the checkpoint: the CUDA
   random states are not restored and a warning says so.
@@ -104,8 +103,6 @@ lowest stored one.
 - With `ema_decay`, the top-level weights of a checkpoint are the EMA weights and training
   resumes from the raw training weights stored in `resume_state`. Each checkpoint is larger
   by one copy of the model weights.
-- Checkpoints of multi-GPU runs resume on any number of GPUs; under DDP every rank loads the
-  file.
 - The tracker rewrites `losses.csv` from the restored history; `train.log` is appended to.
 - At the start of training the tracker removes, for the epochs greater than or equal to the
   first epoch to train, the rows of its metric files (`metric_<name>_<var>.csv`) and the

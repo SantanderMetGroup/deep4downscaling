@@ -52,8 +52,6 @@ tracker:
   func_name: SongUNetDetDownscaler
 ```
 
-Under DDP only rank 0 writes tracker files.
-
 ### Metric entries
 
 Each entry of `metrics.default` or of a per-variable list takes one of three forms:

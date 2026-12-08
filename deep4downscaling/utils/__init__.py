@@ -2,6 +2,5 @@
 
 """
 Utilities shared by the deep4downscaling pipelines: Zarr access, temporal
-selection, transforms, diagnostics, training tracker, logging and distributed
-helpers.
+selection, transforms, diagnostics, training tracker and logging.
 """

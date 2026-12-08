@@ -23,7 +23,6 @@ Author: Jorge Baño-Medina
 
 import torch
 
-from deep4downscaling.utils.distributed import all_reduce_sum
 
 
 class StreamingMetric:
@@ -84,7 +83,7 @@ class StreamingMetric:
 
     def compute(self) -> dict[str, float]:
         """
-        Reduce the accumulated state across DDP ranks.
+        Reduce the accumulated state to the metric values.
 
         Returns
         -------
@@ -164,7 +163,7 @@ class ResidualGap(StreamingMetric):
     def compute(self) -> dict[str, float]:
         """
         Compute the residual std of each split and the gap (validation std over
-        train std) per variable, reduced across DDP ranks.
+        train std) per variable.
 
         Returns
         -------
@@ -184,7 +183,7 @@ class ResidualGap(StreamingMetric):
                 raise RuntimeError(
                     f"[metrics] residual_gap: no batches for split '{split}'"
                 )
-            s, ss, n = all_reduce_sum(self._acc[split].clone())
+            s, ss, n = self._acc[split]
             std[split] = torch.sqrt(torch.clamp(ss / n - (s / n) ** 2, min=0.0))
         out = {}
         for i, v in enumerate(self.variables):

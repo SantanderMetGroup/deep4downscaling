@@ -117,5 +117,4 @@ model_file: CGAN_best.pt
 - **Targets with NaN**: gridpoints where the target is NaN are set to 0 in the real and in
   the generated field before the discriminator sees them. Use `ignore_nans: true` in the
   reconstruction loss.
-- **One process**: `CGANTrainer` does not support multi-GPU (DDP) training.
 - **Mixed precision**: with float16 `amp`, both optimizers share one `GradScaler`.

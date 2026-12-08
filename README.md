@@ -19,8 +19,8 @@ input attribution shows which predictors a model relies on. Training is monitore
 built-in file-based tracker that writes loss curves, validation metrics and sample maps to
 the run directory, so no tracking server is needed.
 
-The models, losses and explainability methods of version 1 are kept in version 2. The same recipes scale from a
-laptop to multi-GPU HPC jobs. The
+The models, losses and explainability methods of version 1 are kept in version 2. The same recipes run on a
+laptop and on an HPC GPU node. The
 [migration guide](https://deep4downscaling.readthedocs.io/en/latest/migration/) lists what
 changed for users of version 1.
 

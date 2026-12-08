@@ -288,7 +288,7 @@ Important keys:
 - `saving_params`: besides `model_save_name`, it accepts `save_every_n_epochs`, `save_every_n_steps` (periodic checkpoints `<name>_epoch<N>.pt` and `<name>_step<N>.pt`) and `resume_checkpoint` (a file in `outputs/models/` to continue from).
 - `tracker`: optional training monitor, described in [Monitoring the training](#monitoring-the-training).
 
-Optional blocks not used here: `hardware` for multi-GPU training (see the [multi-GPU tutorial](deepesd_multi_gpu.md)), `dataloader.prefetch_factor`, `data.zarr_cache_mb` (an LRU cache for `load_in_memory: false`), and `training_params` keys such as `scheduler_params`, `grad_clip`, `ema_decay`, `amp` and `compile`.
+Optional keys not used here: `dataloader.prefetch_factor`, `data.zarr_cache_mb` (an LRU cache for `load_in_memory: false`), and `training_params` keys such as `scheduler_params`, `grad_clip`, `ema_decay`, `amp` and `compile`.
 
 Run:
 
@@ -595,7 +595,6 @@ Only the minimum, mean and maximum over gridpoints are stored for each metric an
 ## Next steps
 
 - [DeepESD with anemoi-datasets](deepesd_anemoi.md): build the Zarr stores with `anemoi-datasets` instead of `d4d-create`.
-- [DeepESD on multiple GPUs](deepesd_multi_gpu.md): train the same recipe with DistributedDataParallel under SLURM.
 - [DeepESD explainability](deepesd_explainability.md): compute gradient attributions of the trained model with `d4d-explain`.
 - [CPMGEM](cpmgem.md): score-based diffusion for precipitation.
 - [ResDiff](resdiff.md): regression plus residual diffusion.

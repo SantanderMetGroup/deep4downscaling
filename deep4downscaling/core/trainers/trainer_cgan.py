@@ -80,9 +80,6 @@ class CGANTrainer(Trainer):
     normalizer_info_f : dict, optional
         Normalizer block of the forcings. By default None.
 
-    hardware : dict, optional
-        The ``hardware`` block of the recipe. By default None.
-
     discriminator_params : dict, optional
         Recipe block of the discriminator, with ``module``, ``name`` and
         ``kwargs``. Required.
@@ -103,8 +100,7 @@ class CGANTrainer(Trainer):
     Raises
     ------
     ValueError
-        If ``discriminator_params`` is missing, a weight is negative, or the
-        training runs on several processes (multi-GPU).
+        If ``discriminator_params`` is missing or a weight is negative.
 
     Notes
     -----
@@ -135,7 +131,6 @@ class CGANTrainer(Trainer):
         normalizer_info_x: dict | None = None,
         normalizer_info_y: dict | None = None,
         normalizer_info_f: dict | None = None,
-        hardware: dict | None = None,
         discriminator_params: dict | None = None,
         disc_optimizer_params: dict | None = None,
         lambda_adv: float = 1.0,
@@ -154,13 +149,7 @@ class CGANTrainer(Trainer):
             normalizer_info_x=normalizer_info_x,
             normalizer_info_y=normalizer_info_y,
             normalizer_info_f=normalizer_info_f,
-            hardware=hardware,
         )
-        if self._distributed:
-            raise ValueError(
-                "CGANTrainer runs on a single process: launch the training "
-                "without multi-GPU (DDP)."
-            )
         if not discriminator_params:
             raise ValueError(
                 "CGANTrainer needs the discriminator: set "

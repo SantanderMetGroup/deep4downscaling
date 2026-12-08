@@ -1,7 +1,7 @@
 # DeepESD trained with the Bernoulli-gamma negative log-likelihood: the model
 # gives a distribution of precipitation at every gridpoint.
 # Run it from the run directory: d4d-train train_bergamma.yaml
-# The keys shared by every recipe (run directory, data, tracker, hardware) are
+# The keys shared by every recipe (run directory, data, tracker) are
 # described in recipes/README.md and in the user guide.
 
 # --- General ---
