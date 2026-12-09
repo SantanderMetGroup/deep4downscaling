@@ -53,8 +53,8 @@ dataloader:
 model_info:
   saving_params:
     model_save_name: DEEPESD_MSE
-    # save_every_n_epochs: 50               # checkpoints besides the best one
-    # resume_checkpoint: DEEPESD_MSE_epoch50.pt  # see docs/how-to/resume-training.md
+    # save_every_n_epochs: 50               # checkpoints besides the last and the best one
+    # resume_checkpoint: DEEPESD_MSE_last.pt  # see docs/how-to/resume-training.md
   loss_params:
     name: MseLoss
     module: deep4downscaling.deep.loss

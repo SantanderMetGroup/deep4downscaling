@@ -6,7 +6,7 @@ This folder contains the console scripts of `deep4downscaling`, registered in `p
 
 - `create.py` (`d4d-create recipe.yaml`): builds a d4d dataset (Zarr store) from the recipe keys `date_init`, `date_end`, `freq` and `data`, and writes it to `output_path`. An existing store is kept unless `overwrite: true`.
 - `inspect.py` (`d4d-inspect store.zarr [--format auto|d4d|anemoi]`): prints the metadata and statistics of a d4d or anemoi-datasets Zarr store.
-- `train.py` (`d4d-train recipe.yaml`): trains a model in the run directory `output_dir/run_ID`, optionally with the training tracker. Checkpoints go to `outputs/models/` (`<model_save_name>_best.pt`, `_epoch<N>.pt`, `_step<N>.pt`). If a checkpoint of the model already exists, training is skipped unless `overwrite: true` is set or `model_info.saving_params.resume_checkpoint` is given (resume).
+- `train.py` (`d4d-train recipe.yaml`): trains a model in the run directory `output_dir/run_ID`, optionally with the training tracker. Checkpoints go to `outputs/models/` (`<model_save_name>_last.pt`, `_best.pt`, `_epoch<N>.pt`, `_step<N>.pt`). If a checkpoint of the model already exists, training is skipped unless `overwrite: true` is set or `model_info.saving_params.resume_checkpoint` is given (resume).
 - `downscale.py` (`d4d-downscale recipe.yaml`): downscales new input data with a trained model of the run directory `output_dir/run_ID` and writes the predictions under `outputs/predictions/` (or to the absolute path given in `saving_info`).
 - `explain.py` (`d4d-explain recipe.yaml`): computes gradient-based input attribution maps of a trained model of the run directory `output_dir/run_ID` and writes them to `outputs/xai/` (or to the absolute path given in `saving_info.file`).
 

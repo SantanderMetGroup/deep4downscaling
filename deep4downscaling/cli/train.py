@@ -222,14 +222,14 @@ def _find_checkpoints(model_dir: str, model_save_name: str) -> list[str]:
     Notes
     -----
     Only the names written by the trainer are matched:
-    ``<model_save_name>_best.pt``, ``<model_save_name>_epoch<N>.pt`` and
-    ``<model_save_name>_step<N>.pt``. Checkpoints of other models (for example
-    ``FooBar_best.pt`` for ``Foo``) and the monitoring placeholder
-    ``modelPlaceholder_monitor.pt`` are ignored.
+    ``<model_save_name>_last.pt``, ``<model_save_name>_best.pt``,
+    ``<model_save_name>_epoch<N>.pt`` and ``<model_save_name>_step<N>.pt``.
+    Checkpoints of other models (for example ``FooBar_best.pt`` for ``Foo``)
+    and the monitoring placeholder ``modelPlaceholder_monitor.pt`` are ignored.
     """
     if not os.path.isdir(model_dir):
         return []
-    pattern = re.compile(rf"^{re.escape(model_save_name)}_(best|epoch\d+|step\d+)\.pt$")
+    pattern = re.compile(rf"^{re.escape(model_save_name)}_(last|best|epoch\d+|step\d+)\.pt$")
     return sorted(name for name in os.listdir(model_dir) if pattern.match(name))
 
 

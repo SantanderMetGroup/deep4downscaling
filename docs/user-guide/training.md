@@ -95,8 +95,9 @@ tracker:
 | `tracker` | no | no monitoring | File-based training tracker, see [Training tracker](tracker.md) |
 
 `d4d-train` skips training when `overwrite` is false, `saving_params.resume_checkpoint` is
-not set and `outputs/models/` holds a checkpoint of the model: `<model_save_name>_best.pt`,
-`<model_save_name>_epoch<n>.pt` or `<model_save_name>_step<n>.pt` (see
+not set and `outputs/models/` holds a checkpoint of the model: `<model_save_name>_last.pt`,
+`<model_save_name>_best.pt`, `<model_save_name>_epoch<n>.pt` or
+`<model_save_name>_step<n>.pt` (see
 [Files written](#files-written)). The files found are logged. With `resume_checkpoint` set,
 training resumes; `overwrite: true` is not needed for that.
 
@@ -269,12 +270,12 @@ than one task).
 | Key | Required | Default | Meaning |
 | --- | --- | --- | --- |
 | `model_save_name` | yes | | Stem of the checkpoint files |
-| `save_every_n_epochs` | no* | none | Write `<name>_epoch<n>.pt` every n epochs |
-| `save_every_n_steps` | no* | none | Write `<name>_step<n>.pt` every n optimizer steps (checked at the end of each epoch) |
+| `save_every_n_epochs` | no | none | Also keep `<name>_epoch<n>.pt` every n epochs |
+| `save_every_n_steps` | no | none | Also keep `<name>_step<n>.pt` every n optimizer steps (checked at the end of each epoch) |
 | `resume_checkpoint` | no | none | Checkpoint file in `outputs/models/` to resume from, see [Resume training](../how-to/resume-training.md) |
 
-\* Without `validation_period`, at least one of `save_every_n_epochs` and
-`save_every_n_steps` is required, otherwise training stops with `ValueError`.
+`<name>_last.pt` is always written: at the end of every epoch it replaces the one of the
+previous epoch. See [Files written](#files-written) for when each checkpoint is written.
 
 ### `loss_params` and `model_params`
 
@@ -337,11 +338,13 @@ linearly from 0 to `base_lr` over `rampup_steps`, then decays it by `decay_rate`
 
 #### Early stopping and the best checkpoint
 
-With a `validation_period`, an epoch whose validation loss is lower than the best so far
+Every epoch ends by writing `<model_save_name>_last.pt`, which replaces the one of the
+previous epoch. With a `validation_period`, an epoch whose validation loss is lower than the best so far
 writes `<model_save_name>_best.pt`, with or without `patience_early_stopping`. With training-time
 metrics, only epochs that meet the constraints count. `patience_early_stopping` only decides
-when to stop: training stops after that many epochs without improvement. Without a
-`validation_period` no `_best.pt` is written: use the periodic checkpoints.
+when to stop: training stops after that many epochs without improvement. The epoch that
+triggers the stop writes no checkpoint, so `_last.pt` is then the epoch before it. Without a
+`validation_period` no `_best.pt` is written: use `_last.pt` or the periodic checkpoints.
 
 #### Training-time metrics
 
@@ -441,6 +444,7 @@ See [Models](models.md) for which classes each model needs, and
 
 | File | When |
 | --- | --- |
+| `outputs/models/<name>_last.pt` | Every epoch; replaces the one of the previous epoch |
 | `outputs/models/<name>_best.pt` | Each epoch that improves the validation loss (needs a `validation_period`) |
 | `outputs/models/<name>_epoch<n>.pt` | Every `save_every_n_epochs` epochs; `n` is the 0-based epoch index |
 | `outputs/models/<name>_step<n>.pt` | When `save_every_n_steps` optimizer steps have passed since the last one; `n` is the global step |

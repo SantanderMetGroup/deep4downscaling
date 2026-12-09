@@ -756,8 +756,9 @@ class Trainer:
         epochs that met the metric constraints) writes
         the best checkpoint (``<model>_best.pt``), whether or not
         ``patience_early_stopping`` is set; the patience only decides when the
-        training stops. When early stopping triggers, the loop stops before the
-        checkpoints of that epoch are written.
+        training stops. Every epoch also writes ``<model>_last.pt``, which
+        replaces the one of the previous epoch. When early stopping triggers,
+        the loop stops before the checkpoints of that epoch are written.
 
         Every checkpoint is written at the end of an epoch, so its ``epoch`` is
         the last epoch that was fully trained and validated. A resumed run
@@ -873,8 +874,7 @@ class Trainer:
                 metric_setup,
             )
             log_msg += self._save_checkpoints(
-                kwargs_save, ema, loss_function, saving_params, valid_data, state,
-                epoch, is_best,
+                kwargs_save, ema, loss_function, saving_params, state, epoch, is_best,
             )
 
             # The diagnostics may sample: they must not shift the training RNG.
@@ -3084,13 +3084,12 @@ class Trainer:
         ema: EMA | None,
         loss_function: Callable,
         saving_params: dict,
-        valid_data: TorchDataLoader | None,
         state: _TrainingState,
         epoch: int,
         is_best: bool,
     ) -> str:
         """
-        Write the best and periodic (epoch and step) checkpoints of the epoch.
+        Write the last, best and periodic (epoch and step) checkpoints of the epoch.
 
         Parameters
         ----------
@@ -3109,9 +3108,6 @@ class Trainer:
             The ``saving_params`` block (``save_every_n_epochs``,
             ``save_every_n_steps``).
 
-        valid_data : TorchDataLoader or None
-            Validation data loader.
-
         state : _TrainingState
             Training state; ``epoch_ref`` and ``step_ref`` are updated in place.
 
@@ -3128,8 +3124,10 @@ class Trainer:
 
         Notes
         -----
-        Without validation data at least one of ``save_every_n_epochs`` and
-        ``save_every_n_steps`` is required.
+        ``<model>_last.pt`` is written at the end of every epoch and replaces
+        the one of the previous epoch, so a run can always resume from its last
+        completed epoch. The other files are written only on the epochs that
+        ask for them.
 
         ``epoch_ref`` and ``step_ref`` are updated before the files are
         written, so the ``resume_state`` of every checkpoint of the epoch holds
@@ -3137,17 +3135,6 @@ class Trainer:
         """
         save_every_n_epochs = saving_params.get("save_every_n_epochs", None)
         save_every_n_steps = saving_params.get("save_every_n_steps", None)
-        if (
-            valid_data is None
-            and save_every_n_epochs is None
-            and save_every_n_steps is None
-        ):
-            raise ValueError(
-                "If no validation data is provided, please specify "
-                "'save_every_n_epochs' and/or 'save_every_n_steps' in 'saving_params' "
-                "to determine when to save the model."
-            )
-
         save_epoch = (
             save_every_n_epochs is not None
             and epoch - state.epoch_ref >= save_every_n_epochs
@@ -3160,9 +3147,6 @@ class Trainer:
             state.epoch_ref = epoch
         if save_step:
             state.step_ref = state.global_step
-        if not (is_best or save_epoch or save_step):
-            return ""
-
         # Collected before the EMA weights are applied, to keep the raw weights.
         resume_state = self._collect_resume_state(
             kwargs_save["model"], ema, loss_function, state
@@ -3174,6 +3158,7 @@ class Trainer:
         if ema is not None:
             ema.apply_shadow()
 
+        self._write_checkpoint(f"{self.model_path[:-3]}_last.pt", kwargs_save)
         log_suffix = ""
         if is_best:
             self._write_checkpoint(f"{self.model_path[:-3]}_best.pt", kwargs_save)
@@ -3274,8 +3259,15 @@ class Trainer:
         Returns
         -------
         None
+
+        Notes
+        -----
+        The checkpoint is written to ``<path>.tmp`` and then renamed, so a run
+        that is killed while writing never leaves a truncated file at ``path``.
         """
-        save_model(path=os.path.expanduser(path), **kwargs_save)
+        path = os.path.expanduser(path)
+        save_model(path=f"{path}.tmp", **kwargs_save)
+        os.replace(f"{path}.tmp", path)
 
     # Monitoring helpers
 

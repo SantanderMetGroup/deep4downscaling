@@ -3,10 +3,13 @@
 `d4d-train` can continue a training run from one of its checkpoints, for example after a
 job hit its time limit.
 
-## 1. Write periodic checkpoints
+## 1. Choose the checkpoint to resume from
 
-The best checkpoint (`<model_save_name>_best.pt`) is only written when the validation loss
-improves, and only with a `validation_period`. For long runs, also write periodic checkpoints:
+`<model_save_name>_last.pt` is written at the end of every epoch and replaces the one of
+the previous epoch, so it is always the last completed epoch: resume from it after a job
+was killed or hit its time limit. The best checkpoint (`<model_save_name>_best.pt`) is only
+written when the validation loss improves, and only with a `validation_period`. To keep
+intermediate states as well, write periodic checkpoints:
 
 ```yaml
 model_info:
@@ -21,7 +24,8 @@ model_info:
 - `_step<n>.pt` is written at the end of an epoch when at least `save_every_n_steps`
   optimizer steps have passed since the last one; `n` is the global step.
 - Files are not deleted; every periodic checkpoint is kept.
-- Without a `validation_period`, at least one of the two keys is required.
+- Every checkpoint is written to a temporary file and then renamed, so a job killed while
+  writing leaves the previous file intact.
 
 ## 2. Resume
 
@@ -36,8 +40,7 @@ output_dir: path/to/your/project
 model_info:
   saving_params:
     model_save_name: DEEPESD_BERGAMMA
-    save_every_n_epochs: 2
-    resume_checkpoint: DEEPESD_BERGAMMA_epoch6.pt
+    resume_checkpoint: DEEPESD_BERGAMMA_last.pt
 ```
 
 ```bash
