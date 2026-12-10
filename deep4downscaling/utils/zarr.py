@@ -168,7 +168,12 @@ class AnemoiZarrStore:
     ``["max"]``, plus d4d attributes (``variables``, ``frequency``,
     ``shape``, ``is_regular``, ``H``/``W`` when ``field_shape`` is present,
     ``variables_metadata``, ``units``, ``constant_fields``,
-    ``format_version`` = :data:`FORMAT_VERSION`, ...).
+    ``format_version`` = :data:`FORMAT_VERSION`, ...) and the anemoi
+    ``allow_nans`` attribute when the store has it.
+
+    anemoi stores have no NaN inventory, so ``idx_fixed_nan`` and
+    ``idx_dynamic_nan`` are not exposed. :func:`count_nans` counts the NaNs
+    by reading the data.
 
     Parameters
     ----------
@@ -255,12 +260,7 @@ class AnemoiZarrStore:
         out.update(_grid_attrs(z_attrs.get("field_shape")))
         out.update(self._shape_and_date_attrs(z_attrs))
 
-        # Anemoi has no per-variable NaN inventory; expose empties for
-        # zarr_inspect.
-        out["idx_fixed_nan"] = {v: [] for v in name_to_index}
-        out["idx_dynamic_nan"] = {v: [] for v in name_to_index}
-
-        for k in ("resolution", "uuid", "dataset"):
+        for k in ("resolution", "uuid", "dataset", "allow_nans"):
             if k in z_attrs:
                 out[k] = z_attrs[k]
 
@@ -364,7 +364,7 @@ def open_zarr_store(
     raise ValueError(f"Unknown zarr format: {fmt!r}")
 
 
-def zarr_inspect(zarr_path: str, fmt: str = "auto") -> str:
+def zarr_inspect(zarr_path: str, fmt: str = "auto", scan_nans: bool = False) -> str:
     """
     Build a report with the metadata and statistics of a zarr store.
 
@@ -379,14 +379,71 @@ def zarr_inspect(zarr_path: str, fmt: str = "auto") -> str:
         Format detection mode: ``"auto"``, ``"d4d"`` or ``"anemoi"``.
         By default ``"auto"``.
 
+    scan_nans : bool, optional
+        Whether to count the NaNs by reading the whole ``data`` array with
+        :func:`count_nans`, instead of using the NaN inventory of the store.
+        By default False.
+
     Returns
     -------
     str
         Multi-line report (no trailing newline). Nothing is printed.
+
+    Notes
+    -----
+    Without ``scan_nans``, the NaN columns come from the ``idx_fixed_nan`` and
+    ``idx_dynamic_nan`` attributes written by ``d4d-create``. Stores without
+    them (anemoi-datasets stores) show ``n/a`` in those columns.
     """
     store = open_zarr_store(zarr_path, fmt=fmt)
-    lines = _general_info_lines(store) + [""] + _variables_summary_lines(store)
+    nan_counts = count_nans(store) if scan_nans else _recorded_nan_counts(store)
+    lines = (
+        _general_info_lines(store)
+        + _nan_inventory_lines(store, scanned=scan_nans)
+        + [""]
+        + _variables_summary_lines(store, nan_counts)
+    )
     return "\n".join(lines)
+
+
+def count_nans(store: zarr.Group | AnemoiZarrStore) -> tuple[np.ndarray, np.ndarray]:
+    """
+    Count the NaNs of each variable of a store by reading its ``data`` array.
+
+    Parameters
+    ----------
+    store : zarr.Group | AnemoiZarrStore
+        Store opened with :func:`open_zarr_store`.
+
+    Returns
+    -------
+    np.ndarray
+        Per variable (channel order), the number of gridpoints that are NaN at
+        every time step.
+
+    np.ndarray
+        Per variable, the number of NaN values at the other gridpoints, summed
+        over time.
+
+    Notes
+    -----
+    The time steps listed in the ``missing_dates`` attribute are skipped, as
+    during training and inference. The array is read one time step at a time,
+    so memory stays at a few (C, G) arrays, but the whole store is read.
+    """
+    data = store["data"]
+    num_steps, num_channels, num_gridpoints = data.shape
+    missing = set(store.attrs.get("missing_dates", ()))
+    days = store["dates"][:].astype("datetime64[D]").astype(str)
+    steps = [t for t in range(num_steps) if days[t] not in missing]
+
+    nan_count = np.zeros((num_channels, num_gridpoints), dtype=np.int64)
+    for t in steps:
+        nan_count += np.isnan(np.asarray(data[t]))
+    fixed = nan_count == len(steps)
+    num_fixed = fixed.sum(axis=1)
+    num_dynamic = np.where(fixed, 0, nan_count).sum(axis=1)
+    return num_fixed, num_dynamic
 
 
 def read_statistics(
@@ -683,7 +740,71 @@ def _general_info_lines(store: zarr.Group | AnemoiZarrStore) -> list[str]:
     return lines
 
 
-def _variables_summary_lines(store: zarr.Group | AnemoiZarrStore) -> list[str]:
+def _recorded_nan_counts(
+    store: zarr.Group | AnemoiZarrStore,
+) -> tuple[np.ndarray, np.ndarray] | None:
+    """
+    NaN counts from the inventory written by ``d4d-create``.
+
+    Parameters
+    ----------
+    store : zarr.Group | AnemoiZarrStore
+        Opened store.
+
+    Returns
+    -------
+    tuple of np.ndarray, or None
+        Per variable (channel order), the number of fixed NaN gridpoints and of
+        dynamic NaN values, as :func:`count_nans`; None when the store has no
+        ``idx_fixed_nan`` attribute.
+    """
+    attrs = store.attrs
+    if "idx_fixed_nan" not in attrs:
+        return None
+    idx_fixed_nan = attrs["idx_fixed_nan"]
+    idx_dynamic_nan = attrs.get("idx_dynamic_nan", {})
+    variables = sorted(attrs.get("variables", {}).items(), key=lambda kv: kv[1])
+    num_fixed = np.array([len(idx_fixed_nan.get(v, [])) for v, _ in variables])
+    num_dynamic = np.array([len(idx_dynamic_nan.get(v, [])) for v, _ in variables])
+    return num_fixed, num_dynamic
+
+
+def _nan_inventory_lines(
+    store: zarr.Group | AnemoiZarrStore, scanned: bool
+) -> list[str]:
+    """
+    Line saying where the NaN columns of :func:`zarr_inspect` come from.
+
+    Parameters
+    ----------
+    store : zarr.Group | AnemoiZarrStore
+        Opened store.
+
+    scanned : bool
+        Whether the NaNs were counted with :func:`count_nans`.
+
+    Returns
+    -------
+    list of str
+        One line, or none for a store with the inventory of ``d4d-create``
+        that was not scanned.
+    """
+    attrs = store.attrs
+    if scanned:
+        return ["NaN counts: read from the data (--scan-nans; missing dates skipped)"]
+    if "idx_fixed_nan" in attrs:
+        return []
+    allow_nans = attrs.get("allow_nans", "not stated")
+    return [
+        "NaN counts: not recorded in the store "
+        f"(allow_nans: {allow_nans}); use --scan-nans to count them"
+    ]
+
+
+def _variables_summary_lines(
+    store: zarr.Group | AnemoiZarrStore,
+    nan_counts: tuple[np.ndarray, np.ndarray] | None,
+) -> list[str]:
     """
     Lines of the "Variables summary" table of :func:`zarr_inspect`.
 
@@ -691,6 +812,10 @@ def _variables_summary_lines(store: zarr.Group | AnemoiZarrStore) -> list[str]:
     ----------
     store : zarr.Group | AnemoiZarrStore
         Opened store.
+
+    nan_counts : tuple of np.ndarray, or None
+        Per variable (channel order), the number of fixed NaN gridpoints and of
+        dynamic NaN values. None shows ``n/a`` in both columns.
 
     Returns
     -------
@@ -702,8 +827,6 @@ def _variables_summary_lines(store: zarr.Group | AnemoiZarrStore) -> list[str]:
     variables = attrs.get("variables", {})  # {name: channel_idx}
     units = attrs.get("units", {})
     variables_metadata = attrs.get("variables_metadata", {})
-    idx_fixed_nan = attrs.get("idx_fixed_nan", {})
-    idx_dynamic_nan = attrs.get("idx_dynamic_nan", {})
     statistics = {name: store[name][:] for name in STATISTICS}
 
     header = (
@@ -714,8 +837,11 @@ def _variables_summary_lines(store: zarr.Group | AnemoiZarrStore) -> list[str]:
     lines = [_SEPARATOR, "Variables summary", _SEPARATOR, header, _SEPARATOR]
     for var, idx in sorted(variables.items(), key=lambda kv: kv[1]):
         stats = " | ".join(f"{statistics[name][idx]:>10.4f}" for name in STATISTICS)
-        nf = f"{len(idx_fixed_nan.get(var, [])):.0f}"
-        nd = f"{len(idx_dynamic_nan.get(var, [])):.0f}"
+        if nan_counts is None:
+            nf = nd = "n/a"
+        else:
+            nf = f"{nan_counts[0][idx]:.0f}"
+            nd = f"{nan_counts[1][idx]:.0f}"
         unts = _display_units(units.get(var))
         vm = variables_metadata.get(var, {})
         ct = "yes" if vm.get("constant_in_time", False) else "no"

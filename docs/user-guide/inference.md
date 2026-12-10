@@ -206,6 +206,12 @@ They are needed for models trained on several [`sources`](training.md#multi-sour
 whose checkpoint stores the statistics of the first source. An override for a block the run
 does not have (for example forcings) is ignored with a warning.
 
+The stored normalizers keep the `fill_nan` of training (see
+[Missing values in the inputs](training.md#missing-values-in-the-inputs)), so
+`d4d-downscale` and `d4d-explain` fill the NaNs of the predictors and forcings in the same
+place: after the operators and the normalization. An override replaces the whole block,
+`fill_nan` included: repeat `fill_nan` in `normalizer_x` (or `normalizer_f`) to keep it.
+
 ## Model-specific downscalers
 
 | Class | Module | `kwargs` |

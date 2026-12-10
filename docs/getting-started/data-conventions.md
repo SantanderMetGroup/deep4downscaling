@@ -114,6 +114,8 @@ To write a compatible store from your own code, use the helpers of `deep4downsca
 
 Stores created with [anemoi-datasets](https://anemoi.readthedocs.io/projects/datasets/) can be used wherever a d4d store is expected. They are opened read-only through an adapter (`deep4downscaling.utils.zarr.AnemoiZarrStore`) that exposes the same arrays and attributes (`std`, `min` and `max` are the anemoi `stdev`, `minimum` and `maximum`; units come from `variables_metadata`, `"NaN"` when missing). The format is detected automatically; it can be forced with `format: d4d` or `format: anemoi` in the `predictors`, `predictands`, `input_data` and `forcing_data` blocks, and with `d4d-inspect --format`. Dates listed in the store's `missing_dates` are skipped during training and inference.
 
+anemoi stores have no NaN inventory (`idx_fixed_nan`, `idx_dynamic_nan`), and the adapter does not invent one: `d4d-inspect` shows `n/a` in its NaN columns and the store's `allow_nans` attribute, and `d4d-inspect --scan-nans` counts the NaNs from the data. A store built with `allow_nans: true` can hold NaNs; in the predictors they need a [`fill_nan`](../user-guide/training.md#missing-values-in-the-inputs). Without the inventory, the gridpoints of an anemoi **predictand** store that never have data are not known to the training, so predictions are only masked there when inference is given a `template`.
+
 ## Run directory
 
 Training, inference and explanation share one run directory, `id_dir = <output_dir>/<run_ID>`. Both keys are required in every `train.yaml`, `inference.yaml` and `explain.yaml`. The recipes usually live in the run directory itself, and everything a run generates goes under `outputs/`:

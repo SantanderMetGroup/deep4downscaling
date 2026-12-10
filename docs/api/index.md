@@ -55,7 +55,7 @@ The following are considered **stable public API**:
 | `deep4downscaling.utils.operators` | `log1p`, `cubic`, `sqrt` |
 | `deep4downscaling.utils.preprocess` | `build_operator_pipeline`, `read_sample` |
 | `deep4downscaling.utils.formatting` | `cordex_ml` |
-| `deep4downscaling.utils.zarr` | `open_zarr_store`, `zarr_inspect`, `read_statistics`, `AnemoiZarrStore`, `create_data_array`, `write_array`, `STATISTICS`, `MISSING_UNITS`, `FORMAT_VERSION` |
+| `deep4downscaling.utils.zarr` | `open_zarr_store`, `zarr_inspect`, `count_nans`, `read_statistics`, `AnemoiZarrStore`, `create_data_array`, `write_array`, `STATISTICS`, `MISSING_UNITS`, `FORMAT_VERSION` |
 | `deep4downscaling.utils.log` | `setup_logging` |
 | `deep4downscaling.viz` | `plot_date_from_1D_spatial_field`, `plot_psd`, `plot_psd_spatial`, `plot_psd_temporal` |
 

@@ -108,16 +108,20 @@ written, so an existing store at `output_path` is left as it is.
 ## `d4d-inspect`
 
 ```bash
-d4d-inspect path/to/store.zarr [--format auto|d4d|anemoi]
+d4d-inspect path/to/store.zarr [--format auto|d4d|anemoi] [--scan-nans]
 ```
 
 Prints a report with two sections. `--format` forces the store format; by default it is
-detected.
+detected. `--scan-nans` counts the NaNs by reading the whole `data` array (one date at a
+time, skipping the missing dates) instead of using the NaN inventory of the store; it takes
+as long as reading the store.
 
 **General information**: first and last date in the store, first and last date requested
 at creation, number of samples found out of those requested, latitude and longitude
 ranges, grid regularity, dimension names, shape and, if any, the constant fields. Dates that
-an anemoi store declares missing are listed.
+an anemoi store declares missing are listed. A line states where the NaN columns come from
+when it is not the inventory of `d4d-create`: read from the data with `--scan-nans`, or not
+recorded in the store (anemoi stores), together with the store's `allow_nans` attribute.
 
 **Variables summary**: one row per variable, in channel order:
 
@@ -126,8 +130,8 @@ an anemoi store declares missing are listed.
 | `Variable` | Variable name |
 | `Mean`, `Std`, `Min`, `Max` | [Statistics](../getting-started/data-conventions.md#statistics) of the channel, with 4 decimals |
 | `Constant` | `yes` for a constant field, `no` otherwise |
-| `Fixed NaN pts` | Number of gridpoints that are NaN at every date |
-| `Dyn NaN samples` | Number of other NaN values (`[time, gridpoint]` pairs); 0 after imputation |
+| `Fixed NaN pts` | Number of gridpoints that are NaN at every date; `n/a` when the store has no NaN inventory and `--scan-nans` is not given |
+| `Dyn NaN samples` | Number of other NaN values (`[time, gridpoint]` pairs); 0 after imputation; `n/a` as above |
 | `Units` | Units of the variable; `NaN` when they are missing or empty |
 
 The shape `[T, C, G]` and the attributes `H` and `W` give the `x_shape` / `y_shape` and
@@ -137,6 +141,8 @@ channel numbers of the model recipes.
 
 Every place that opens a store also accepts read-only anemoi-datasets stores (see
 [anemoi-datasets stores](../getting-started/data-conventions.md#anemoi-datasets-stores)).
+They have no NaN inventory: run `d4d-inspect --scan-nans` on them, and give the inputs a
+[`fill_nan`](training.md#missing-values-in-the-inputs) when the predictors have NaNs.
 
 ## Limits
 

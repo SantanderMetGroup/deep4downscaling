@@ -124,7 +124,8 @@ d4d-inspect datasets/predictands_1961-1980.zarr --format anemoi
 **Expected output.** The same report as for a `d4d-create` store (see the [DeepESD tutorial](deepesd.md#2-inspect-the-datasets)): first and last dates, number of samples, coordinate ranges, `Regular grid`, the shape `[time, variables, gridpoints]` and one row of statistics per variable. Two differences are specific to anemoi stores:
 
 - If the store lists missing dates (for example 29 February for a source on a calendar without leap days, which anemoi fills with NaN), the report adds a line `Missing dates (present but all-NaN, skipped when sampling): <count> — <first dates>`.
-- The NaN columns are always zero and the units are taken from the anemoi variable metadata (`NaN` when missing), because anemoi does not store a per-variable NaN inventory.
+- The NaN columns show `n/a`, because anemoi does not store a per-variable NaN inventory; a line above the table gives the store's `allow_nans` attribute. Add `--scan-nans` to count the NaNs from the data. If the predictors have NaNs, add [`fill_nan`](https://deep4downscaling.readthedocs.io/en/latest/user-guide/training/#missing-values-in-the-inputs) to their `normalizer` block in step 3.
+- The units are taken from the anemoi variable metadata (`NaN` when missing).
 
 Check that the predictors report 15 variables on 256 gridpoints, the predictands `pr` and `tasmax` on 16384 gridpoints, and that `Regular grid` is `True` for both. A regular grid is required by `transform_to_2D: true`.
 

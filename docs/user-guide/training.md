@@ -155,7 +155,9 @@ dataset uses it.
 Normalizers are applied on the device, after the operators, by
 `deep4downscaling.deep.preprocessing.InputNormalizer`. The statistics are read from the
 store given in `path_reference`; the method is taken from the variable's own entry or from
-`default`. A variable without a method is not normalized.
+`default`. A variable without a method is not normalized. An optional `fill_nan` replaces
+the NaNs of the inputs after the normalization (see
+[Missing values in the inputs](#missing-values-in-the-inputs)).
 
 ```yaml
 normalizer:
@@ -176,8 +178,37 @@ With an operator, `minmax_neg1_1` applies the operator to `min` and `max` first,
 transformed data fall in `[-1, 1]`. `mean_std` and `std` use the raw statistics and log a
 warning when combined with an operator.
 
-The resolved normalizers (statistics and methods) are stored in the checkpoint, so
-inference does not need the reference store.
+The resolved normalizers (statistics, methods and `fill_nan`) are stored in the checkpoint,
+so inference does not need the reference store.
+
+#### Missing values in the inputs
+
+A NaN in a predictor or a forcing reaches the model unchanged: the operators and the
+normalization keep it, the first convolution spreads it to its neighbours, and the loss
+becomes NaN. `ignore_nans` in the loss only skips NaNs of the **target**. Stores built with
+anemoi-datasets and `allow_nans: true` (for example predictors upscaled from a regional
+model, which have no data outside the regional domain) contain such NaNs; stores built with
+`d4d-create` keep the gridpoints that are NaN at every date.
+
+`fill_nan` in the `normalizer` block gives those values a number:
+
+```yaml
+predictors:
+  normalizer:
+    path_reference: path/to/x_1961-1980.zarr
+    default: mean_std
+    fill_nan: 0.0
+```
+
+- The fill is the **last** step, applied **after the operators and after the
+  normalization**. The value is in normalized space: with `mean_std`, `0.0` is the mean of
+  each variable. The statistics and the operators never see the filled value.
+- It is accepted in the `predictors` and `forcings` blocks. A `predictands` block with
+  `fill_nan` raises `ValueError`: the NaNs of the target mark gridpoints without data, which
+  the loss skips with `ignore_nans`.
+- It needs a `normalizer` block; inputs that are not normalized are not filled.
+- Nothing warns when the inputs still contain NaNs. Use `d4d-inspect --scan-nans` to count
+  them before training (see [`d4d-inspect`](datasets.md#d4d-inspect)).
 
 ### Operators
 

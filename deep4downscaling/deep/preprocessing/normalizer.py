@@ -53,6 +53,9 @@ class InputNormalizer(nn.Module):
           ``method_name`` is one of ``_SUPPORTED_METHODS``. Variables missing
           from this dict are not normalized.
 
+        It may also contain ``"fill_nan"``: a finite number given to the NaNs of
+        the tensor after the normalization. When it is absent, NaNs are kept.
+
     vars : Iterable[str]
         Variable names in channel order (matching the channel axis of the tensors).
 
@@ -66,6 +69,12 @@ class InputNormalizer(nn.Module):
     the raw Zarr statistics. When an operator is combined with ``mean_std`` or
     ``std`` a warning is logged, because the raw mean/std do not describe the
     operator-applied data.
+
+    The NaNs are filled after the operators (applied on the CPU when the sample is
+    read) and after the normalization, so ``fill_nan`` is a value in normalized
+    space: with ``mean_std``, 0 is the mean of the variable. The statistics and the
+    operators never see the filled value. ``inverse_transform`` does not undo the
+    fill.
 
     Examples
     --------
@@ -124,6 +133,7 @@ class InputNormalizer(nn.Module):
 
         self._vars = vars
         self._channel_dim = channel_dim
+        self.fill_nan = _check_fill_nan(normalizer_info.get("fill_nan"))
 
     @property
     def vars(self) -> list:
@@ -156,7 +166,8 @@ class InputNormalizer(nn.Module):
         channel_dim: int | None = None,
     ) -> torch.Tensor:
         """
-        Apply the affine normalization ``x * mul + add``.
+        Apply the affine normalization ``x * mul + add``, then give the NaNs the
+        value ``fill_nan`` when it is set.
 
         Parameters
         ----------
@@ -188,6 +199,8 @@ class InputNormalizer(nn.Module):
             x = x.clone()
         shape = self._broadcast_shape(x.ndim, cd)
         x.mul_(self._norm_mul.view(shape)).add_(self._norm_add.view(shape))
+        if self.fill_nan is not None:
+            x.masked_fill_(torch.isnan(x), self.fill_nan)
         return x
 
     def inverse_transform(
@@ -312,6 +325,34 @@ class InputNormalizer(nn.Module):
                 f"InputNormalizer expected C={C_expected} channels at dim "
                 f"{channel_dim} but got x.shape={tuple(x.shape)}."
             )
+
+
+def _check_fill_nan(fill_nan: float | None) -> float | None:
+    """
+    Validate the value given to the NaNs after the normalization.
+
+    Parameters
+    ----------
+    fill_nan : float or None
+        Value from ``normalizer_info["fill_nan"]``, or None when not set.
+
+    Returns
+    -------
+    float or None
+        The value as a float, or None when not set.
+
+    Raises
+    ------
+    ValueError
+        If the value is not a finite number.
+    """
+    if fill_nan is None:
+        return None
+    if isinstance(fill_nan, bool) or not isinstance(fill_nan, (int, float)):
+        raise ValueError(f"fill_nan must be a number; got {fill_nan!r}.")
+    if not np.isfinite(fill_nan):
+        raise ValueError(f"fill_nan must be finite; got {fill_nan!r}.")
+    return float(fill_nan)
 
 
 def _affine_coefficients(

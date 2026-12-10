@@ -828,20 +828,23 @@ class PyDataset(Dataset):
 
         Reads the mean, std, min and max of each variable from the statistics
         arrays of the reference store, records the operator of each variable
-        as ``stats_transform`` and resolves the normalization method of each
-        variable from its own entry or ``default``.
+        as ``stats_transform``, resolves the normalization method of each
+        variable from its own entry or ``default``, and copies ``fill_nan``
+        when the block has it.
 
         Parameters
         ----------
         normalizer_info_recipe : dict or None
             Recipe ``normalizer`` block, with ``path_reference``, an optional
-            ``default`` method and optional per-variable methods.
+            ``default`` method, optional per-variable methods and an optional
+            ``fill_nan`` value.
 
         vars : list of str
             Variables of the block, in channel order.
 
         predictand : bool, optional
-            Unused. By default False.
+            Whether the block normalizes the predictands, which refuse
+            ``fill_nan``. By default False.
 
         forcing : bool, optional
             Unused. By default False.
@@ -855,7 +858,13 @@ class PyDataset(Dataset):
         dict or None
             ``{"dataset": path_reference, "kwargs": {var: {"mean", "std",
             "min", "max", "stats_transform"}}, "normalizer_func_per_variable":
-            {var: method}}``, or None when ``normalizer_info_recipe`` is None.
+            {var: method}}``, plus ``"fill_nan"`` when the block has it, or
+            None when ``normalizer_info_recipe`` is None.
+
+        Raises
+        ------
+        ValueError
+            If a predictand block has ``fill_nan``.
 
         Notes
         -----
@@ -864,9 +873,19 @@ class PyDataset(Dataset):
         ones) to [-1, 1]. Without it, a channel with a monotone operator (e.g.
         sqrt on pr or hurs) would be normalized with raw-space statistics.
         This helper is also used by the trainer and the downscaler.
+
+        The predictand NaNs mark gridpoints without target data, which the
+        losses skip with ``ignore_nans``; filling them would train the model
+        on invented targets.
         """
         if normalizer_info_recipe is None:
             return None
+        if predictand and "fill_nan" in normalizer_info_recipe:
+            raise ValueError(
+                "'fill_nan' is not supported for the predictands: their NaNs are "
+                "skipped by the loss (ignore_nans). Remove it from the "
+                "predictands normalizer block."
+            )
         path_reference = normalizer_info_recipe["path_reference"]
         method_default = normalizer_info_recipe.get("default", None)
         operator_func_per_variable = (
@@ -887,11 +906,14 @@ class PyDataset(Dataset):
             var: normalizer_info_recipe.get(var, method_default) for var in vars
         }
 
-        return {
+        resolved = {
             "dataset": path_reference,
             "kwargs": kwargs_per_var,
             "normalizer_func_per_variable": normalizer_func_per_variable,
         }
+        if "fill_nan" in normalizer_info_recipe:
+            resolved["fill_nan"] = normalizer_info_recipe["fill_nan"]
+        return resolved
 
     def _get_predictors(self, target_date: Any, dates: list) -> torch.Tensor:
         """

@@ -4,7 +4,7 @@
 Console script ``d4d-inspect``: print the metadata and statistics of a d4d or
 anemoi-datasets Zarr store.
 
-Usage: ``d4d-inspect path/to/store.zarr [--format {auto,d4d,anemoi}]``
+Usage: ``d4d-inspect path/to/store.zarr [--format {auto,d4d,anemoi}] [--scan-nans]``
 
 Author: Jorge Baño-Medina
 """
@@ -26,7 +26,7 @@ def main() -> None:
     None
     """
     args = _parse_args()
-    print(zarr_inspect(args.zarr_path, fmt=args.fmt))
+    print(zarr_inspect(args.zarr_path, fmt=args.fmt, scan_nans=args.scan_nans))
 
 
 def _parse_args() -> argparse.Namespace:
@@ -36,8 +36,8 @@ def _parse_args() -> argparse.Namespace:
     Returns
     -------
     argparse.Namespace
-        ``zarr_path`` (path of the store) and ``fmt`` (``"auto"``, ``"d4d"`` or
-        ``"anemoi"``).
+        ``zarr_path`` (path of the store), ``fmt`` (``"auto"``, ``"d4d"`` or
+        ``"anemoi"``) and ``scan_nans`` (bool).
     """
     parser = argparse.ArgumentParser(
         prog="d4d-inspect",
@@ -51,5 +51,13 @@ def _parse_args() -> argparse.Namespace:
         default="auto",
         dest="fmt",
         help="Force zarr format (default: auto-detect).",
+    )
+    parser.add_argument(
+        "--scan-nans",
+        action="store_true",
+        help=(
+            "Count the NaNs by reading the whole data array, instead of using the "
+            "NaN inventory of the store (which anemoi-datasets stores do not have)."
+        ),
     )
     return parser.parse_args()

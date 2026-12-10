@@ -5,7 +5,7 @@ The console commands are registered in `pyproject.toml` and each one calls the `
 | Command | Entry point | Usage | Writes |
 | --- | --- | --- | --- |
 | `d4d-create` | `deep4downscaling.cli.create:main` | `d4d-create recipe.yaml` | Zarr store at `output_path` |
-| `d4d-inspect` | `deep4downscaling.cli.inspect:main` | `d4d-inspect store.zarr [--format {auto,d4d,anemoi}]` | Report on standard output |
+| `d4d-inspect` | `deep4downscaling.cli.inspect:main` | `d4d-inspect store.zarr [--format {auto,d4d,anemoi}] [--scan-nans]` | Report on standard output |
 | `d4d-train` | `deep4downscaling.cli.train:main` | `d4d-train train.yaml` | `<output_dir>/<run_ID>/outputs/{models,aux_files,tracker,logs}` |
 | `d4d-downscale` | `deep4downscaling.cli.downscale:main` | `d4d-downscale inference.yaml` | `<output_dir>/<run_ID>/outputs/predictions/` |
 | `d4d-explain` | `deep4downscaling.cli.explain:main` | `d4d-explain explain.yaml` | `<output_dir>/<run_ID>/outputs/xai/` |
