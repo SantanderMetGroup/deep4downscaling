@@ -7,7 +7,7 @@ downscaling.
 
 - `downvit.py`: `DownViT`, a Vision Transformer that embeds patches of the
   predictors as tokens, runs a transformer encoder and decodes the tokens to the
-  predictand grid with a PixelShuffle or a per-token linear decoder. With
+  predictand grid with a PixelShuffle decoder. With
   `noise_injection` (`cln` or `concat`) it draws Gaussian noise in every forward
   pass and returns one ensemble member per call (`stochastic_forward = True`).
   An optional forcing on the predictand grid (e.g. orography) is added to the

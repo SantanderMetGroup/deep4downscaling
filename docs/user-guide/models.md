@@ -205,7 +205,7 @@ tokens after the transformer. Requires `transform_to_2D: true` on the predictors
 | Argument | Default | Meaning |
 | --- | --- | --- |
 | `x_shape` | required | `(C, H, W)` of the predictors; `H` and `W` divisible by `patch_size` |
-| `y_shape` | required | `(V, H, W)` or `(V, GP)` of the predictands (with `(V, GP)` the grid is square) |
+| `y_shape` | required | `(V, H, W)` or `(V, GP)` of the predictands (with `(V, GP)` the grid is square); the grid is the token grid times a power of 2 |
 | `patch_size` | required | Side of the patches embedded as tokens |
 | `dim` | required | Token dimension (divisible by `num_heads`) |
 | `depth` | required | Number of transformer blocks |
@@ -213,7 +213,6 @@ tokens after the transformer. Requires `transform_to_2D: true` on the predictors
 | `mlp_dim` | required | Hidden size of the MLP of each block |
 | `dropout` | `0.0` | Dropout of the embeddings, attention and MLPs |
 | `dropout_inference` | `0.0` | Dropout of the same layers in evaluation mode (validation and inference), independent of `dropout`. Greater than 0 makes the forward pass random (`stochastic_forward = True`) |
-| `decoder` | `pixelshuffle` | `pixelshuffle` (x2 PixelShuffle stages and convolutions at full resolution; `scale` must be a power of 2) or `linear` (each token decoded independently into its patch; can show seams) |
 | `noise_injection` | none | none (deterministic), `cln` or `concat` (see below) |
 | `noise_channels` | none | Channels of each noise sample; required with `noise_injection` |
 | `noise_dim` | none | Dimension of the noise embedding; required with `cln` |
@@ -250,7 +249,6 @@ model_info:
       depth: 6
       num_heads: 8
       mlp_dim: 512
-      decoder: pixelshuffle
       noise_injection: cln
       noise_channels: 8
       noise_dim: 32

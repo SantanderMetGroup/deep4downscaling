@@ -27,7 +27,6 @@ from deep4downscaling.deep.models.vit.blocks import (
     TransformerBlockConcat,
 )
 
-_DECODERS = ("pixelshuffle", "linear")
 _NOISE_INJECTIONS = (None, "cln", "concat")
 _NOISE_MODES = ("patch", "global")
 
@@ -39,8 +38,7 @@ class DownViT(nn.Module):
     The predictors are split into patches, embedded as tokens and processed by
     a transformer encoder. The tokens are then reshaped into a coarse grid,
     refined by a residual CNN block and decoded to the high-resolution grid of
-    the predictand, either with a PixelShuffle decoder or with a per-token
-    linear decoder.
+    the predictand with a PixelShuffle decoder.
 
     With ``noise_injection`` set, Gaussian noise is drawn in every forward pass
     and the model returns one member of an ensemble per call, to be trained
@@ -67,8 +65,8 @@ class DownViT(nn.Module):
         Shape of the predictand without the batch dimension, (V, H, W) for a
         grid or (V, GP) for a list of gridpoints. With (V, GP) the grid is
         assumed square, so GP must be a perfect square. The output grid must
-        be the token grid upscaled by the same integer factor ``scale`` in both
-        directions. The output of the model is always flat, (B, V, GP).
+        be the token grid upscaled by the same factor ``scale``, a power of 2,
+        in both directions. The output of the model is always flat, (B, V, GP).
 
     patch_size : int
         Size of the square patches of the predictors embedded as tokens.
@@ -92,19 +90,6 @@ class DownViT(nn.Module):
     dropout_inference : float, optional
         Dropout probability of the same layers in evaluation mode (validation
         and inference), independent of ``dropout``. By default 0.0.
-
-    decoder : str, optional
-        Decoder from the token grid to the high-resolution grid. By default
-        ``"pixelshuffle"``.
-
-        - ``"pixelshuffle"``: x2 PixelShuffle stages followed by convolutions
-          at full resolution, which see across patch borders and remove the
-          seams of independent per-token decoding. ``scale`` must be a power
-          of 2.
-        - ``"linear"``: each token is decoded independently into a
-          ``scale x scale`` patch by a linear layer, and the patches are
-          folded back into the grid. It can produce seams at the patch
-          borders.
 
     noise_injection : str | None, optional
         Noise injection mechanism: None (deterministic model), ``"cln"`` or
@@ -166,7 +151,6 @@ class DownViT(nn.Module):
         mlp_dim: int,
         dropout: float = 0.0,
         dropout_inference: float = 0.0,
-        decoder: str = "pixelshuffle",
         noise_injection: str | None = None,
         noise_channels: int | None = None,
         noise_dim: int | None = None,
@@ -178,7 +162,7 @@ class DownViT(nn.Module):
 
         if len(x_shape) != 3:
             raise ValueError("X must have a dimension of length 3: (C, H, W)")
-        _validate_options(decoder, noise_injection, noise_channels, noise_dim, noise_mode)
+        _validate_options(noise_injection, noise_channels, noise_dim, noise_mode)
 
         num_input_vars, H_in, W_in = x_shape
         if H_in % patch_size != 0 or W_in % patch_size != 0:
@@ -196,7 +180,6 @@ class DownViT(nn.Module):
         self.mlp_dim = mlp_dim
         self.dropout = dropout
         self.dropout_inference = dropout_inference
-        self.decoder_type = decoder
         self.noise_injection = noise_injection
         self.noise_channels = noise_channels
         self.noise_dim = noise_dim
@@ -289,20 +272,9 @@ class DownViT(nn.Module):
         self.cnn_block = CNNBlock(dim=dim)
 
         # Decoder
-        if decoder == "pixelshuffle":
-            self.decoder = PixelShuffleDecoder(
-                dim=dim, scale=self.scale, out_channels=self.num_output_vars
-            )
-        else:
-            self.kernel_size = self.scale
-            self.token_decoder = nn.Linear(
-                in_features=dim, out_features=self.num_output_vars * self.kernel_size**2
-            )
-            self.fold = nn.Fold(
-                output_size=(self.H_out, self.W_out),
-                kernel_size=self.kernel_size,
-                stride=self.scale,
-            )
+        self.decoder = PixelShuffleDecoder(
+            dim=dim, scale=self.scale, out_channels=self.num_output_vars
+        )
 
         # Per-variable output activations
         self.output_activation, self._activation_map = build_output_activations(
@@ -353,7 +325,7 @@ class DownViT(nn.Module):
         x = self.cnn_block(x)
 
         # Decoder: (B, V, H_out, W_out)
-        x = self._decode(x)
+        x = self.decoder(x)
 
         # (B, V, H_out, W_out) -> (B, V, GP)
         x = x.view(B, self.num_output_vars, -1)
@@ -560,56 +532,18 @@ class DownViT(nn.Module):
 
         return self.orography_embedding(f)
 
-    def _decode(self, x: torch.Tensor) -> torch.Tensor:
-        """
-        Decode the token grid to the high-resolution grid.
-
-        Parameters
-        ----------
-        x : torch.Tensor
-            Token grid of shape (B, dim, H_tokens, W_tokens).
-
-        Returns
-        -------
-        torch.Tensor
-            Output of shape (B, V, H_out, W_out).
-        """
-        if self.decoder_type == "pixelshuffle":
-            return self.decoder(x)
-
-        B = x.shape[0]
-        V, K = self.num_output_vars, self.kernel_size
-
-        # (B, dim, H_tokens, W_tokens) -> (B, num_patches, dim)
-        x = x.view(B, self.dim, self.num_patches).transpose(1, 2)
-        # (B, num_patches, V * K**2)
-        x = self.token_decoder(x)
-
-        # Fold the patches of each variable back into the grid
-        # (B, num_patches, V * K**2) -> (B * V, K**2, num_patches)
-        x = x.transpose(1, 2)
-        x = x.reshape(B * V, K**2, self.num_patches)
-        # (B * V, 1, H_out, W_out) -> (B, V, H_out, W_out)
-        x = self.fold(x)
-        x = x.view(B, V, self.H_out, self.W_out)
-        return x
-
 
 def _validate_options(
-    decoder: str,
     noise_injection: str | None,
     noise_channels: int | None,
     noise_dim: int | None,
     noise_mode: str,
 ) -> None:
     """
-    Check the decoder and noise options of ``DownViT``.
+    Check the noise options of ``DownViT``.
 
     Parameters
     ----------
-    decoder : str
-        Decoder name.
-
     noise_injection : str | None
         Noise injection mechanism.
 
@@ -632,8 +566,6 @@ def _validate_options(
         If an option has an unknown value, or a noise option required by
         ``noise_injection`` is missing.
     """
-    if decoder not in _DECODERS:
-        raise ValueError(f"decoder must be one of {_DECODERS}, got {decoder!r}")
     if noise_injection not in _NOISE_INJECTIONS:
         raise ValueError(
             f"noise_injection must be one of {_NOISE_INJECTIONS}, got {noise_injection!r}"

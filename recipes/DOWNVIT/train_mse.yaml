@@ -70,7 +70,6 @@ model_info:
       depth: 6
       num_heads: 8
       mlp_dim: 512
-      decoder: pixelshuffle                 # the predictand grid is the token grid times a power of 2
   training_params:
     num_epochs: 1000
     patience_early_stopping: 30
