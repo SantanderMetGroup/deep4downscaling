@@ -19,6 +19,7 @@ from deep4downscaling.deep.models.blocks import (
 )
 from deep4downscaling.deep.models.vit.blocks import (
     CNNBlock,
+    MultiHeadAttention,
     NoiseEmbedding,
     PixelShuffleDecoder,
     TransformerBlock,
@@ -88,6 +89,10 @@ class DownViT(nn.Module):
         Dropout probability of the embeddings, the attention and the MLPs.
         By default 0.0.
 
+    dropout_inference : float, optional
+        Dropout probability of the same layers in evaluation mode (validation
+        and inference), independent of ``dropout``. By default 0.0.
+
     decoder : str, optional
         Decoder from the token grid to the high-resolution grid. By default
         ``"pixelshuffle"``.
@@ -140,8 +145,9 @@ class DownViT(nn.Module):
     Notes
     -----
     The attribute ``stochastic_forward`` is True when ``noise_injection`` is
-    set: the downscaler then calls ``forward`` once per ensemble member and the
-    ensemble trainer calls it once per member and batch.
+    set or ``dropout_inference`` is greater than 0: the downscaler then calls
+    ``forward`` once per ensemble member and the ensemble trainer calls it once
+    per member and batch.
 
     The layers keep the names and creation order of the ``ViT`` and
     ``NoisyViT`` models of deep4downscaling v1, so their checkpoints load into
@@ -159,6 +165,7 @@ class DownViT(nn.Module):
         num_heads: int,
         mlp_dim: int,
         dropout: float = 0.0,
+        dropout_inference: float = 0.0,
         decoder: str = "pixelshuffle",
         noise_injection: str | None = None,
         noise_channels: int | None = None,
@@ -188,13 +195,14 @@ class DownViT(nn.Module):
         self.num_heads = num_heads
         self.mlp_dim = mlp_dim
         self.dropout = dropout
+        self.dropout_inference = dropout_inference
         self.decoder_type = decoder
         self.noise_injection = noise_injection
         self.noise_channels = noise_channels
         self.noise_dim = noise_dim
         self.noise_mode = noise_mode
         self.f_shape = f_shape
-        self.stochastic_forward = noise_injection is not None
+        self.stochastic_forward = noise_injection is not None or dropout_inference > 0
 
         # Token grid, output grid and upscaling factor
         self.num_output_vars = y_shape[0]
@@ -352,6 +360,34 @@ class DownViT(nn.Module):
         x = apply_output_activations(x, self._activation_map)
 
         return x
+
+    def train(self, mode: bool = True) -> "DownViT":
+        """
+        Set the training or evaluation mode and the dropout probability of
+        that mode: ``dropout`` in training, ``dropout_inference`` in
+        evaluation.
+
+        Parameters
+        ----------
+        mode : bool, optional
+            True for training mode, False for evaluation mode (``eval()``).
+            By default True.
+
+        Returns
+        -------
+        DownViT
+            The model itself.
+        """
+        super().train(mode)
+        p = self.dropout if mode else self.dropout_inference
+        for module in self.modules():
+            if isinstance(module, nn.Dropout):
+                module.p = p
+                module.training = True
+            elif isinstance(module, MultiHeadAttention):
+                module.attn_dropout = p
+                module.training = True
+        return self
 
     def _embed_patches(self, x: torch.Tensor) -> torch.Tensor:
         """

@@ -212,6 +212,7 @@ tokens after the transformer. Requires `transform_to_2D: true` on the predictors
 | `num_heads` | required | Attention heads per block |
 | `mlp_dim` | required | Hidden size of the MLP of each block |
 | `dropout` | `0.0` | Dropout of the embeddings, attention and MLPs |
+| `dropout_inference` | `0.0` | Dropout of the same layers in evaluation mode (validation and inference), independent of `dropout`. Greater than 0 makes the forward pass random (`stochastic_forward = True`) |
 | `decoder` | `pixelshuffle` | `pixelshuffle` (x2 PixelShuffle stages and convolutions at full resolution; `scale` must be a power of 2) or `linear` (each token decoded independently into its patch; can show seams) |
 | `noise_injection` | none | none (deterministic), `cln` or `concat` (see below) |
 | `noise_channels` | none | Channels of each noise sample; required with `noise_injection` |
