@@ -34,7 +34,7 @@ Transformer encoder over patches of the predictors, decoded to the predictand gr
 
 | Class | File | Description |
 |---|---|---|
-| `DownViT` | `vit/downvit.py` | Vision Transformer with a PixelShuffle decoder and an optional forcing input. With `noise_injection` (`cln`, conditional layer normalization [\[5\]](#ref-5), or `concat`, noise channels) it returns one ensemble member per forward pass. |
+| `DownViT` | `vit/downvit.py` | Vision Transformer with a PixelShuffle decoder and an optional forcing input. With `noise_injection` (`concat`, noise channels) it returns one ensemble member per forward pass. |
 
 ______________________________________________________________________
 
@@ -88,5 +88,3 @@ ______________________________________________________________________
 <a id="ref-3"></a>\[3\] González-Abad, J., & Gutiérrez, J. M. (2025). Are deep learning methods suitable for downscaling global climate projections? An intercomparison for temperature and precipitation over Spain. *Artificial Intelligence for the Earth Systems*, 4(4), 240121.
 
 <a id="ref-4"></a>\[4\] Karras, T., Aittala, M., Aila, T., & Laine, S. (2022). Elucidating the design space of diffusion-based generative models. *Advances in Neural Information Processing Systems*, 35, 26565–26577.
-
-<a id="ref-5"></a>\[5\] Lang, S., Alexe, M., Clare, M. C., Roberts, C., Adewoyin, R., Bouallègue, Z. B., et al. (2024). AIFS-CRPS: ensemble forecasting using a model trained with a loss function based on the continuous ranked probability score. *arXiv preprint arXiv:2412.15832*.

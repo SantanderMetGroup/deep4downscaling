@@ -20,14 +20,12 @@ from deep4downscaling.deep.models.blocks import (
 from deep4downscaling.deep.models.vit.blocks import (
     CNNBlock,
     MultiHeadAttention,
-    NoiseEmbedding,
     PixelShuffleDecoder,
     TransformerBlock,
-    TransformerBlockCLN,
     TransformerBlockConcat,
 )
 
-_NOISE_INJECTIONS = (None, "cln", "concat")
+_NOISE_INJECTIONS = (None, "concat")
 _NOISE_MODES = ("patch", "global")
 
 
@@ -42,18 +40,10 @@ class DownViT(nn.Module):
 
     With ``noise_injection`` set, Gaussian noise is drawn in every forward pass
     and the model returns one member of an ensemble per call, to be trained
-    with an ensemble loss such as the CRPS. Two mechanisms are available:
-
-    - ``"cln"``: one noise sample is embedded and conditions every transformer
-      block through conditional layer normalization (Lang et al., 2024).
-    - ``"concat"``: raw noise channels are concatenated to the predictors
-      before the patch embedding, to the tokens at each transformer block, and
-      to the coarse grid before the CNN block (as in ``NoisyDeepESD``).
-
-    Lang, S., Alexe, M., Clare, M. C., Roberts, C., Adewoyin, R., Bouallègue,
-    Z. B., et al. (2024). AIFS-CRPS: ensemble forecasting using a model trained
-    with a loss function based on the continuous ranked probability score.
-    arXiv preprint arXiv:2412.15832.
+    with an ensemble loss such as the CRPS. With ``"concat"``, raw noise
+    channels are concatenated to the predictors before the patch embedding, to
+    the tokens at each transformer block, and to the coarse grid before the
+    CNN block (as in ``NoisyDeepESD``).
 
     Parameters
     ----------
@@ -92,16 +82,12 @@ class DownViT(nn.Module):
         and inference), independent of ``dropout``. By default 0.0.
 
     noise_injection : str | None, optional
-        Noise injection mechanism: None (deterministic model), ``"cln"`` or
-        ``"concat"`` (see above). By default None.
+        Noise injection mechanism: None (no noise) or ``"concat"`` (see
+        above). By default None.
 
     noise_channels : int | None, optional
         Number of channels of each noise sample. Required (and greater than 0)
         when ``noise_injection`` is set; ignored otherwise. By default None.
-
-    noise_dim : int | None, optional
-        Dimension of the noise embedding. Required when
-        ``noise_injection="cln"``; ignored otherwise. By default None.
 
     noise_mode : str, optional
         ``"patch"`` draws a different noise value for every token or grid
@@ -153,7 +139,6 @@ class DownViT(nn.Module):
         dropout_inference: float = 0.0,
         noise_injection: str | None = None,
         noise_channels: int | None = None,
-        noise_dim: int | None = None,
         noise_mode: str = "patch",
         f_shape: Sequence[int] | None = None,
         output_activation: dict | None = None,
@@ -162,7 +147,7 @@ class DownViT(nn.Module):
 
         if len(x_shape) != 3:
             raise ValueError("X must have a dimension of length 3: (C, H, W)")
-        _validate_options(noise_injection, noise_channels, noise_dim, noise_mode)
+        _validate_options(noise_injection, noise_channels, noise_mode)
 
         num_input_vars, H_in, W_in = x_shape
         if H_in % patch_size != 0 or W_in % patch_size != 0:
@@ -182,7 +167,6 @@ class DownViT(nn.Module):
         self.dropout_inference = dropout_inference
         self.noise_injection = noise_injection
         self.noise_channels = noise_channels
-        self.noise_dim = noise_dim
         self.noise_mode = noise_mode
         self.f_shape = f_shape
         self.stochastic_forward = noise_injection is not None or dropout_inference > 0
@@ -231,21 +215,7 @@ class DownViT(nn.Module):
         self.dropout_emb = nn.Dropout(p=dropout)
 
         # Transformer
-        if noise_injection == "cln":
-            self.noise_embedding = NoiseEmbedding(
-                noise_channels=noise_channels, noise_dim=noise_dim
-            )
-            self.transformer_blocks = nn.ModuleList([
-                TransformerBlockCLN(
-                    dim=dim,
-                    num_heads=num_heads,
-                    mlp_dim=mlp_dim,
-                    noise_dim=noise_dim,
-                    dropout=dropout,
-                )
-                for _ in range(depth)
-            ])
-        elif noise_injection == "concat":
+        if noise_injection == "concat":
             self.transformer_blocks = nn.ModuleList([
                 TransformerBlockConcat(
                     dim=dim,
@@ -304,9 +274,7 @@ class DownViT(nn.Module):
         B = x.shape[0]
 
         # Encoder
-        if self.noise_injection == "cln":
-            x = self._encode_cln(x)
-        elif self.noise_injection == "concat":
+        if self.noise_injection == "concat":
             x = self._encode_concat(x)
         else:
             x = self._encode(x)
@@ -402,30 +370,6 @@ class DownViT(nn.Module):
         x = self._embed_patches(x)
         for block in self.transformer_blocks:
             x = block(x)
-        x = self.norm(x)
-        return x
-
-    def _encode_cln(self, x: torch.Tensor) -> torch.Tensor:
-        """
-        Encoder conditioned on one embedded noise sample through conditional
-        layer normalization.
-
-        Parameters
-        ----------
-        x : torch.Tensor
-            Predictors of shape (B, C, H, W).
-
-        Returns
-        -------
-        torch.Tensor
-            Normalized tokens of shape (B, num_patches, dim).
-        """
-        z = self._token_noise(x.shape[0], x.device)
-        z = self.noise_embedding(z)
-
-        x = self._embed_patches(x)
-        for block in self.transformer_blocks:
-            x = block(x, z)
         x = self.norm(x)
         return x
 
@@ -536,7 +480,6 @@ class DownViT(nn.Module):
 def _validate_options(
     noise_injection: str | None,
     noise_channels: int | None,
-    noise_dim: int | None,
     noise_mode: str,
 ) -> None:
     """
@@ -549,9 +492,6 @@ def _validate_options(
 
     noise_channels : int | None
         Number of noise channels.
-
-    noise_dim : int | None
-        Dimension of the noise embedding.
 
     noise_mode : str
         Spatial structure of the noise.
@@ -576,10 +516,6 @@ def _validate_options(
         raise ValueError(
             f"noise_injection={noise_injection!r} requires noise_channels > 0, "
             f"got {noise_channels}"
-        )
-    if noise_injection == "cln" and (noise_dim is None or noise_dim < 1):
-        raise ValueError(
-            f"noise_injection='cln' requires noise_dim > 0, got {noise_dim}"
         )
 
 
