@@ -77,10 +77,8 @@ model_info:
       depth: 6
       num_heads: 8
       mlp_dim: 512
-      decoder: pixelshuffle                 # the predictand grid is the token grid times a power of 2
-      noise_injection: cln                  # cln | concat; see docs/user-guide/models.md
+      noise_injection: concat               # see docs/user-guide/models.md
       noise_channels: 8
-      noise_dim: 32
       noise_mode: patch
   training_params:
     num_epochs: 1000

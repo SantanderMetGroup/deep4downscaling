@@ -6,7 +6,7 @@ Models:
 
 | v1 | v2 |
 | --- | --- |
-| `ViT`, `NoisyViT` | `DownViT` (`deep.models.vit.downvit`): `noise_injection: null` is `ViT`; `cln` or `concat` is `NoisyViT` |
+| `ViT`, `NoisyViT` | `DownViT` (`deep.models.vit.downvit`): `noise_injection: null` is `ViT`; `concat` is `NoisyViT` |
 | `NoisyDeepESD` | `NoisyDeepESD` (`deep.models.cnn.noisy_deepesd`) |
 | `DeepESD_Discriminator` | `DeepESDDiscriminator` (`deep.models.cnn.discriminator`) |
 
