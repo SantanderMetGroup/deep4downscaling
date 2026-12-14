@@ -77,7 +77,7 @@ model_info:
       depth: 6
       num_heads: 8
       mlp_dim: 512
-      noise_injection: concat               # see docs/user-guide/models.md
+      noise_injection: concat               # concat, dropout or concat+dropout, see docs/user-guide/models.md
       noise_channels: 8
       noise_mode: patch
   training_params:

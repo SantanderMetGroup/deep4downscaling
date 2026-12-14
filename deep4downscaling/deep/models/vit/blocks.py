@@ -29,8 +29,7 @@ class MultiHeadAttention(nn.Module):
         Number of attention heads.
 
     dropout : float, optional
-        Dropout probability on the attention weights, only applied in training
-        mode. By default 0.0.
+        Dropout probability on the attention weights. By default 0.0.
 
     Raises
     ------

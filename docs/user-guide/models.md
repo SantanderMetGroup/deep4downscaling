@@ -211,19 +211,24 @@ tokens after the transformer. Requires `transform_to_2D: true` on the predictors
 | `depth` | required | Number of transformer blocks |
 | `num_heads` | required | Attention heads per block |
 | `mlp_dim` | required | Hidden size of the MLP of each block |
-| `dropout` | `0.0` | Dropout of the embeddings, attention and MLPs |
-| `dropout_inference` | `0.0` | Dropout of the same layers in evaluation mode (validation and inference), independent of `dropout`. Greater than 0 makes the forward pass random (`stochastic_forward = True`) |
-| `noise_injection` | none | none (no noise) or `concat` (see below) |
-| `noise_channels` | none | Channels of each noise sample; required with `noise_injection` |
+| `dropout` | `0.0` | Dropout probability of the embeddings, attention and MLPs |
+| `noise_injection` | none | Source of stochasticity: none, `concat`, `dropout` or `concat+dropout` (see below) |
+| `noise_channels` | none | Channels of each noise sample; required with `concat` and `concat+dropout` |
 | `noise_mode` | `patch` | `patch` (noise varies in space) or `global` (one value per sample and channel) |
 | `f_shape` | none | `(C_f, GP)` or `(C_f, H, W)` of the forcings; enables the forcing input |
 | `output_activation` | none | Per-variable activations of the output |
 
-With `noise_injection: concat`, the model draws Gaussian noise in every forward pass and
-returns one ensemble member per call (`stochastic_forward = True`): noise channels are
-concatenated to the predictors before the patch embedding, to the tokens at each
-transformer block (a new sample per block) and to the token grid before the CNN block, as
-in `NoisyDeepESD`.
+`noise_injection` names the source of stochasticity:
+
+| `noise_injection` | Noise channels | Dropout in training | Dropout at inference | `stochastic_forward` |
+| --- | --- | --- | --- | --- |
+| none | no | yes (`dropout`) | no | `False` |
+| `concat` | yes | no | no | `True` |
+| `dropout` | no | yes (`dropout`) | yes (`dropout`) | `True` |
+| `concat+dropout` | yes | yes (`dropout`) | yes (`dropout`) | `True` |
+
+`dropout` and `concat+dropout` require `dropout` greater than 0, and `concat` requires
+`dropout` equal to 0.
 
 ```yaml
 d4d_trainer:

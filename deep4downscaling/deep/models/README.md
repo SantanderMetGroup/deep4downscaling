@@ -34,7 +34,7 @@ Transformer encoder over patches of the predictors, decoded to the predictand gr
 
 | Class | File | Description |
 |---|---|---|
-| `DownViT` | `vit/downvit.py` | Vision Transformer with a PixelShuffle decoder and an optional forcing input. With `noise_injection` (`concat`, noise channels) it returns one ensemble member per forward pass. |
+| `DownViT` | `vit/downvit.py` | Vision Transformer with a PixelShuffle decoder and an optional forcing input. `noise_injection` is none, `concat`, `dropout` or `concat+dropout`; unless none, it returns one ensemble member per forward pass. |
 
 ______________________________________________________________________
 

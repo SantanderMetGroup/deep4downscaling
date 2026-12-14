@@ -16,7 +16,7 @@ input_data:
   years: [1980]
   load_in_memory: true
 
-# Every member comes from its own forward pass of the model, with new noise.
+# Every member comes from its own forward pass of the model, with new noise or dropout.
 ensemble_size: 10
 
 model_file: DOWNVIT_CRPS_best.pt # read from id_dir/outputs/models/

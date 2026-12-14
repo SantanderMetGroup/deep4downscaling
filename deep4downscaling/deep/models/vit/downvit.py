@@ -25,7 +25,7 @@ from deep4downscaling.deep.models.vit.blocks import (
     TransformerBlockConcat,
 )
 
-_NOISE_INJECTIONS = (None, "concat")
+_NOISE_INJECTIONS = (None, "concat", "dropout", "concat+dropout")
 _NOISE_MODES = ("patch", "global")
 
 
@@ -38,12 +38,13 @@ class DownViT(nn.Module):
     refined by a residual CNN block and decoded to the high-resolution grid of
     the predictand with a PixelShuffle decoder.
 
-    With ``noise_injection`` set, Gaussian noise is drawn in every forward pass
+    With ``noise_injection`` set, every forward pass is random
     and the model returns one member of an ensemble per call, to be trained
     with an ensemble loss such as the CRPS. With ``"concat"``, raw noise
     channels are concatenated to the predictors before the patch embedding, to
     the tokens at each transformer block, and to the coarse grid before the
-    CNN block (as in ``NoisyDeepESD``).
+    CNN block (as in ``NoisyDeepESD``). With ``"dropout"``, dropout stays
+    active in evaluation mode. ``"concat+dropout"`` does both.
 
     Parameters
     ----------
@@ -77,23 +78,21 @@ class DownViT(nn.Module):
         Dropout probability of the embeddings, the attention and the MLPs.
         By default 0.0.
 
-    dropout_inference : float, optional
-        Dropout probability of the same layers in evaluation mode (validation
-        and inference), independent of ``dropout``. By default 0.0.
-
     noise_injection : str | None, optional
-        Noise injection mechanism: None (no noise) or ``"concat"`` (see
-        above). By default None.
+        Source of stochasticity: None (deterministic), ``"concat"`` (noise
+        channels; ``dropout`` must be 0), ``"dropout"`` or ``"concat+dropout"``
+        (``dropout`` must be greater than 0), see above. By default None.
 
     noise_channels : int | None, optional
         Number of channels of each noise sample. Required (and greater than 0)
-        when ``noise_injection`` is set; ignored otherwise. By default None.
+        with ``"concat"`` and ``"concat+dropout"``; ignored otherwise. By
+        default None.
 
     noise_mode : str, optional
         ``"patch"`` draws a different noise value for every token or grid
         cell (spatially varying); ``"global"`` draws one value per sample and
-        channel and shares it across space. Only used when ``noise_injection``
-        is set. By default ``"patch"``.
+        channel and shares it across space. Only used with noise channels. By
+        default ``"patch"``.
 
     f_shape : Sequence[int] | None, optional
         Shape of the forcing input without the batch dimension, (C_f, GP) or
@@ -116,7 +115,7 @@ class DownViT(nn.Module):
     Notes
     -----
     The attribute ``stochastic_forward`` is True when ``noise_injection`` is
-    set or ``dropout_inference`` is greater than 0: the downscaler then calls
+    set: the downscaler then calls
     ``forward`` once per ensemble member and the ensemble trainer calls it once
     per member and batch.
 
@@ -136,7 +135,6 @@ class DownViT(nn.Module):
         num_heads: int,
         mlp_dim: int,
         dropout: float = 0.0,
-        dropout_inference: float = 0.0,
         noise_injection: str | None = None,
         noise_channels: int | None = None,
         noise_mode: str = "patch",
@@ -147,7 +145,7 @@ class DownViT(nn.Module):
 
         if len(x_shape) != 3:
             raise ValueError("X must have a dimension of length 3: (C, H, W)")
-        _validate_options(noise_injection, noise_channels, noise_mode)
+        _validate_options(noise_injection, noise_channels, noise_mode, dropout)
 
         num_input_vars, H_in, W_in = x_shape
         if H_in % patch_size != 0 or W_in % patch_size != 0:
@@ -164,12 +162,13 @@ class DownViT(nn.Module):
         self.num_heads = num_heads
         self.mlp_dim = mlp_dim
         self.dropout = dropout
-        self.dropout_inference = dropout_inference
         self.noise_injection = noise_injection
         self.noise_channels = noise_channels
         self.noise_mode = noise_mode
         self.f_shape = f_shape
-        self.stochastic_forward = noise_injection is not None or dropout_inference > 0
+        self._concat_noise = noise_injection in ("concat", "concat+dropout")
+        self._eval_dropout = noise_injection in ("dropout", "concat+dropout")
+        self.stochastic_forward = noise_injection is not None
 
         # Token grid, output grid and upscaling factor
         self.num_output_vars = y_shape[0]
@@ -203,7 +202,7 @@ class DownViT(nn.Module):
 
         # Patch embedding
         patch_in_channels = num_input_vars
-        if noise_injection == "concat":
+        if self._concat_noise:
             patch_in_channels += noise_channels
         self.patch_embedding = nn.Conv2d(
             in_channels=patch_in_channels,
@@ -215,7 +214,7 @@ class DownViT(nn.Module):
         self.dropout_emb = nn.Dropout(p=dropout)
 
         # Transformer
-        if noise_injection == "concat":
+        if self._concat_noise:
             self.transformer_blocks = nn.ModuleList([
                 TransformerBlockConcat(
                     dim=dim,
@@ -274,7 +273,7 @@ class DownViT(nn.Module):
         B = x.shape[0]
 
         # Encoder
-        if self.noise_injection == "concat":
+        if self._concat_noise:
             x = self._encode_concat(x)
         else:
             x = self._encode(x)
@@ -286,7 +285,7 @@ class DownViT(nn.Module):
         # Pre-decoder CNN block
         # (B, num_patches, dim) -> (B, dim, H_tokens, W_tokens)
         x = x.transpose(1, 2).view(B, self.dim, self.H_tokens, self.W_tokens)
-        if self.noise_injection == "concat":
+        if self._concat_noise:
             z = self._grid_noise(B, self.H_tokens, self.W_tokens, x.device)
             x = torch.cat((x, z), dim=1)
             x = self.noise_proj(x)
@@ -303,9 +302,9 @@ class DownViT(nn.Module):
 
     def train(self, mode: bool = True) -> "DownViT":
         """
-        Set the training or evaluation mode and the dropout probability of
-        that mode: ``dropout`` in training, ``dropout_inference`` in
-        evaluation.
+        Set the training or evaluation mode. With ``noise_injection``
+        ``"dropout"`` or ``"concat+dropout"``, dropout stays active in
+        evaluation mode.
 
         Parameters
         ----------
@@ -319,14 +318,10 @@ class DownViT(nn.Module):
             The model itself.
         """
         super().train(mode)
-        p = self.dropout if mode else self.dropout_inference
-        for module in self.modules():
-            if isinstance(module, nn.Dropout):
-                module.p = p
-                module.training = True
-            elif isinstance(module, MultiHeadAttention):
-                module.attn_dropout = p
-                module.training = True
+        if self._eval_dropout:
+            for module in self.modules():
+                if isinstance(module, (nn.Dropout, MultiHeadAttention)):
+                    module.training = True
         return self
 
     def _embed_patches(self, x: torch.Tensor) -> torch.Tensor:
@@ -481,6 +476,7 @@ def _validate_options(
     noise_injection: str | None,
     noise_channels: int | None,
     noise_mode: str,
+    dropout: float,
 ) -> None:
     """
     Check the noise options of ``DownViT``.
@@ -496,6 +492,9 @@ def _validate_options(
     noise_mode : str
         Spatial structure of the noise.
 
+    dropout : float
+        Dropout probability.
+
     Returns
     -------
     None
@@ -503,8 +502,8 @@ def _validate_options(
     Raises
     ------
     ValueError
-        If an option has an unknown value, or a noise option required by
-        ``noise_injection`` is missing.
+        If an option has an unknown value, or ``noise_channels`` or
+        ``dropout`` is not valid for ``noise_injection``.
     """
     if noise_injection not in _NOISE_INJECTIONS:
         raise ValueError(
@@ -512,10 +511,20 @@ def _validate_options(
         )
     if noise_mode not in _NOISE_MODES:
         raise ValueError(f"noise_mode must be one of {_NOISE_MODES}, got {noise_mode!r}")
-    if noise_injection is not None and (noise_channels is None or noise_channels < 1):
+    concat_noise = noise_injection in ("concat", "concat+dropout")
+    eval_dropout = noise_injection in ("dropout", "concat+dropout")
+    if concat_noise and (noise_channels is None or noise_channels < 1):
         raise ValueError(
             f"noise_injection={noise_injection!r} requires noise_channels > 0, "
             f"got {noise_channels}"
+        )
+    if eval_dropout and not dropout > 0:
+        raise ValueError(
+            f"noise_injection={noise_injection!r} requires dropout > 0, got {dropout}"
+        )
+    if noise_injection == "concat" and dropout > 0:
+        raise ValueError(
+            f"noise_injection='concat' requires dropout = 0, got {dropout}"
         )
 
 
