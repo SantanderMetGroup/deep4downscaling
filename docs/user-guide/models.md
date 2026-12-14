@@ -197,7 +197,7 @@ Recipe: `recipes/CGAN`.
 Vision Transformer. Patches of `patch_size x patch_size` predictor cells are embedded as
 tokens (with learned positional embeddings) and processed by `depth` transformer blocks.
 The tokens are reshaped into the coarse token grid, refined by a residual CNN block and
-decoded to the predictand grid, which must be the token grid upscaled by an integer factor
+decoded to the predictand grid, which must be the token grid upscaled by a power-of-2 factor
 `scale` in both directions. Optional forcings on the predictand grid (e.g. orography) are
 cut into the `scale x scale` patch under each token, projected to `dim` and added to the
 tokens after the transformer. Requires `transform_to_2D: true` on the predictors.
