@@ -197,7 +197,7 @@ Recipe: `recipes/CGAN`.
 Vision Transformer. Patches of `patch_size x patch_size` predictor cells are embedded as
 tokens (with learned positional embeddings) and processed by `depth` transformer blocks.
 The tokens are reshaped into the coarse token grid, refined by a residual CNN block and
-decoded to the predictand grid, which must be the token grid upscaled by an integer factor
+decoded to the predictand grid, which must be the token grid upscaled by a power-of-2 factor
 `scale` in both directions. Optional forcings on the predictand grid (e.g. orography) are
 cut into the `scale x scale` patch under each token, projected to `dim` and added to the
 tokens after the transformer. Requires `transform_to_2D: true` on the predictors.
@@ -205,29 +205,30 @@ tokens after the transformer. Requires `transform_to_2D: true` on the predictors
 | Argument | Default | Meaning |
 | --- | --- | --- |
 | `x_shape` | required | `(C, H, W)` of the predictors; `H` and `W` divisible by `patch_size` |
-| `y_shape` | required | `(V, H, W)` or `(V, GP)` of the predictands (with `(V, GP)` the grid is square) |
+| `y_shape` | required | `(V, H, W)` or `(V, GP)` of the predictands (with `(V, GP)` the grid is square); the grid is the token grid times a power of 2 |
 | `patch_size` | required | Side of the patches embedded as tokens |
 | `dim` | required | Token dimension (divisible by `num_heads`) |
 | `depth` | required | Number of transformer blocks |
 | `num_heads` | required | Attention heads per block |
 | `mlp_dim` | required | Hidden size of the MLP of each block |
-| `dropout` | `0.0` | Dropout of the embeddings, attention and MLPs |
-| `decoder` | `pixelshuffle` | `pixelshuffle` (x2 PixelShuffle stages and convolutions at full resolution; `scale` must be a power of 2) or `linear` (each token decoded independently into its patch; can show seams) |
-| `noise_injection` | none | none (deterministic), `cln` or `concat` (see below) |
-| `noise_channels` | none | Channels of each noise sample; required with `noise_injection` |
-| `noise_dim` | none | Dimension of the noise embedding; required with `cln` |
+| `dropout` | `0.0` | Dropout probability of the embeddings, attention and MLPs |
+| `noise_injection` | none | Source of stochasticity: none, `concat`, `dropout` or `concat+dropout` (see below) |
+| `noise_channels` | none | Channels of each noise sample; required with `concat` and `concat+dropout` |
 | `noise_mode` | `patch` | `patch` (noise varies in space) or `global` (one value per sample and channel) |
 | `f_shape` | none | `(C_f, GP)` or `(C_f, H, W)` of the forcings; enables the forcing input |
 | `output_activation` | none | Per-variable activations of the output |
 
-With `noise_injection`, the model draws Gaussian noise in every forward pass and returns
-one ensemble member per call (`stochastic_forward = True`):
+`noise_injection` names the source of stochasticity:
 
-- `cln`: one noise sample is embedded by a small MLP and conditions every transformer block
-  through conditional layer normalization, as in AIFS-CRPS.
-- `concat`: noise channels are concatenated to the predictors before the patch embedding,
-  to the tokens at each transformer block (a new sample per block) and to the token grid
-  before the CNN block, as in `NoisyDeepESD`.
+| `noise_injection` | Noise channels | Dropout in training | Dropout at inference | `stochastic_forward` |
+| --- | --- | --- | --- | --- |
+| none | no | yes (`dropout`) | no | `False` |
+| `concat` | yes | no | no | `True` |
+| `dropout` | no | yes (`dropout`) | yes (`dropout`) | `True` |
+| `concat+dropout` | yes | yes (`dropout`) | yes (`dropout`) | `True` |
+
+`dropout` and `concat+dropout` require `dropout` greater than 0, and `concat` requires
+`dropout` equal to 0.
 
 ```yaml
 d4d_trainer:
@@ -249,10 +250,8 @@ model_info:
       depth: 6
       num_heads: 8
       mlp_dim: 512
-      decoder: pixelshuffle
-      noise_injection: cln
+      noise_injection: concat
       noise_channels: 8
-      noise_dim: 32
       noise_mode: patch
   training_params:
     kwargs: {members: 2}
@@ -260,10 +259,6 @@ model_info:
 
 Without `noise_injection` it is a deterministic model trained with the base `Trainer` and
 any deterministic loss.
-
-Reference: Lang, S., Alexe, M., Clare, M. C., Roberts, C., Adewoyin, R., Bouallègue, Z. B.,
-et al. (2024). AIFS-CRPS: ensemble forecasting using a model trained with a loss function
-based on the continuous ranked probability score. arXiv preprint arXiv:2412.15832.
 
 Recipes: `recipes/DOWNVIT` (`train_crps.yaml`, `train_mse.yaml`).
 

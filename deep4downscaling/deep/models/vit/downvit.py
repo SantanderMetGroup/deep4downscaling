@@ -19,15 +19,13 @@ from deep4downscaling.deep.models.blocks import (
 )
 from deep4downscaling.deep.models.vit.blocks import (
     CNNBlock,
-    NoiseEmbedding,
+    MultiHeadAttention,
     PixelShuffleDecoder,
     TransformerBlock,
-    TransformerBlockCLN,
     TransformerBlockConcat,
 )
 
-_DECODERS = ("pixelshuffle", "linear")
-_NOISE_INJECTIONS = (None, "cln", "concat")
+_NOISE_INJECTIONS = (None, "concat", "dropout", "concat+dropout")
 _NOISE_MODES = ("patch", "global")
 
 
@@ -38,23 +36,15 @@ class DownViT(nn.Module):
     The predictors are split into patches, embedded as tokens and processed by
     a transformer encoder. The tokens are then reshaped into a coarse grid,
     refined by a residual CNN block and decoded to the high-resolution grid of
-    the predictand, either with a PixelShuffle decoder or with a per-token
-    linear decoder.
+    the predictand with a PixelShuffle decoder.
 
-    With ``noise_injection`` set, Gaussian noise is drawn in every forward pass
+    With ``noise_injection`` set, every forward pass is random
     and the model returns one member of an ensemble per call, to be trained
-    with an ensemble loss such as the CRPS. Two mechanisms are available:
-
-    - ``"cln"``: one noise sample is embedded and conditions every transformer
-      block through conditional layer normalization (Lang et al., 2024).
-    - ``"concat"``: raw noise channels are concatenated to the predictors
-      before the patch embedding, to the tokens at each transformer block, and
-      to the coarse grid before the CNN block (as in ``NoisyDeepESD``).
-
-    Lang, S., Alexe, M., Clare, M. C., Roberts, C., Adewoyin, R., Bouallègue,
-    Z. B., et al. (2024). AIFS-CRPS: ensemble forecasting using a model trained
-    with a loss function based on the continuous ranked probability score.
-    arXiv preprint arXiv:2412.15832.
+    with an ensemble loss such as the CRPS. With ``"concat"``, raw noise
+    channels are concatenated to the predictors before the patch embedding, to
+    the tokens at each transformer block, and to the coarse grid before the
+    CNN block (as in ``NoisyDeepESD``). With ``"dropout"``, dropout stays
+    active in evaluation mode. ``"concat+dropout"`` does both.
 
     Parameters
     ----------
@@ -66,8 +56,8 @@ class DownViT(nn.Module):
         Shape of the predictand without the batch dimension, (V, H, W) for a
         grid or (V, GP) for a list of gridpoints. With (V, GP) the grid is
         assumed square, so GP must be a perfect square. The output grid must
-        be the token grid upscaled by the same integer factor ``scale`` in both
-        directions. The output of the model is always flat, (B, V, GP).
+        be the token grid upscaled by the same factor ``scale``, a power of 2,
+        in both directions. The output of the model is always flat, (B, V, GP).
 
     patch_size : int
         Size of the square patches of the predictors embedded as tokens.
@@ -88,36 +78,21 @@ class DownViT(nn.Module):
         Dropout probability of the embeddings, the attention and the MLPs.
         By default 0.0.
 
-    decoder : str, optional
-        Decoder from the token grid to the high-resolution grid. By default
-        ``"pixelshuffle"``.
-
-        - ``"pixelshuffle"``: x2 PixelShuffle stages followed by convolutions
-          at full resolution, which see across patch borders and remove the
-          seams of independent per-token decoding. ``scale`` must be a power
-          of 2.
-        - ``"linear"``: each token is decoded independently into a
-          ``scale x scale`` patch by a linear layer, and the patches are
-          folded back into the grid. It can produce seams at the patch
-          borders.
-
     noise_injection : str | None, optional
-        Noise injection mechanism: None (deterministic model), ``"cln"`` or
-        ``"concat"`` (see above). By default None.
+        Source of stochasticity: None (deterministic), ``"concat"`` (noise
+        channels; ``dropout`` must be 0), ``"dropout"`` or ``"concat+dropout"``
+        (``dropout`` must be greater than 0), see above. By default None.
 
     noise_channels : int | None, optional
         Number of channels of each noise sample. Required (and greater than 0)
-        when ``noise_injection`` is set; ignored otherwise. By default None.
-
-    noise_dim : int | None, optional
-        Dimension of the noise embedding. Required when
-        ``noise_injection="cln"``; ignored otherwise. By default None.
+        with ``"concat"`` and ``"concat+dropout"``; ignored otherwise. By
+        default None.
 
     noise_mode : str, optional
         ``"patch"`` draws a different noise value for every token or grid
         cell (spatially varying); ``"global"`` draws one value per sample and
-        channel and shares it across space. Only used when ``noise_injection``
-        is set. By default ``"patch"``.
+        channel and shares it across space. Only used with noise channels. By
+        default ``"patch"``.
 
     f_shape : Sequence[int] | None, optional
         Shape of the forcing input without the batch dimension, (C_f, GP) or
@@ -140,8 +115,9 @@ class DownViT(nn.Module):
     Notes
     -----
     The attribute ``stochastic_forward`` is True when ``noise_injection`` is
-    set: the downscaler then calls ``forward`` once per ensemble member and the
-    ensemble trainer calls it once per member and batch.
+    set: the downscaler then calls
+    ``forward`` once per ensemble member and the ensemble trainer calls it once
+    per member and batch.
 
     The layers keep the names and creation order of the ``ViT`` and
     ``NoisyViT`` models of deep4downscaling v1, so their checkpoints load into
@@ -159,10 +135,8 @@ class DownViT(nn.Module):
         num_heads: int,
         mlp_dim: int,
         dropout: float = 0.0,
-        decoder: str = "pixelshuffle",
         noise_injection: str | None = None,
         noise_channels: int | None = None,
-        noise_dim: int | None = None,
         noise_mode: str = "patch",
         f_shape: Sequence[int] | None = None,
         output_activation: dict | None = None,
@@ -171,7 +145,7 @@ class DownViT(nn.Module):
 
         if len(x_shape) != 3:
             raise ValueError("X must have a dimension of length 3: (C, H, W)")
-        _validate_options(decoder, noise_injection, noise_channels, noise_dim, noise_mode)
+        _validate_options(noise_injection, noise_channels, noise_mode, dropout)
 
         num_input_vars, H_in, W_in = x_shape
         if H_in % patch_size != 0 or W_in % patch_size != 0:
@@ -188,12 +162,12 @@ class DownViT(nn.Module):
         self.num_heads = num_heads
         self.mlp_dim = mlp_dim
         self.dropout = dropout
-        self.decoder_type = decoder
         self.noise_injection = noise_injection
         self.noise_channels = noise_channels
-        self.noise_dim = noise_dim
         self.noise_mode = noise_mode
         self.f_shape = f_shape
+        self._concat_noise = noise_injection in ("concat", "concat+dropout")
+        self._eval_dropout = noise_injection in ("dropout", "concat+dropout")
         self.stochastic_forward = noise_injection is not None
 
         # Token grid, output grid and upscaling factor
@@ -228,7 +202,7 @@ class DownViT(nn.Module):
 
         # Patch embedding
         patch_in_channels = num_input_vars
-        if noise_injection == "concat":
+        if self._concat_noise:
             patch_in_channels += noise_channels
         self.patch_embedding = nn.Conv2d(
             in_channels=patch_in_channels,
@@ -240,21 +214,7 @@ class DownViT(nn.Module):
         self.dropout_emb = nn.Dropout(p=dropout)
 
         # Transformer
-        if noise_injection == "cln":
-            self.noise_embedding = NoiseEmbedding(
-                noise_channels=noise_channels, noise_dim=noise_dim
-            )
-            self.transformer_blocks = nn.ModuleList([
-                TransformerBlockCLN(
-                    dim=dim,
-                    num_heads=num_heads,
-                    mlp_dim=mlp_dim,
-                    noise_dim=noise_dim,
-                    dropout=dropout,
-                )
-                for _ in range(depth)
-            ])
-        elif noise_injection == "concat":
+        if self._concat_noise:
             self.transformer_blocks = nn.ModuleList([
                 TransformerBlockConcat(
                     dim=dim,
@@ -281,20 +241,9 @@ class DownViT(nn.Module):
         self.cnn_block = CNNBlock(dim=dim)
 
         # Decoder
-        if decoder == "pixelshuffle":
-            self.decoder = PixelShuffleDecoder(
-                dim=dim, scale=self.scale, out_channels=self.num_output_vars
-            )
-        else:
-            self.kernel_size = self.scale
-            self.token_decoder = nn.Linear(
-                in_features=dim, out_features=self.num_output_vars * self.kernel_size**2
-            )
-            self.fold = nn.Fold(
-                output_size=(self.H_out, self.W_out),
-                kernel_size=self.kernel_size,
-                stride=self.scale,
-            )
+        self.decoder = PixelShuffleDecoder(
+            dim=dim, scale=self.scale, out_channels=self.num_output_vars
+        )
 
         # Per-variable output activations
         self.output_activation, self._activation_map = build_output_activations(
@@ -324,9 +273,7 @@ class DownViT(nn.Module):
         B = x.shape[0]
 
         # Encoder
-        if self.noise_injection == "cln":
-            x = self._encode_cln(x)
-        elif self.noise_injection == "concat":
+        if self._concat_noise:
             x = self._encode_concat(x)
         else:
             x = self._encode(x)
@@ -338,20 +285,44 @@ class DownViT(nn.Module):
         # Pre-decoder CNN block
         # (B, num_patches, dim) -> (B, dim, H_tokens, W_tokens)
         x = x.transpose(1, 2).view(B, self.dim, self.H_tokens, self.W_tokens)
-        if self.noise_injection == "concat":
+        if self._concat_noise:
             z = self._grid_noise(B, self.H_tokens, self.W_tokens, x.device)
             x = torch.cat((x, z), dim=1)
             x = self.noise_proj(x)
         x = self.cnn_block(x)
 
         # Decoder: (B, V, H_out, W_out)
-        x = self._decode(x)
+        x = self.decoder(x)
 
         # (B, V, H_out, W_out) -> (B, V, GP)
         x = x.view(B, self.num_output_vars, -1)
         x = apply_output_activations(x, self._activation_map)
 
         return x
+
+    def train(self, mode: bool = True) -> "DownViT":
+        """
+        Set the training or evaluation mode. With ``noise_injection``
+        ``"dropout"`` or ``"concat+dropout"``, dropout stays active in
+        evaluation mode.
+
+        Parameters
+        ----------
+        mode : bool, optional
+            True for training mode, False for evaluation mode (``eval()``).
+            By default True.
+
+        Returns
+        -------
+        DownViT
+            The model itself.
+        """
+        super().train(mode)
+        if self._eval_dropout:
+            for module in self.modules():
+                if isinstance(module, (nn.Dropout, MultiHeadAttention)):
+                    module.training = True
+        return self
 
     def _embed_patches(self, x: torch.Tensor) -> torch.Tensor:
         """
@@ -394,30 +365,6 @@ class DownViT(nn.Module):
         x = self._embed_patches(x)
         for block in self.transformer_blocks:
             x = block(x)
-        x = self.norm(x)
-        return x
-
-    def _encode_cln(self, x: torch.Tensor) -> torch.Tensor:
-        """
-        Encoder conditioned on one embedded noise sample through conditional
-        layer normalization.
-
-        Parameters
-        ----------
-        x : torch.Tensor
-            Predictors of shape (B, C, H, W).
-
-        Returns
-        -------
-        torch.Tensor
-            Normalized tokens of shape (B, num_patches, dim).
-        """
-        z = self._token_noise(x.shape[0], x.device)
-        z = self.noise_embedding(z)
-
-        x = self._embed_patches(x)
-        for block in self.transformer_blocks:
-            x = block(x, z)
         x = self.norm(x)
         return x
 
@@ -524,67 +471,29 @@ class DownViT(nn.Module):
 
         return self.orography_embedding(f)
 
-    def _decode(self, x: torch.Tensor) -> torch.Tensor:
-        """
-        Decode the token grid to the high-resolution grid.
-
-        Parameters
-        ----------
-        x : torch.Tensor
-            Token grid of shape (B, dim, H_tokens, W_tokens).
-
-        Returns
-        -------
-        torch.Tensor
-            Output of shape (B, V, H_out, W_out).
-        """
-        if self.decoder_type == "pixelshuffle":
-            return self.decoder(x)
-
-        B = x.shape[0]
-        V, K = self.num_output_vars, self.kernel_size
-
-        # (B, dim, H_tokens, W_tokens) -> (B, num_patches, dim)
-        x = x.view(B, self.dim, self.num_patches).transpose(1, 2)
-        # (B, num_patches, V * K**2)
-        x = self.token_decoder(x)
-
-        # Fold the patches of each variable back into the grid
-        # (B, num_patches, V * K**2) -> (B * V, K**2, num_patches)
-        x = x.transpose(1, 2)
-        x = x.reshape(B * V, K**2, self.num_patches)
-        # (B * V, 1, H_out, W_out) -> (B, V, H_out, W_out)
-        x = self.fold(x)
-        x = x.view(B, V, self.H_out, self.W_out)
-        return x
-
 
 def _validate_options(
-    decoder: str,
     noise_injection: str | None,
     noise_channels: int | None,
-    noise_dim: int | None,
     noise_mode: str,
+    dropout: float,
 ) -> None:
     """
-    Check the decoder and noise options of ``DownViT``.
+    Check the noise options of ``DownViT``.
 
     Parameters
     ----------
-    decoder : str
-        Decoder name.
-
     noise_injection : str | None
         Noise injection mechanism.
 
     noise_channels : int | None
         Number of noise channels.
 
-    noise_dim : int | None
-        Dimension of the noise embedding.
-
     noise_mode : str
         Spatial structure of the noise.
+
+    dropout : float
+        Dropout probability.
 
     Returns
     -------
@@ -593,25 +502,29 @@ def _validate_options(
     Raises
     ------
     ValueError
-        If an option has an unknown value, or a noise option required by
-        ``noise_injection`` is missing.
+        If an option has an unknown value, or ``noise_channels`` or
+        ``dropout`` is not valid for ``noise_injection``.
     """
-    if decoder not in _DECODERS:
-        raise ValueError(f"decoder must be one of {_DECODERS}, got {decoder!r}")
     if noise_injection not in _NOISE_INJECTIONS:
         raise ValueError(
             f"noise_injection must be one of {_NOISE_INJECTIONS}, got {noise_injection!r}"
         )
     if noise_mode not in _NOISE_MODES:
         raise ValueError(f"noise_mode must be one of {_NOISE_MODES}, got {noise_mode!r}")
-    if noise_injection is not None and (noise_channels is None or noise_channels < 1):
+    concat_noise = noise_injection in ("concat", "concat+dropout")
+    eval_dropout = noise_injection in ("dropout", "concat+dropout")
+    if concat_noise and (noise_channels is None or noise_channels < 1):
         raise ValueError(
             f"noise_injection={noise_injection!r} requires noise_channels > 0, "
             f"got {noise_channels}"
         )
-    if noise_injection == "cln" and (noise_dim is None or noise_dim < 1):
+    if eval_dropout and not dropout > 0:
         raise ValueError(
-            f"noise_injection='cln' requires noise_dim > 0, got {noise_dim}"
+            f"noise_injection={noise_injection!r} requires dropout > 0, got {dropout}"
+        )
+    if noise_injection == "concat" and dropout > 0:
+        raise ValueError(
+            f"noise_injection='concat' requires dropout = 0, got {dropout}"
         )
 
 
