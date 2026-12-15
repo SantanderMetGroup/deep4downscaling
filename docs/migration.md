@@ -40,6 +40,12 @@ Explainability:
 - No mask is given: the gridpoints without data come from the template or from the checkpoint, and `target_region` selects a part of the domain.
 - `compute_ism` (the saliency maps of one gridpoint) is `method: gradient` with a `point` `target_region`. It writes the signed gradient and its relative view `saliency_percent`; the noise filter of v1 is not applied.
 
+Normalization with operators:
+
+- For a variable with an `operator` (for example `pr: sqrt`), the normalizer statistics are computed from the data of `path_reference` after applying the operator. Before, `mean_std` and `std` used the raw statistics (with a warning) and `minmax_neg1_1` applied the operator to the raw `min` and `max`, which gives the same result as now.
+- `path_reference` must be a data store: stores holding only statistics (computed with an external script) raise an error.
+- Checkpoints trained before this change keep their raw statistics and give the same predictions; retrain to use the operator-space statistics.
+
 Notebooks:
 
 The v1 notebooks are not carried over. Each one corresponds to a recipe (see `recipes/README.md`); the [tutorials](tutorials/index.md) show complete runs.
@@ -54,4 +60,3 @@ The v1 notebooks are not carried over. Each one corresponds to a recipe (see `re
 | `explainability_deepesd` | `DEEPESD/explain.yaml` |
 
 Not ported: the v1 metrics (`metrics`, `metrics_ccs`), the figures of `viz`, the prediction functions of `deep.pred` (use `d4d-downscale`), the training loops of `deep.train` (use `d4d-train`) and the adversarial training with FGSM. The diagnostics of the [training tracker](user-guide/tracker.md) and `deep4downscaling.viz` replace the metrics and the figures.
-

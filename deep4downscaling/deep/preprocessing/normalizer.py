@@ -10,8 +10,9 @@ The forward pass is then a single vectorized in-place ``mul_().add_()`` on the
 tensor, whatever mix of strategies the channels use.
 
 Operators (e.g. ``sqrt`` for precipitation) are non-linear and stay on the CPU
-side. Their effect on the ``minmax_neg1_1`` coefficients is propagated through
-the ``stats_transform`` entry of the statistics.
+side. The statistics of a variable with an operator are computed in operator
+space when the normalizer block is resolved; the ``stats_transform`` entry is
+only set by checkpoints written before that, which held raw statistics.
 
 Author: Jorge Baño-Medina
 """
@@ -62,10 +63,12 @@ class InputNormalizer(nn.Module):
 
     Notes
     -----
-    Only ``minmax_neg1_1`` uses the ``stats_transform`` hint. The other methods use
-    the raw Zarr statistics. When an operator is combined with ``mean_std`` or
-    ``std`` a warning is logged, because the raw mean/std do not describe the
-    operator-applied data.
+    For variables with an operator the statistics are computed in operator space
+    when the normalizer block is resolved, and ``stats_transform`` is None.
+    Checkpoints written before that hold the raw statistics and the operator in
+    ``stats_transform``: ``minmax_neg1_1`` then applies the operator to min and
+    max, and ``mean_std`` / ``std`` log a warning, because the raw mean/std do not
+    describe the operator-applied data.
 
     Examples
     --------
@@ -351,9 +354,9 @@ def _affine_coefficients(
     if method == "mean_std":
         if stats_transform is not None:
             logger.warning(
-                "Variable '%s' uses 'mean_std' with operator '%s'. "
-                "The raw zarr mean/std are not corrected for the operator; "
-                "use 'minmax_neg1_1' or recompute stats on operator-applied data.",
+                "Variable '%s' uses 'mean_std' with operator '%s' and raw-space "
+                "statistics (checkpoint written by an older version); retrain to "
+                "normalize with operator-space statistics.",
                 var,
                 stats_transform,
             )
@@ -364,8 +367,9 @@ def _affine_coefficients(
     if method == "std":
         if stats_transform is not None:
             logger.warning(
-                "Variable '%s' uses 'std' with operator '%s'. "
-                "The raw zarr std is not corrected for the operator.",
+                "Variable '%s' uses 'std' with operator '%s' and raw-space "
+                "statistics (checkpoint written by an older version); retrain to "
+                "normalize with operator-space statistics.",
                 var,
                 stats_transform,
             )

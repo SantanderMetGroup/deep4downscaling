@@ -4,7 +4,7 @@ Helper modules shared by the datasets, trainers, downscalers and commands. Sever
 
 | Module | Content |
 | --- | --- |
-| `zarr` | Zarr I/O for d4d stores and read-only anemoi-datasets stores; store format (statistic names, missing units, layout version) |
+| `zarr` | Zarr I/O for d4d stores and read-only anemoi-datasets stores; store format (statistic names, missing units, layout version); statistics after an operator |
 | `temporal` | Dates requested in recipes, date-to-sample mapping, lagged pairs, CORDEX time chunks |
 | `trans` | Transformations of xarray objects |
 | `imputers` | NaN imputers for `d4d-create` |

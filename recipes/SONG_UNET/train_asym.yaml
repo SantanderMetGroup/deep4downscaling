@@ -79,14 +79,14 @@ data:
   #       normalizer: {path_reference: path_to_gcmA_x_historical.zarr}
   #     predictands:
   #       paths: [path_to_gcmA_y_historical.zarr, path_to_gcmA_y_scenario.zarr]
-  #       normalizer: {path_reference: path_to_gcmA_y_stats.zarr}
+  #       normalizer: {path_reference: path_to_gcmA_y_historical.zarr}
   #   - name: GCM_B
   #     predictors:
   #       paths: [path_to_gcmB_x_historical.zarr, path_to_gcmB_x_scenario.zarr]
   #       normalizer: {path_reference: path_to_gcmB_x_historical.zarr}
   #     predictands:
   #       paths: [path_to_gcmB_y_historical.zarr, path_to_gcmB_y_scenario.zarr]
-  #       normalizer: {path_reference: path_to_gcmB_y_stats.zarr}
+  #       normalizer: {path_reference: path_to_gcmB_y_historical.zarr}
 
 
 # --- Data loader ---

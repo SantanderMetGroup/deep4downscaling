@@ -21,12 +21,19 @@ array helpers :func:`create_data_array` and :func:`write_array`.
 Author: Jorge Baño-Medina
 """
 
+import functools
+import importlib
+import logging
 import re
+from collections.abc import Callable
+from pathlib import Path
 from typing import Any
 
 import numcodecs
 import numpy as np
 import zarr
+
+logger = logging.getLogger(__name__)
 
 STATISTICS = ("mean", "std", "min", "max")
 """Names of the per-variable statistics arrays of a d4d store, shape (C,)."""
@@ -418,6 +425,154 @@ def read_statistics(
     return {name: float(store[name][idx]) for name in STATISTICS}
 
 
+def compute_statistics(
+    store: zarr.Group | AnemoiZarrStore,
+    variable: str,
+    operator: Callable[[np.ndarray], np.ndarray],
+    block_size: int = 365,
+) -> dict[str, float]:
+    """
+    Compute the statistics of one variable of a store after applying an operator.
+
+    The statistics stored by ``d4d-create`` describe the raw data. A variable
+    transformed by an operator (e.g. ``sqrt`` on ``pr``) needs the statistics
+    of the transformed data instead: ``mean(sqrt(x)) != sqrt(mean(x))``.
+
+    Parameters
+    ----------
+    store : zarr.Group | AnemoiZarrStore
+        Store opened with :func:`open_zarr_store`, with a ``data`` array of
+        shape (T, C, G).
+
+    variable : str
+        Variable name, a key of the ``variables`` attribute of the store.
+
+    operator : Callable[[np.ndarray], np.ndarray]
+        Forward operator, e.g. ``deep4downscaling.utils.operators.sqrt``.
+
+    block_size : int, optional
+        Number of time steps read at once. By default 365.
+
+    Returns
+    -------
+    dict
+        ``{"mean": ..., "std": ..., "min": ..., "max": ...}`` of the transformed
+        data over the whole store, as Python floats.
+
+    Raises
+    ------
+    ValueError
+        If the store has no ``data`` array, or the variable has no finite value
+        after the operator.
+
+    Notes
+    -----
+    Same definition as the statistics written by ``d4d-create``: NaN-aware,
+    accumulated in float64, Bessel-corrected standard deviation. NaNs created
+    by the operator (e.g. ``sqrt`` of negative values) are excluded and logged
+    as a warning.
+    """
+    if "data" not in store:
+        raise ValueError(
+            f"Cannot compute the statistics of '{variable}' after an operator: the "
+            "reference store has no 'data' array. `normalizer.path_reference` "
+            "must be a d4d data store (stats-only stores are not supported)."
+        )
+    idx = store.attrs["variables"][variable]
+    data = store["data"]
+    n_steps = data.shape[0]
+
+    n = 0
+    n_new_nan = 0
+    sum1 = 0.0
+    sum2 = 0.0
+    min_val = np.inf
+    max_val = -np.inf
+    for t0 in range(0, n_steps, block_size):
+        raw = np.asarray(data[t0 : t0 + block_size, idx, :], dtype=np.float64)  # (T, G)
+        with np.errstate(invalid="ignore", divide="ignore"):
+            x = operator(raw)
+        valid = np.isfinite(x)
+        n_new_nan += int((~valid & np.isfinite(raw)).sum())
+        x_valid = x[valid]
+        if x_valid.size == 0:
+            continue
+        n += x_valid.size
+        sum1 += x_valid.sum()
+        sum2 += (x_valid * x_valid).sum()
+        min_val = min(min_val, x_valid.min())
+        max_val = max(max_val, x_valid.max())
+
+    if n == 0:
+        raise ValueError(f"'{variable}' has no finite value after the operator.")
+    if n_new_nan:
+        logger.warning(
+            "%d values of '%s' are not finite after the operator and are excluded "
+            "from its statistics.",
+            n_new_nan,
+            variable,
+        )
+    mean = sum1 / n
+    var = (sum2 - n * mean**2) / max(n - 1, 1)
+    return {
+        "mean": float(mean),
+        "std": float(np.sqrt(max(var, 0.0))),
+        "min": float(min_val),
+        "max": float(max_val),
+    }
+
+
+def read_operator_statistics(
+    path: str, variable: str, operator_module: str, operator_name: str
+) -> dict[str, float]:
+    """
+    Compute the statistics of one variable after an operator, once per process.
+
+    Parameters
+    ----------
+    path : str
+        Path of the reference store (``normalizer.path_reference``).
+
+    variable : str
+        Variable name.
+
+    operator_module : str
+        Module holding the operator, e.g. ``deep4downscaling.utils.operators``.
+
+    operator_name : str
+        Name of the operator function, e.g. ``sqrt``.
+
+    Returns
+    -------
+    dict
+        ``{"mean": ..., "std": ..., "min": ..., "max": ...}`` in operator space.
+
+    Notes
+    -----
+    The result is cached, because the trainer and the training and validation
+    datasets resolve the same normalizer block.
+    """
+    return dict(
+        _cached_operator_statistics(
+            str(Path(path).resolve()), variable, operator_module, operator_name
+        )
+    )
+
+
+@functools.lru_cache(maxsize=None)
+def _cached_operator_statistics(
+    path: str, variable: str, operator_module: str, operator_name: str
+) -> dict[str, float]:
+    """Cached body of :func:`read_operator_statistics` (absolute ``path``)."""
+    operator = getattr(importlib.import_module(operator_module), operator_name)
+    logger.info(
+        "Computing %s-space statistics of '%s' from %s", operator_name, variable, path
+    )
+    stats = compute_statistics(open_zarr_store(path, fmt="auto"), variable, operator)
+    logger.info("Statistics of %s(%s): %s", operator_name, variable, stats)
+    return stats
+
+
 def create_data_array(group: zarr.Group, shape: tuple[int, int, int]) -> zarr.Array:
     """
     Create the empty ``data`` array of a d4d store.
@@ -719,9 +874,7 @@ def _variables_summary_lines(store: zarr.Group | AnemoiZarrStore) -> list[str]:
         unts = _display_units(units.get(var))
         vm = variables_metadata.get(var, {})
         ct = "yes" if vm.get("constant_in_time", False) else "no"
-        lines.append(
-            f"{var:22} | {stats} | {ct:>8} | {nf:>14} | {nd:>16} | {unts:>10}"
-        )
+        lines.append(f"{var:22} | {stats} | {ct:>8} | {nf:>14} | {nd:>16} | {unts:>10}")
     lines.append(_SEPARATOR)
     return lines
 

@@ -30,7 +30,11 @@ from deep4downscaling.utils.temporal import (
     load_dates,
 )
 from deep4downscaling.utils.trans import from_pred_to_xarray
-from deep4downscaling.utils.zarr import open_zarr_store, read_statistics
+from deep4downscaling.utils.zarr import (
+    open_zarr_store,
+    read_operator_statistics,
+    read_statistics,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -827,9 +831,11 @@ class PyDataset(Dataset):
         ``InputNormalizer``.
 
         Reads the mean, std, min and max of each variable from the statistics
-        arrays of the reference store, records the operator of each variable
-        as ``stats_transform`` and resolves the normalization method of each
-        variable from its own entry or ``default``.
+        arrays of the reference store and resolves the normalization method of
+        each variable from its own entry or ``default``. For a variable with an
+        operator, the statistics are computed from the data of the reference
+        store after applying the operator (see
+        ``deep4downscaling.utils.zarr.read_operator_statistics``).
 
         Parameters
         ----------
@@ -854,15 +860,15 @@ class PyDataset(Dataset):
         -------
         dict or None
             ``{"dataset": path_reference, "kwargs": {var: {"mean", "std",
-            "min", "max", "stats_transform"}}, "normalizer_func_per_variable":
-            {var: method}}``, or None when ``normalizer_info_recipe`` is None.
+            "min", "max", "stats_transform", "stats_space"}},
+            "normalizer_func_per_variable": {var: method}}``, or None when
+            ``normalizer_info_recipe`` is None. ``stats_space`` is the operator
+            the statistics were computed with (None for raw statistics).
+            ``stats_transform`` is always None here; it is kept for checkpoints
+            written before the statistics were computed in operator space.
 
         Notes
         -----
-        ``stats_transform`` lets the ``minmax_neg1_1`` branch of
-        ``InputNormalizer`` map the operator-space min/max (not the raw-space
-        ones) to [-1, 1]. Without it, a channel with a monotone operator (e.g.
-        sqrt on pr or hurs) would be normalized with raw-space statistics.
         This helper is also used by the trainer and the downscaler.
         """
         if normalizer_info_recipe is None:
@@ -878,9 +884,20 @@ class PyDataset(Dataset):
         zarr_file = open_zarr_store(path_reference, fmt="auto")
         kwargs_per_var = {}
         for var in vars:
+            op_name = operator_func_per_variable.get(var)
+            if op_name is None:
+                stats = read_statistics(zarr_file, var)
+            else:
+                stats = read_operator_statistics(
+                    path_reference,
+                    var,
+                    operator_info.get("module", "deep4downscaling.utils.operators"),
+                    op_name,
+                )
             kwargs_per_var[var] = {
-                **read_statistics(zarr_file, var),
-                "stats_transform": operator_func_per_variable.get(var),
+                **stats,
+                "stats_transform": None,
+                "stats_space": op_name,
             }
 
         normalizer_func_per_variable = {
