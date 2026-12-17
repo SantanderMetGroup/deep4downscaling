@@ -158,9 +158,7 @@ class SongUNet(nn.Module):
                 f"cond_upsample must be 'fir' or 'nearest', got '{cond_upsample}'."
             )
         if spatial_pe_freqs < 0:
-            raise ValueError(
-                f"spatial_pe_freqs must be >= 0, got {spatial_pe_freqs}."
-            )
+            raise ValueError(f"spatial_pe_freqs must be >= 0, got {spatial_pe_freqs}.")
 
         act = nn.SiLU()
         emb_dim = nf * 4
@@ -183,7 +181,7 @@ class SongUNet(nn.Module):
         self.emb_dim = emb_dim
 
         # The spatial PE is a pure function of (H, W): it is built lazily on the
-        # first forward and cached, not stored in the state_dict.
+        # first forward and cached (eager mode only), not stored in the state_dict.
         self.spatial_pe_freqs = spatial_pe_freqs
         self.spatial_pe_channels = 4 * spatial_pe_freqs
         self._spatial_pe_cache = None
@@ -666,8 +664,16 @@ class SongUNet(nn.Module):
         -------
         torch.Tensor
             Positional embedding of shape (1, 4*K, H, W).
+
+        Notes
+        -----
+        Under ``torch.compile`` the cache is bypassed and the PE is built inside the
+        graph: with CUDA graphs (``mode="reduce-overhead"``) a cached tensor would
+        live in the graph's memory pool and be overwritten by the next replay.
         """
         H, W = target_hw
+        if torch.compiler.is_compiling():
+            return self._build_spatial_pe(H, W, device, dtype)
         cache = self._spatial_pe_cache
         if (
             cache is None
