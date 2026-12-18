@@ -26,7 +26,7 @@ the detail)::
             loss_components.png          # only for losses made of several terms
             evolution_<name>_<var>.png   # per-gridpoint min/mean/max so far
             group_<name>.png             # cross-variable panel (group: true)
-            map_<var>_<date>.png         # ground truth vs prediction
+            map_<date>.png               # ground truth vs prediction, all vars
         epoch_0010/
             ...
 
@@ -322,7 +322,15 @@ def tracker_epoch_logs(
         _plot_loss_components(loss_components, fig_dir)
     if metrics_info is not None:
         _metric_logs(
-            tgt, prd, tgt_model, prd_model, vars, metrics_info, tracker_dir, fig_dir, epoch
+            tgt,
+            prd,
+            tgt_model,
+            prd_model,
+            vars,
+            metrics_info,
+            tracker_dir,
+            fig_dir,
+            epoch,
         )
     if maps_info is not None:
         _map_logs(tgt, prd, vars, maps_info, fig_dir, epoch)
@@ -741,9 +749,7 @@ def _metric_logs(
     for var in vars:
         logged = []
         for entry in _resolve_metric_entries(metrics_info, var):
-            name, diagnostic, index, take_abs, space, group = _parse_metric_entry(
-                entry
-            )
+            name, diagnostic, index, take_abs, space, group = _parse_metric_entry(entry)
             fields = _select_space(
                 var, name, diagnostic, index, space, tgt, prd, tgt_model, prd_model
             )
@@ -836,16 +842,14 @@ def _select_space(
         return tgt, prd
     if index in _THRESHOLD_INDICES or diagnostic in _THRESHOLD_INDICES:
         logger.warning(
-            "[%s] metric %s uses a physical-threshold index in model "
-            "space; skipping.",
+            "[%s] metric %s uses a physical-threshold index in model space; skipping.",
             var,
             name,
         )
         return None
     if tgt_model is None or prd_model is None:
         logger.warning(
-            "[%s] metric %s requested model space but none is "
-            "available; skipping.",
+            "[%s] metric %s requested model space but none is available; skipping.",
             var,
             name,
         )
@@ -948,7 +952,8 @@ def _map_logs(
     epoch: int,
 ) -> None:
     """
-    Plot ground-truth vs. prediction maps for a few random validation dates.
+    Plot ground-truth vs. prediction maps for a few random validation dates,
+    one figure per date with one row per variable.
 
     The dates are drawn with a fixed seed so the *same* dates are reused every
     epoch, making snapshots directly comparable across training.
@@ -966,8 +971,9 @@ def _map_logs(
 
     maps_info : dict
         Map configuration: ``num_dates`` (default 3), ``seed`` (default 42),
-        ``diff`` (default True), ``cmap`` (default ``"YlGnBu"``) and
-        ``set_extent`` (default False).
+        ``diff`` (default True) and ``cmap`` (default ``"YlGnBu"``), either one
+        colormap name for all variables or a ``{variable: colormap}`` dict
+        (variables left out use ``"YlGnBu"``). ``set_extent`` is ignored.
 
     fig_dir : str
         Snapshot folder of the epoch.
@@ -975,37 +981,38 @@ def _map_logs(
     epoch : int
         Current epoch, shown in the figure title.
     """
-    from deep4downscaling.viz.spatial import plot_date_from_1D_spatial_field
+    from deep4downscaling.viz.spatial import plot_date_multivar_from_1D_spatial_field
 
     num_dates = maps_info.get("num_dates", 3)
     seed = maps_info.get("seed", 42)
     diff = maps_info.get("diff", True)
     cmap = maps_info.get("cmap", "YlGnBu")
-    set_extent = maps_info.get("set_extent", False)
+    if isinstance(cmap, dict):
+        cmaps = {var: cmap.get(var, "YlGnBu") for var in vars}
+    else:
+        cmaps = {var: cmap for var in vars}
 
-    for var in vars:
-        tgt_da, prd_da = tgt[var], prd[var]
-        times = np.asarray(tgt_da["time"].values)
-        n = min(num_dates, len(times))
-        rng = np.random.default_rng(seed)
-        # Target and prediction are aligned by position, so the time step is
-        # selected by index: their time coordinates may not match exactly.
-        time_indices = np.sort(rng.choice(len(times), size=n, replace=False))
-        for time_index in time_indices:
-            date_str = str(times[time_index])[:10]
-            fig = plot_date_from_1D_spatial_field(
-                data=[tgt_da, prd_da],
-                set_extent=set_extent,
-                time_index=int(time_index),
-                cmap=cmap,
-                titles=["Ground truth", "Prediction"],
-                suptitle=f"{var} — {date_str} (epoch {epoch})",
-                diff=diff,
-            )
-            fig.savefig(
-                os.path.join(fig_dir, f"map_{var}_{date_str}.png"),
-                bbox_inches="tight",
-                dpi=150,
-            )
-            plt.close(fig)
-        logger.info("[%s] Tracker maps logged: %d dates", var, n)
+    times = np.asarray(tgt[vars[0]]["time"].values)
+    n = min(num_dates, len(times))
+    rng = np.random.default_rng(seed)
+    # Target and prediction are aligned by position, so the time step is
+    # selected by index: their time coordinates may not match exactly.
+    time_indices = np.sort(rng.choice(len(times), size=n, replace=False))
+    for time_index in time_indices:
+        date_str = str(times[time_index])[:10]
+        fig = plot_date_multivar_from_1D_spatial_field(
+            target=tgt,
+            prediction=prd,
+            variables=list(vars),
+            time_index=int(time_index),
+            cmaps=cmaps,
+            suptitle=f"{date_str} (epoch {epoch})",
+            diff=diff,
+        )
+        fig.savefig(
+            os.path.join(fig_dir, f"map_{date_str}.png"),
+            bbox_inches="tight",
+            dpi=150,
+        )
+        plt.close(fig)
+    logger.info("Tracker maps logged: %d dates, %d variables", n, len(vars))

@@ -111,9 +111,19 @@ dropped.
 | --- | --- | --- |
 | `num_dates` | `3` | Number of validation dates plotted |
 | `seed` | `42` | Seed of the date selection; the same dates are used at every diagnostic epoch |
-| `diff` | `true` | Add a prediction minus ground truth panel |
-| `cmap` | `YlGnBu` | Matplotlib colormap |
-| `set_extent` | `false` | Passed to the map plotting function |
+| `diff` | `true` | Add a prediction minus ground truth panel (colour scale symmetric around 0) |
+| `cmap` | `YlGnBu` | Matplotlib colormap: one name for all variables, or a `{variable: colormap}` mapping (variables left out use `YlGnBu`) |
+| `set_extent` | `false` | Ignored |
+
+One figure is written per date, with one row per target variable. In each row, ground truth
+and prediction share one colour scale.
+
+```yaml
+  maps:
+    cmap:
+      pr: YlGnBu
+      tasmax: RdYlBu_r
+```
 
 ## Files written
 
@@ -126,7 +136,7 @@ outputs/tracker/
     loss_components.png          # terms of the loss up to this epoch (losses with terms only)
     evolution_<name>_<var>.png   # min-max line and mean marker per diagnostic epoch
     group_<name>.png             # combined panel of `group: true` entries
-    map_<var>_<YYYY-MM-DD>.png   # ground truth vs prediction (and difference)
+    map_<YYYY-MM-DD>.png         # ground truth vs prediction (and difference), one row per variable
   epoch_0020/
     ...
 ```
