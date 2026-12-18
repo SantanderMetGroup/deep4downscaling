@@ -16,6 +16,7 @@ from typing import Any
 
 __all__ = [
     "plot_date_from_1D_spatial_field",
+    "plot_date_multivar_from_1D_spatial_field",
     "plot_psd",
     "plot_psd_spatial",
     "plot_psd_temporal",
@@ -24,6 +25,7 @@ __all__ = [
 # Submodule that defines each public function.
 _SUBMODULES = {
     "plot_date_from_1D_spatial_field": "deep4downscaling.viz.spatial",
+    "plot_date_multivar_from_1D_spatial_field": "deep4downscaling.viz.spatial",
     "plot_psd": "deep4downscaling.viz.xyplots",
     "plot_psd_spatial": "deep4downscaling.viz.xyplots",
     "plot_psd_temporal": "deep4downscaling.viz.xyplots",

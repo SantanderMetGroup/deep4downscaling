@@ -5,6 +5,8 @@ Map plots of fields defined on a list of gridpoints (1D spatial dimension).
 
 The fields are drawn as coloured scatter points on cartopy maps, optionally with
 an extra panel that shows the difference between the second and the first field.
+``plot_date_multivar_from_1D_spatial_field`` puts several variables in one
+figure, one row each.
 
 Author: Jorge Baño-Medina
 """
@@ -32,7 +34,7 @@ def plot_date_from_1D_spatial_field(
     cmap: str = "YlGnBu",
     titles: list[str] | None = None,
     suptitle: str = "",
-    figsize: tuple[float, float] = (10, 8),
+    figsize: tuple[float, float] | None = None,
     cbar_label: str = "Value",
     diff: bool = False,
     vminDiff: float | None = None,
@@ -68,11 +70,12 @@ def plot_date_from_1D_spatial_field(
         By default None.
 
     vmin : float, optional
-        Lower limit of the colour scale of the fields. By default None
-        (matplotlib chooses it for each panel).
+        Lower limit of the colour scale of the fields. By default None, which
+        uses the minimum over all fields, so every panel shares one scale.
 
     vmax : float, optional
-        Upper limit of the colour scale of the fields. By default None.
+        Upper limit of the colour scale of the fields. By default None, which
+        uses the maximum over all fields.
 
     cmap : str, optional
         Colour map of the fields. By default ``"YlGnBu"``.
@@ -86,7 +89,8 @@ def plot_date_from_1D_spatial_field(
         (``YYYY-MM-DD``) when the fields have a ``time`` coordinate.
 
     figsize : tuple[float, float], optional
-        Size of the figure in inches. By default ``(10, 8)``.
+        Size of the figure in inches. By default None, which sizes it from the
+        lon/lat extent of the domain (about 5 inches wide per panel).
 
     cbar_label : str, optional
         Label of the shared colour bar. By default ``"Value"``.
@@ -97,11 +101,12 @@ def plot_date_from_1D_spatial_field(
 
     vminDiff : float, optional
         Lower limit of the colour scale of the difference panel. By default
-        None, which uses the 2nd percentile of the difference.
+        None: if ``vmaxDiff`` is also None the scale is symmetric around 0,
+        ``±max(|p2|, |p98|)`` of the difference; otherwise the 2nd percentile.
 
     vmaxDiff : float, optional
         Upper limit of the colour scale of the difference panel. By default
-        None, which uses the 98th percentile of the difference.
+        None (see ``vminDiff``); otherwise the 98th percentile.
 
     cmapDiff : str, optional
         Colour map of the difference panel. By default ``"RdBu_r"``.
@@ -115,20 +120,30 @@ def plot_date_from_1D_spatial_field(
     -----
     The panels are laid out in rows of at most three columns, plus one extra
     column when ``diff`` is True. The difference panel uses the coordinates of
-    the last field in ``data``.
+    the last field in ``data``. Points are drawn as squares sized to the mean
+    grid spacing, so neighbouring points touch without overlapping much.
     """
     proj = ccrs.PlateCarree()
     n = len(data)
     ncols = min(n, 3)
     nrows = math.ceil(n / 3)
     extra_cols = 1 if diff else 0
+    total_cols = ncols + extra_cols
 
+    lon_ref = np.asarray(data[0]["lon"].values)
+    lat_ref = np.asarray(data[0]["lat"].values)
+    if figsize is None:
+        figsize = _auto_figsize(lon_ref, lat_ref, nrows, total_cols)
+    marker_size = _marker_size(lon_ref, lat_ref, figsize[0] / total_cols)
+
+    # Constrained layout packs maps, colour bars and title without empty gaps
     fig, axes = plt.subplots(
         nrows=nrows,
-        ncols=ncols + extra_cols,
+        ncols=total_cols,
         figsize=figsize,
         subplot_kw={"projection": proj},
         squeeze=False,
+        layout="constrained",
     )
     axes = axes.flatten()
 
@@ -137,53 +152,260 @@ def plot_date_from_1D_spatial_field(
     # The date of the plotted time step is the title unless the user gave one
     main_title = suptitle
 
-    selected_fields = []
-    for i, da in enumerate(data):
+    selected = []
+    for da in data:
         da_sel, t_str = _select_time(da, target_time, time_index)
         if t_str is not None and main_title == "":
             main_title = t_str
+        selected.append(da_sel)
+    selected_fields = [da_sel.values for da_sel in selected]
 
-        lat = da_sel["lat"].values
-        lon = da_sel["lon"].values
-        vals = da_sel.values
-        selected_fields.append(vals)
+    # One colour scale for all fields, so the shared colour bar is valid
+    vmin, vmax = _shared_limits(selected_fields, vmin, vmax)
 
+    for i, (da_sel, vals) in enumerate(zip(selected, selected_fields)):
         _draw_points_panel(
             ax=axes[i],
-            lon=lon,
-            lat=lat,
+            lon=da_sel["lon"].values,
+            lat=da_sel["lat"].values,
             values=vals,
             cmap=cmap,
             vmin=vmin,
             vmax=vmax,
-            title=titles[i] if titles is not None else f"Field {i+1}",
+            title=titles[i] if titles is not None else f"Field {i + 1}",
+            marker_size=marker_size,
         )
 
     cbar = fig.colorbar(
         axes[0].collections[0],
         ax=axes[:n],
         orientation="horizontal",
-        fraction=0.03,
-        pad=0.04,
+        shrink=0.8,
+        aspect=40,
     )
     cbar.set_label(cbar_label)
 
     if diff:
+        diff_title = (
+            f"{titles[1]} − {titles[0]}"
+            if titles is not None and len(titles) >= 2
+            else "Field 2 − Field 1"
+        )
         _draw_difference_panel(
             fig=fig,
             ax=axes[n],
             n_fields=n,
             selected_fields=selected_fields,
-            lon=da_sel["lon"].values,
-            lat=da_sel["lat"].values,
+            lon=selected[-1]["lon"].values,
+            lat=selected[-1]["lat"].values,
             vmin=vminDiff,
             vmax=vmaxDiff,
             cmap=cmapDiff,
+            marker_size=marker_size,
+            title=diff_title,
         )
 
     fig.suptitle(main_title, fontsize=15)
 
     return fig
+
+
+def plot_date_multivar_from_1D_spatial_field(
+    target: xr.Dataset,
+    prediction: xr.Dataset,
+    variables: list[str],
+    date: str | np.datetime64 | None = None,
+    time_index: int | None = None,
+    cmaps: dict[str, str] | None = None,
+    titles: tuple[str, str] = ("Ground truth", "Prediction"),
+    suptitle: str = "",
+    diff: bool = True,
+    cmap_diff: str = "RdBu_r",
+    figsize: tuple[float, float] | None = None,
+) -> Figure:
+    """
+    Plot target and prediction of several variables for one date, one row per
+    variable, optionally with a third column showing their difference.
+
+    In each row, target and prediction share one colour scale (min and max of
+    both fields) and the difference scale is symmetric around 0. Each panel is
+    annotated with the spatial mean of the field shown.
+
+    Parameters
+    ----------
+    target : xr.Dataset
+        Ground-truth fields. Each variable has dimensions ``('time', 'point')``
+        (or only ``'point'``) and the coordinates ``lat`` and ``lon``.
+
+    prediction : xr.Dataset
+        Predicted fields, with the same layout as ``target``.
+
+    variables : list[str]
+        Variables to plot, one row each, in this order.
+
+    date : str or np.datetime64, optional
+        Date to plot, selected with ``.sel(time=date)``. Takes precedence over
+        ``time_index``. By default None.
+
+    time_index : int, optional
+        Index of the time step to plot when ``date`` is not given. If neither
+        is given, the first time step is plotted. By default None.
+
+    cmaps : dict[str, str], optional
+        Colour map of each variable. Variables not in the dict use
+        ``"YlGnBu"``. By default None.
+
+    titles : tuple[str, str], optional
+        Column titles of target and prediction. By default
+        ``("Ground truth", "Prediction")``.
+
+    suptitle : str, optional
+        Title of the figure. By default ``""``, which uses the plotted date
+        (``YYYY-MM-DD``) when the fields have a ``time`` coordinate.
+
+    diff : bool, optional
+        If True, add a column with ``prediction - target``. By default True.
+
+    cmap_diff : str, optional
+        Colour map of the difference column. By default ``"RdBu_r"``.
+
+    figsize : tuple[float, float], optional
+        Size of the figure in inches. By default None, which sizes it from the
+        lon/lat extent of the domain (about 5 inches wide per panel).
+
+    Returns
+    -------
+    matplotlib.figure.Figure
+        The figure with the maps.
+
+    Notes
+    -----
+    Colour bar labels use the ``units`` attribute of the target variable when
+    present. The difference uses the coordinates of the prediction.
+    """
+    cmaps = cmaps or {}
+    nrows = len(variables)
+    ncols = 3 if diff else 2
+    cbar_width_in = 1.5  # room for the vertical colour bars
+
+    lon_ref = np.asarray(target[variables[0]]["lon"].values)
+    lat_ref = np.asarray(target[variables[0]]["lat"].values)
+    if figsize is None:
+        width, height = _auto_figsize(lon_ref, lat_ref, nrows, ncols)
+        figsize = (width + cbar_width_in, height - 0.5)
+    marker_size = _marker_size(lon_ref, lat_ref, (figsize[0] - cbar_width_in) / ncols)
+
+    fig, axes = plt.subplots(
+        nrows=nrows,
+        ncols=ncols,
+        figsize=figsize,
+        subplot_kw={"projection": ccrs.PlateCarree()},
+        squeeze=False,
+        layout="constrained",
+    )
+
+    target_time = np.datetime64(date) if date is not None else None
+    main_title = suptitle
+
+    for row, var in enumerate(variables):
+        tgt_sel, t_str = _select_time(target[var], target_time, time_index)
+        prd_sel, _ = _select_time(prediction[var], target_time, time_index)
+        if t_str is not None and main_title == "":
+            main_title = t_str
+        fields = [tgt_sel.values, prd_sel.values]
+        vmin, vmax = _shared_limits(fields, None, None)
+        units = target[var].attrs.get("units")
+        label = f"{var} ({units})" if units else var
+
+        for col, (da_sel, vals) in enumerate(zip([tgt_sel, prd_sel], fields)):
+            scatter = _draw_points_panel(
+                ax=axes[row, col],
+                lon=da_sel["lon"].values,
+                lat=da_sel["lat"].values,
+                values=vals,
+                cmap=cmaps.get(var, "YlGnBu"),
+                vmin=vmin,
+                vmax=vmax,
+                title=f"{var} — {titles[col]}",
+                marker_size=marker_size,
+            )
+        cbar = fig.colorbar(scatter, ax=axes[row, :2], shrink=0.9, aspect=25)
+        cbar.set_label(label)
+
+        if diff:
+            _draw_difference_panel(
+                fig=fig,
+                ax=axes[row, 2],
+                n_fields=2,
+                selected_fields=fields,
+                lon=prd_sel["lon"].values,
+                lat=prd_sel["lat"].values,
+                vmin=None,
+                vmax=None,
+                cmap=cmap_diff,
+                marker_size=marker_size,
+                title=f"{var} — {titles[1]} − {titles[0]}",
+                cbar_orientation="vertical",
+                cbar_label=f"Difference ({units})" if units else "Difference",
+            )
+
+    fig.suptitle(main_title, fontsize=15)
+
+    return fig
+
+
+def _shared_limits(
+    fields: list[np.ndarray], vmin: float | None, vmax: float | None
+) -> tuple[float | None, float | None]:
+    """
+    Fill missing colour limits with the min/max over all fields (NaN ignored).
+    """
+    finite = [f[np.isfinite(f)] for f in fields]
+    finite = [f for f in finite if f.size > 0]
+    if not finite:
+        return vmin, vmax
+    if vmin is None:
+        vmin = float(min(f.min() for f in finite))
+    if vmax is None:
+        vmax = float(max(f.max() for f in finite))
+    return vmin, vmax
+
+
+def _auto_figsize(
+    lon: np.ndarray,
+    lat: np.ndarray,
+    nrows: int,
+    ncols: int,
+    panel_width_in: float = 5.0,
+) -> tuple[float, float]:
+    """
+    Figure size (inches) whose panels follow the lon/lat aspect of the domain,
+    plus room for the titles and colour bars.
+    """
+    lon_range = np.nanmax(lon) - np.nanmin(lon)
+    lat_range = np.nanmax(lat) - np.nanmin(lat)
+    aspect = lat_range / lon_range if lon_range > 0 else 1.0
+    panel_height_in = panel_width_in * float(np.clip(aspect, 0.3, 2.0))
+    return (ncols * panel_width_in, nrows * panel_height_in + 1.3)
+
+
+def _marker_size(lon: np.ndarray, lat: np.ndarray, panel_width_in: float) -> float:
+    """
+    Scatter marker area (points^2) for squares about one grid spacing wide.
+
+    The spacing is estimated from the lon/lat bounding box and the number of
+    points, so it is approximate for rotated or irregular grids.
+    """
+    valid = np.isfinite(lon) & np.isfinite(lat)
+    n_points = max(int(valid.sum()), 1)
+    lon_range = np.ptp(lon[valid]) if n_points > 1 else 1.0
+    lat_range = np.ptp(lat[valid]) if n_points > 1 else 1.0
+    if lon_range <= 0 or lat_range <= 0:
+        return 12.0
+    spacing_deg = np.sqrt(lon_range * lat_range / n_points)
+    side_pt = spacing_deg / lon_range * panel_width_in * 72
+    # Slightly larger than the spacing to avoid white seams between squares
+    return float((1.1 * side_pt) ** 2)
 
 
 def _select_time(
@@ -241,6 +463,7 @@ def _draw_points_panel(
     vmin: float | None,
     vmax: float | None,
     title: str,
+    marker_size: float = 12.0,
 ) -> PathCollection:
     """
     Draw a field as coloured points on a map panel, with coastlines, borders,
@@ -272,6 +495,9 @@ def _draw_points_panel(
     title : str
         Title of the panel.
 
+    marker_size : float, optional
+        Area of the square markers in points^2. By default 12.
+
     Returns
     -------
     matplotlib.collections.PathCollection
@@ -284,7 +510,9 @@ def _draw_points_panel(
         cmap=cmap,
         vmin=vmin,
         vmax=vmax,
-        s=12,
+        s=marker_size,
+        marker="s",
+        linewidths=0,
         transform=ccrs.PlateCarree(),
     )
 
@@ -315,6 +543,10 @@ def _draw_difference_panel(
     vmin: float | None,
     vmax: float | None,
     cmap: str,
+    marker_size: float = 12.0,
+    title: str = "Field 2 − Field 1",
+    cbar_orientation: str = "horizontal",
+    cbar_label: str = "Difference",
 ) -> None:
     """
     Draw the difference between the second and the first field, with its own
@@ -341,15 +573,28 @@ def _draw_difference_panel(
         Latitudes of the points.
 
     vmin : float or None
-        Lower limit of the colour scale. If None, the 2nd percentile of the
-        difference is used.
+        Lower limit of the colour scale. If both limits are None, the scale is
+        symmetric around 0, ``±max(|p2|, |p98|)`` of the difference; if only
+        this one is None, the 2nd percentile is used.
 
     vmax : float or None
-        Upper limit of the colour scale. If None, the 98th percentile of the
-        difference is used.
+        Upper limit of the colour scale. If only this one is None, the 98th
+        percentile of the difference is used.
 
     cmap : str
         Colour map.
+
+    marker_size : float, optional
+        Area of the square markers in points^2. By default 12.
+
+    title : str, optional
+        Title of the panel. By default ``"Field 2 − Field 1"``.
+
+    cbar_orientation : str, optional
+        Orientation of the colour bar. By default ``"horizontal"``.
+
+    cbar_label : str, optional
+        Label of the colour bar. By default ``"Difference"``.
 
     Returns
     -------
@@ -366,6 +611,10 @@ def _draw_difference_panel(
     vals_ref = selected_fields[0]
     vals_diff = selected_fields[1] - vals_ref
 
+    if vmin is None and vmax is None:
+        # Symmetric scale so that 0 is always the neutral colour
+        lim = float(np.nanmax(np.abs(np.nanpercentile(vals_diff, [2, 98]))))
+        vmin, vmax = -lim, lim
     if vmin is None:
         vmin = np.nanpercentile(vals_diff, 2)
     if vmax is None:
@@ -379,10 +628,12 @@ def _draw_difference_panel(
         cmap=cmap,
         vmin=vmin,
         vmax=vmax,
-        title="Difference: Field 2 - Field 1",
+        title=title,
+        marker_size=marker_size,
     )
 
+    shrink = 0.8 if cbar_orientation == "horizontal" else 0.9
     cbar = fig.colorbar(
-        scatter, ax=ax, fraction=0.03, pad=0.04, orientation="horizontal"
+        scatter, ax=ax, orientation=cbar_orientation, shrink=shrink, aspect=20
     )
-    cbar.set_label("Difference")
+    cbar.set_label(cbar_label)

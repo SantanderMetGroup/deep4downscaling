@@ -8,6 +8,7 @@ Author: Jorge Baño-Medina
 """
 
 import logging
+from importlib.metadata import PackageNotFoundError, version
 
 from . import cli as cli, core as core, deep as deep, utils as utils, viz as viz
 from .core import (
@@ -18,7 +19,10 @@ from .core import (
 )
 from .deep import models as models
 
-__version__ = "0.0.1"
+try:
+    __version__ = version("deep4downscaling")
+except PackageNotFoundError:
+    __version__ = "0+unknown"
 
 # The library never configures logging; applications call utils.log.setup_logging.
 logging.getLogger(__name__).addHandler(logging.NullHandler())

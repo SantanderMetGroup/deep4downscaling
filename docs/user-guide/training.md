@@ -154,7 +154,8 @@ dataset uses it.
 
 Normalizers are applied on the device, after the operators, by
 `deep4downscaling.deep.preprocessing.InputNormalizer`. The statistics are read from the
-store given in `path_reference`; the method is taken from the variable's own entry or from
+store given in `path_reference` (a data store written by `d4d-create`, only that store, not
+every store in `paths`); the method is taken from the variable's own entry or from
 `default`. A variable without a method is not normalized. An optional `fill_nan` replaces
 the NaNs of the inputs after the normalization (see
 [Missing values in the inputs](#missing-values-in-the-inputs)).
@@ -174,9 +175,9 @@ normalizer:
 | `max` | `x / max` | positive variables |
 | `minmax_neg1_1` | `2 * (x - min) / (max - min) - 1` | diffusion targets (CPMGEM) |
 
-With an operator, `minmax_neg1_1` applies the operator to `min` and `max` first, so the
-transformed data fall in `[-1, 1]`. `mean_std` and `std` use the raw statistics and log a
-warning when combined with an operator.
+For a variable with an [operator](#operators), the statistics are computed at training start
+from the data of `path_reference` after applying the operator (for example mean and std of
+`sqrt(pr)`, not of `pr`), so every method normalizes the transformed data.
 
 The resolved normalizers (statistics, methods and `fill_nan`) are stored in the checkpoint,
 so inference does not need the reference store.
