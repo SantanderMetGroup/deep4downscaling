@@ -40,11 +40,9 @@ Explainability:
 - No mask is given: the gridpoints without data come from the template or from the checkpoint, and `target_region` selects a part of the domain.
 - `compute_ism` (the saliency maps of one gridpoint) is `method: gradient` with a `point` `target_region`. It writes the signed gradient and its relative view `saliency_percent`; the noise filter of v1 is not applied.
 
-Normalization with operators:
+Normalization:
 
-- For a variable with an `operator` (for example `pr: sqrt`), the normalizer statistics are computed from the data of `path_reference` after applying the operator. Before, `mean_std` and `std` used the raw statistics (with a warning) and `minmax_neg1_1` applied the operator to the raw `min` and `max`, which gives the same result as now.
-- `path_reference` must be a data store: stores holding only statistics (computed with an external script) raise an error.
-- Checkpoints trained before this change keep their raw statistics and give the same predictions; retrain to use the operator-space statistics.
+- The statistics of the normalizers are read from the store given in `normalizer.path_reference`. For a variable with an `operator` (for example `pr: sqrt`), they are computed from the data of that store after applying the operator, so `path_reference` must be a data store: stores holding only statistics (computed with an external script) raise an error. See [Normalizers](user-guide/training.md#normalizers).
 
 Notebooks:
 

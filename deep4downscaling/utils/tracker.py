@@ -34,7 +34,7 @@ Only three scalars per epoch per metric are persisted (min/mean/max), never
 the gridpoint fields, so the on-disk footprint stays bounded; each logged
 epoch is drawn as a vertical min->max line with a marker at the spatial mean.
 
-Author: Jorge Baño-Medina
+Authors: Jorge Baño-Medina, Jesús Casado
 """
 
 import csv
@@ -301,8 +301,9 @@ def tracker_epoch_logs(
         ``_parse_metric_entry``). If not provided, no metric is logged.
 
     maps_info : dict, optional
-        Map configuration (``num_dates``, ``seed``, ``diff``, ``cmap``,
-        ``set_extent``). If not provided, no map is drawn.
+        Map configuration (``num_dates``, ``seed``, ``diff``, ``cmap``; a
+        ``set_extent`` key is accepted and ignored). If not provided, no map
+        is drawn.
 
     tgt_model : xr.Dataset, optional
         Target fields in the model's normalized [-1,1] space, used by metrics

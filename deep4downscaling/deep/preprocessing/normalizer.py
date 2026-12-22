@@ -14,7 +14,7 @@ side. The statistics of a variable with an operator are computed in operator
 space when the normalizer block is resolved; the ``stats_transform`` entry is
 only set by checkpoints written before that, which held raw statistics.
 
-Author: Jorge Baño-Medina
+Authors: Jorge Baño-Medina, Jesús Casado
 """
 
 import importlib

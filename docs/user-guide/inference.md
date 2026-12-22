@@ -81,6 +81,14 @@ written at 12:00).
 | `amp_dtype` | none | Autocast dtype on CUDA: `bfloat16`/`bf16`, `float16`/`fp16`/`half`, `float32` or none |
 | `compile` | `false` | Wrap the model in `torch.compile(dynamic=True, mode="reduce-overhead")` |
 
+!!! warning "Compiling ResDiff for inference"
+    On some systems, inference of a ResDiff model with `compile: true` stops while the model
+    is being compiled, with an error such as
+    `InductorError: ImportError: ... version 'GLIBCXX_3.4.32' not found` (or `GLIBC_2.38`).
+    The C++ kernels that `torch.compile` builds cannot be loaded there. If this happens, set
+    `compile: false` in `inference_params`: inference is slower, and the predictions are the
+    same up to floating-point rounding.
+
 ## Output
 
 ### Single file

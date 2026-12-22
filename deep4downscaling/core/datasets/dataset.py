@@ -30,6 +30,7 @@ from deep4downscaling.utils.zarr import (
     FORMAT_VERSION,
     MISSING_UNITS,
     STATISTICS,
+    _statistics_from_sums,
     create_data_array,
     write_array,
 )
@@ -207,10 +208,7 @@ class DatasetWriter(Dataset):
             n += valid.sum(axis=1)
             min_vals = np.minimum(min_vals, np.where(nan_mask, np.inf, x).min(axis=1))
             max_vals = np.maximum(max_vals, np.where(nan_mask, -np.inf, x).max(axis=1))
-        n_safe = np.maximum(n, 1)
-        mean = sum1 / n_safe
-        var = (sum2 - n * mean**2) / np.maximum(n - 1, 1)
-        std = np.sqrt(np.maximum(var, 0.0))
+        mean, std = _statistics_from_sums(n, sum1, sum2)
         return mean, std, min_vals.astype(np.float64), max_vals.astype(np.float64)
 
     def count_nans(self, zarr_group: zarr.Group) -> tuple[dict, dict]:

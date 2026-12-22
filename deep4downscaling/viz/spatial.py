@@ -8,7 +8,7 @@ an extra panel that shows the difference between the second and the first field.
 ``plot_date_multivar_from_1D_spatial_field`` puts several variables in one
 figure, one row each.
 
-Author: Jorge Baño-Medina
+Authors: Jorge Baño-Medina, Jesús Casado
 """
 
 import math
@@ -358,7 +358,28 @@ def _shared_limits(
     fields: list[np.ndarray], vmin: float | None, vmax: float | None
 ) -> tuple[float | None, float | None]:
     """
-    Fill missing colour limits with the min/max over all fields (NaN ignored).
+    Fill missing colour limits with the minimum and maximum over all fields.
+
+    Parameters
+    ----------
+    fields : list[np.ndarray]
+        Fields that share the colour scale. NaN and infinite values are
+        ignored.
+
+    vmin : float | None
+        Lower limit given by the user, or None to take the minimum.
+
+    vmax : float | None
+        Upper limit given by the user, or None to take the maximum.
+
+    Returns
+    -------
+    float | None
+        Lower colour limit.
+
+    float | None
+        Upper colour limit. Both are returned unchanged when no field has a
+        finite value.
     """
     finite = [f[np.isfinite(f)] for f in fields]
     finite = [f for f in finite if f.size > 0]
@@ -379,8 +400,35 @@ def _auto_figsize(
     panel_width_in: float = 5.0,
 ) -> tuple[float, float]:
     """
-    Figure size (inches) whose panels follow the lon/lat aspect of the domain,
-    plus room for the titles and colour bars.
+    Compute a figure size whose panels follow the lon/lat aspect of the domain.
+
+    Parameters
+    ----------
+    lon : np.ndarray
+        Longitudes of the gridpoints.
+
+    lat : np.ndarray
+        Latitudes of the gridpoints.
+
+    nrows : int
+        Number of panel rows.
+
+    ncols : int
+        Number of panel columns.
+
+    panel_width_in : float, optional
+        Width of one panel in inches. By default 5.0.
+
+    Returns
+    -------
+    tuple[float, float]
+        Figure width and height in inches. The height includes room for the
+        titles and colour bars.
+
+    Notes
+    -----
+    The aspect ratio of a panel is clipped to [0.3, 2.0], so very elongated
+    domains still give readable panels.
     """
     lon_range = np.nanmax(lon) - np.nanmin(lon)
     lat_range = np.nanmax(lat) - np.nanmin(lat)
@@ -391,8 +439,27 @@ def _auto_figsize(
 
 def _marker_size(lon: np.ndarray, lat: np.ndarray, panel_width_in: float) -> float:
     """
-    Scatter marker area (points^2) for squares about one grid spacing wide.
+    Compute the scatter marker area for squares about one grid spacing wide.
 
+    Parameters
+    ----------
+    lon : np.ndarray
+        Longitudes of the gridpoints.
+
+    lat : np.ndarray
+        Latitudes of the gridpoints.
+
+    panel_width_in : float
+        Width of the panel in inches.
+
+    Returns
+    -------
+    float
+        Marker area in points^2, as expected by ``Axes.scatter``. 12.0 when
+        the points do not span an area.
+
+    Notes
+    -----
     The spacing is estimated from the lon/lat bounding box and the number of
     points, so it is approximate for rotated or irregular grids.
     """

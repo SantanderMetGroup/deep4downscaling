@@ -154,8 +154,8 @@ dataset uses it.
 
 Normalizers are applied on the device, after the operators, by
 `deep4downscaling.deep.preprocessing.InputNormalizer`. The statistics are read from the
-store given in `path_reference` (a data store written by `d4d-create`, only that store, not
-every store in `paths`); the method is taken from the variable's own entry or from
+store given in `path_reference` (a data store written by `d4d-create` or anemoi-datasets,
+only that store, not every store in `paths`); the method is taken from the variable's own entry or from
 `default`. A variable without a method is not normalized. An optional `fill_nan` replaces
 the NaNs of the inputs after the normalization (see
 [Missing values in the inputs](#missing-values-in-the-inputs)).
@@ -177,7 +177,13 @@ normalizer:
 
 For a variable with an [operator](#operators), the statistics are computed at training start
 from the data of `path_reference` after applying the operator (for example mean and std of
-`sqrt(pr)`, not of `pr`), so every method normalizes the transformed data.
+`sqrt(pr)`, not of `pr`), so every method normalizes the transformed data. Values that the
+operator turns into NaN (for example `sqrt` of a negative value) and the `missing_dates` of
+anemoi stores are left out, and `path_reference` must hold the data, not only its statistics.
+Checkpoints written by earlier versions of the library keep the raw statistics they were
+trained with, so they still give the same predictions: `minmax_neg1_1` is unchanged, while
+`mean_std` and `std` logged a warning and normalized the transformed data with raw
+statistics. Retrain them to use the statistics of the transformed data.
 
 The resolved normalizers (statistics, methods and `fill_nan`) are stored in the checkpoint,
 so inference does not need the reference store.

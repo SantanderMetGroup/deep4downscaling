@@ -33,7 +33,7 @@ Architecture features (Song et al. 2021, Addison et al. 2024):
 - Progressive input (an input pyramid mixed in at each encoder level).
 - Near-zero-initialised output convolutions.
 
-Author: Jorge Baño-Medina
+Authors: Jorge Baño-Medina, Jesús Casado
 """
 
 from __future__ import annotations
@@ -181,7 +181,7 @@ class SongUNet(nn.Module):
         self.emb_dim = emb_dim
 
         # The spatial PE is a pure function of (H, W): it is built lazily on the
-        # first forward and cached (eager mode only), not stored in the state_dict.
+        # first forward and cached outside torch.compile, not stored in the state_dict.
         self.spatial_pe_freqs = spatial_pe_freqs
         self.spatial_pe_channels = 4 * spatial_pe_freqs
         self._spatial_pe_cache = None
@@ -564,7 +564,10 @@ class SongUNet(nn.Module):
             raise ValueError("cond_high was passed but cond_high_channels = 0.")
 
         if self.spatial_pe_freqs > 0:
-            parts.append(self._select_spatial_pe(x, pos_embd))
+            # Assigned before the append: under torch.compile the PE call is a graph
+            # break, and an append pending across it makes every call recompile.
+            pe = self._select_spatial_pe(x, pos_embd)
+            parts.append(pe)
         elif pos_embd is not None:
             raise ValueError("pos_embd was passed but spatial_pe_freqs = 0.")
 
@@ -642,6 +645,7 @@ class SongUNet(nn.Module):
         """
         return build_spatial_pe(H, W, self.spatial_pe_freqs, device, dtype)
 
+    @torch.compiler.disable
     def _get_spatial_pe(
         self, target_hw: tuple[int, int], device: torch.device, dtype: torch.dtype
     ) -> torch.Tensor:
@@ -667,13 +671,15 @@ class SongUNet(nn.Module):
 
         Notes
         -----
-        Under ``torch.compile`` the cache is bypassed and the PE is built inside the
-        graph: with CUDA graphs (``mode="reduce-overhead"``) a cached tensor would
-        live in the graph's memory pool and be overwritten by the next replay.
+        This method always runs eagerly, also inside a model compiled with
+        ``torch.compile``. The PE is then built and cached outside the compiled
+        graph, so with CUDA graphs (``mode="reduce-overhead"``) the cache does not
+        live in the graph's memory pool, where the next replay would overwrite
+        it; the compiled graph receives it as an input. Building it inside the
+        graph would also need CPU kernels for the grid sizes, which do not load
+        on every system.
         """
         H, W = target_hw
-        if torch.compiler.is_compiling():
-            return self._build_spatial_pe(H, W, device, dtype)
         cache = self._spatial_pe_cache
         if (
             cache is None

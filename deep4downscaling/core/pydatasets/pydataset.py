@@ -9,7 +9,7 @@ in time (with optional lagged predictors), applies the per-channel operators and
 returns one (x, y, f) sample per target date. Normalization is normally applied
 by the trainer on the GPU; it is applied here only for multi-source runs.
 
-Author: Jorge Baño-Medina
+Authors: Jorge Baño-Medina, Jesús Casado
 """
 
 import logging
@@ -471,8 +471,9 @@ class PyDataset(Dataset):
         Notes
         -----
         Normalization is not applied here. Operators are applied per sample on
-        the CPU because they are non-linear and per channel; their effect on
-        the statistics reaches the GPU normalizer through ``stats_transform``.
+        the CPU because they are non-linear and per channel; the GPU normalizer
+        uses statistics computed after the same operators (see
+        ``_resolve_normalizer_info``).
         """
         x = read_sample(
             date,

@@ -18,7 +18,7 @@ statistic names (:data:`STATISTICS`), the units of a variable without units
 (:data:`MISSING_UNITS`), the layout version (:data:`FORMAT_VERSION`) and the
 array helpers :func:`create_data_array` and :func:`write_array`.
 
-Author: Jorge Baño-Medina
+Authors: Jorge Baño-Medina, Jesús Casado
 """
 
 import functools
@@ -439,10 +439,8 @@ def count_nans(store: zarr.Group | AnemoiZarrStore) -> tuple[np.ndarray, np.ndar
     so memory stays at a few (C, G) arrays, but the whole store is read.
     """
     data = store["data"]
-    num_steps, num_channels, num_gridpoints = data.shape
-    missing = set(store.attrs.get("missing_dates", ()))
-    days = store["dates"][:].astype("datetime64[D]").astype(str)
-    steps = [t for t in range(num_steps) if days[t] not in missing]
+    _, num_channels, num_gridpoints = data.shape
+    steps = np.flatnonzero(_valid_time_steps(store))
 
     nan_count = np.zeros((num_channels, num_gridpoints), dtype=np.int64)
     for t in steps:
@@ -527,17 +525,19 @@ def compute_statistics(
     Same definition as the statistics written by ``d4d-create``: NaN-aware,
     accumulated in float64, Bessel-corrected standard deviation. NaNs created
     by the operator (e.g. ``sqrt`` of negative values) are excluded and logged
-    as a warning.
+    as a warning. The time steps listed in the ``missing_dates`` attribute are
+    skipped, as during training.
     """
     if "data" not in store:
         raise ValueError(
             f"Cannot compute the statistics of '{variable}' after an operator: the "
             "reference store has no 'data' array. `normalizer.path_reference` "
-            "must be a d4d data store (stats-only stores are not supported)."
+            "must be a data store (statistics-only stores are not supported)."
         )
     idx = store.attrs["variables"][variable]
     data = store["data"]
     n_steps = data.shape[0]
+    valid_steps = _valid_time_steps(store)
 
     n = 0
     n_new_nan = 0
@@ -547,6 +547,7 @@ def compute_statistics(
     max_val = -np.inf
     for t0 in range(0, n_steps, block_size):
         raw = np.asarray(data[t0 : t0 + block_size, idx, :], dtype=np.float64)  # (T, G)
+        raw = raw[valid_steps[t0 : t0 + block_size]]
         with np.errstate(invalid="ignore", divide="ignore"):
             x = operator(raw)
         valid = np.isfinite(x)
@@ -569,11 +570,10 @@ def compute_statistics(
             n_new_nan,
             variable,
         )
-    mean = sum1 / n
-    var = (sum2 - n * mean**2) / max(n - 1, 1)
+    mean, std = _statistics_from_sums(n, sum1, sum2)
     return {
         "mean": float(mean),
-        "std": float(np.sqrt(max(var, 0.0))),
+        "std": float(std),
         "min": float(min_val),
         "max": float(max_val),
     }
@@ -614,20 +614,6 @@ def read_operator_statistics(
             str(Path(path).resolve()), variable, operator_module, operator_name
         )
     )
-
-
-@functools.lru_cache(maxsize=None)
-def _cached_operator_statistics(
-    path: str, variable: str, operator_module: str, operator_name: str
-) -> dict[str, float]:
-    """Cached body of :func:`read_operator_statistics` (absolute ``path``)."""
-    operator = getattr(importlib.import_module(operator_module), operator_name)
-    logger.info(
-        "Computing %s-space statistics of '%s' from %s", operator_name, variable, path
-    )
-    stats = compute_statistics(open_zarr_store(path, fmt="auto"), variable, operator)
-    logger.info("Statistics of %s(%s): %s", operator_name, variable, stats)
-    return stats
 
 
 def create_data_array(group: zarr.Group, shape: tuple[int, int, int]) -> zarr.Array:
@@ -695,6 +681,113 @@ def write_array(
         compressor=_COMPRESSOR,
     )
     array.attrs[_DIMENSIONS_ATTR] = [dimension_name]
+
+
+@functools.lru_cache(maxsize=None)
+def _cached_operator_statistics(
+    path: str, variable: str, operator_module: str, operator_name: str
+) -> dict[str, float]:
+    """
+    Compute the statistics of one variable after an operator, cached by
+    ``functools.lru_cache``.
+
+    Parameters
+    ----------
+    path : str
+        Absolute path of the reference store, so that two spellings of the same
+        path share one cache entry.
+
+    variable : str
+        Variable name.
+
+    operator_module : str
+        Module holding the operator.
+
+    operator_name : str
+        Name of the operator function.
+
+    Returns
+    -------
+    dict
+        ``{"mean": ..., "std": ..., "min": ..., "max": ...}`` in operator space.
+        The cached dict is shared between calls: :func:`read_operator_statistics`
+        returns a copy.
+    """
+    operator = getattr(importlib.import_module(operator_module), operator_name)
+    logger.info(
+        "Computing %s-space statistics of '%s' from %s", operator_name, variable, path
+    )
+    stats = compute_statistics(open_zarr_store(path, fmt="auto"), variable, operator)
+    logger.info("Statistics of %s(%s): %s", operator_name, variable, stats)
+    return stats
+
+
+def _valid_time_steps(store: zarr.Group | AnemoiZarrStore) -> np.ndarray:
+    """
+    Mask of the time steps of a store that are not missing dates.
+
+    Parameters
+    ----------
+    store : zarr.Group | AnemoiZarrStore
+        Store opened with :func:`open_zarr_store`, with a ``dates`` array.
+
+    Returns
+    -------
+    np.ndarray
+        Boolean array of shape (T,), False for the time steps whose day is
+        listed in the ``missing_dates`` attribute.
+
+    Notes
+    -----
+    anemoi stores list the dates they could not fill in ``missing_dates``, and
+    training and inference skip them. d4d stores have no missing dates, so
+    every step is valid.
+    """
+    missing = list(store.attrs.get("missing_dates", ()))
+    days = store["dates"][:].astype("datetime64[D]").astype(str)
+    return ~np.isin(days, missing)
+
+
+def _statistics_from_sums(
+    count: np.ndarray | int,
+    sum_values: np.ndarray | float,
+    sum_squares: np.ndarray | float,
+) -> tuple[np.ndarray | float, np.ndarray | float]:
+    """
+    Compute the mean and the Bessel-corrected standard deviation from running
+    sums.
+
+    Parameters
+    ----------
+    count : np.ndarray or int
+        Number of values, per channel or for one variable.
+
+    sum_values : np.ndarray or float
+        Sum of the values, accumulated in float64.
+
+    sum_squares : np.ndarray or float
+        Sum of the squared values, accumulated in float64.
+
+    Returns
+    -------
+    np.ndarray or float
+        Mean, ``sum_values / count`` (0 when ``count`` is 0).
+
+    np.ndarray or float
+        Standard deviation,
+        ``sqrt((sum_squares - count * mean**2) / (count - 1))``, clamped at 0.
+
+    Notes
+    -----
+    Shared by ``DatasetWriter.compute_stats_per_channel`` (the statistics
+    written by ``d4d-create``) and :func:`compute_statistics`, so both follow
+    one definition. The one-pass variance is stable for climate magnitudes in
+    float64.
+    """
+    mean = sum_values / np.maximum(count, 1)
+    variance = (sum_squares - count * mean**2) / np.maximum(count - 1, 1)
+    std = np.sqrt(np.maximum(variance, 0.0))
+    return mean, std
 
 
 def _normalize_frequency(freq: Any) -> Any:

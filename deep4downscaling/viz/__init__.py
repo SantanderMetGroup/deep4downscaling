@@ -8,7 +8,7 @@ training tracker and the tutorials.
 The functions are imported from their submodules on first access (PEP 562),
 so that ``import deep4downscaling`` does not load matplotlib or cartopy.
 
-Author: Jorge Baño-Medina
+Authors: Jorge Baño-Medina, Jesús Casado
 """
 
 import importlib

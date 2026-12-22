@@ -4,7 +4,7 @@
 deep4downscaling: dataset creation, training and inference of deep learning models
 for statistical downscaling, driven by YAML recipes.
 
-Author: Jorge Baño-Medina
+Authors: Jorge Baño-Medina, Jesús Casado
 """
 
 import logging
