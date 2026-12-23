@@ -13,7 +13,11 @@ Author: Jorge Baño-Medina
 
 import logging
 import os
+import socket
 import sys
+from datetime import datetime
+
+from deep4downscaling.utils.paths import logs_dir
 
 PACKAGE_LOGGER = "deep4downscaling"
 LOG_FORMAT = "%(asctime)s | %(levelname)-8s | %(name)s | %(message)s"
@@ -80,3 +84,56 @@ def add_log_file(log_file: str) -> None:
     file_handler = logging.FileHandler(log_file)
     file_handler.setFormatter(logging.Formatter(fmt=LOG_FORMAT, datefmt=DATE_FORMAT))
     logging.getLogger(PACKAGE_LOGGER).addHandler(file_handler)
+
+
+def start_run_log(id_dir: str, command: str, recipe_file: str) -> str:
+    """
+    Write the records of one command run to a new file of the run directory.
+
+    The file is ``id_dir/outputs/logs/<command>_<YYYYmmdd-HHMMSS>.log``, named
+    after the local time at which the run starts. If a file with that name
+    already exists (two runs started in the same second), ``_2``, ``_3``, ...
+    is added, so an earlier log is never added to or overwritten. The first
+    records of the file say what produced it.
+
+    Parameters
+    ----------
+    id_dir : str
+        Run directory.
+
+    command : str
+        Name of the command, used as prefix of the file name: ``"train"``,
+        ``"downscale"`` or ``"explain"``.
+
+    recipe_file : str
+        Path of the YAML recipe of the run, written to the header.
+
+    Returns
+    -------
+    str
+        Path of the new log file.
+    """
+    # Imported here: the package __init__ imports the utils subpackage.
+    from deep4downscaling import __version__
+
+    folder = logs_dir(id_dir)
+    os.makedirs(folder, exist_ok=True)
+
+    stem = f"{command}_{datetime.now().strftime('%Y%m%d-%H%M%S')}"
+    log_file = os.path.join(folder, f"{stem}.log")
+    suffix = 2
+    while os.path.exists(log_file):
+        log_file = os.path.join(folder, f"{stem}_{suffix}.log")
+        suffix += 1
+
+    add_log_file(log_file)
+
+    logger = logging.getLogger(PACKAGE_LOGGER)
+    logger.info("d4d %s: deep4downscaling %s", command, __version__)
+    logger.info("Recipe: %s", os.path.abspath(recipe_file))
+    logger.info("Host: %s", socket.gethostname())
+    slurm_job_id = os.environ.get("SLURM_JOB_ID")
+    if slurm_job_id:
+        logger.info("SLURM job: %s", slurm_job_id)
+    logger.info("Log file: %s", log_file)
+    return log_file

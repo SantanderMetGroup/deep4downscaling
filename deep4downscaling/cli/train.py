@@ -15,11 +15,10 @@ from typing import Any
 import yaml
 
 from deep4downscaling.utils.general import check_removed_keys, get_func_from_string
-from deep4downscaling.utils.log import add_log_file, setup_logging
+from deep4downscaling.utils.log import setup_logging, start_run_log
 from deep4downscaling.utils.paths import (
     aux_dir,
     models_dir,
-    outputs_dir,
     predictions_dir,
     resolve_id_dir,
 )
@@ -55,10 +54,10 @@ def main() -> None:
     check_removed_keys(config)
 
     _check_single_process()
-    logger.info("d4d train: starting")
 
     id_dir = _resolve_run_dir(config)
-    _create_run_dirs(id_dir)
+    _create_run_dirs(id_dir, sys.argv[1])
+    logger.info("d4d train: starting")
     _train(config, id_dir)
 
 
@@ -147,14 +146,18 @@ def _resolve_run_dir(config: dict) -> str:
     return resolve_id_dir(output_dir, run_ID)
 
 
-def _create_run_dirs(id_dir: str) -> None:
+def _create_run_dirs(id_dir: str, recipe_file: str) -> None:
     """
-    Create the output folders of the run and start the log file.
+    Create the output folders of the run and start its log file
+    ``outputs/logs/train_<YYYYmmdd-HHMMSS>.log``.
 
     Parameters
     ----------
     id_dir : str
         Run directory.
+
+    recipe_file : str
+        Path of the YAML recipe, written to the header of the log file.
 
     Returns
     -------
@@ -163,7 +166,7 @@ def _create_run_dirs(id_dir: str) -> None:
     os.makedirs(models_dir(id_dir), exist_ok=True)
     os.makedirs(aux_dir(id_dir), exist_ok=True)
     os.makedirs(predictions_dir(id_dir), exist_ok=True)
-    add_log_file(os.path.join(outputs_dir(id_dir), "logs", "train.log"))
+    start_run_log(id_dir, "train", recipe_file)
 
 
 def _build_trainer_kwargs(config: dict, id_dir: str) -> dict[str, Any]:

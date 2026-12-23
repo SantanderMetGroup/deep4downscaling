@@ -453,7 +453,7 @@ See [Models](models.md) for which classes each model needs, and
 | `outputs/models/modelPlaceholder_monitor.pt` | First tracker diagnostic epoch (used to build the downscaler of the tracker) |
 | `outputs/aux_files/` | Asym Gamma parameters, residual caches |
 | `outputs/tracker/` | Tracker CSV files and figures, see [Training tracker](tracker.md) |
-| `outputs/logs/train.log` | Log of the run, see [Logging](logging.md) |
+| `outputs/logs/train_<YYYYmmdd-HHMMSS>.log` | Log of the run (one file per run), see [Logging](logging.md) |
 
 A checkpoint is a dictionary saved with `torch.save`:
 

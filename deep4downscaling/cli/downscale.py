@@ -16,7 +16,7 @@ import sys
 import yaml
 
 from deep4downscaling.utils.general import check_removed_keys, get_func_from_string
-from deep4downscaling.utils.log import setup_logging
+from deep4downscaling.utils.log import setup_logging, start_run_log
 from deep4downscaling.utils.paths import resolve_id_dir
 
 logger = logging.getLogger(__name__)
@@ -64,8 +64,9 @@ def main() -> None:
     config = _read_config(sys.argv[1])
     check_removed_keys(config)
 
-    logger.info("d4d downscale: starting")
     id_dir = _resolve_run_dir(config)
+    start_run_log(id_dir, "downscale", sys.argv[1])
+    logger.info("d4d downscale: starting")
     downscaler_kwargs = _read_downscaler_kwargs(config, id_dir)
     downscaler_cls, extra_kwargs = _load_downscaler_class(config)
     # Defaults keep the eager-mode, batch-size-1 behaviour when the recipe has

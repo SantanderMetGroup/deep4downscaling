@@ -106,7 +106,7 @@ lowest stored one.
 - With `ema_decay`, the top-level weights of a checkpoint are the EMA weights and training
   resumes from the raw training weights stored in `resume_state`. Each checkpoint is larger
   by one copy of the model weights.
-- The tracker rewrites `losses.csv` from the restored history; `train.log` is appended to.
+- The tracker rewrites `losses.csv` from the restored history; the resumed run writes a new log file `outputs/logs/train_<YYYYmmdd-HHMMSS>.log`.
 - At the start of training the tracker removes, for the epochs greater than or equal to the
   first epoch to train, the rows of its metric files (`metric_<name>_<var>.csv`) and the
   `epoch_XXXX/` folders. A resumed run keeps the records up to the checkpoint epoch, so no

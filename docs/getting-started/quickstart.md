@@ -145,7 +145,7 @@ Without a `d4d_trainer` block the base trainer `deep4downscaling.core.trainers.t
 | --- | --- |
 | `models/DEEPESD_MSE_best.pt` | Checkpoint of the epoch with the lowest validation loss, with its metadata |
 | `tracker/` | Loss history (`losses.csv`), metric CSVs and per-epoch figures |
-| `logs/train.log` | Training log |
+| `logs/train_<YYYYmmdd-HHMMSS>.log` | Training log, one file per run |
 
 !!! note
     The best checkpoint is written whenever the validation loss improves, so it needs a `validation_period`; `patience_early_stopping` only decides when training stops. Without validation data, set `save_every_n_epochs` or `save_every_n_steps` in `saving_params`.

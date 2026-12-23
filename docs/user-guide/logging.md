@@ -56,6 +56,10 @@ It sets the level of the `deep4downscaling` logger, removes the handlers of a pr
 `deep4downscaling.utils.log.add_log_file(path)` adds a file handler to an already
 configured logger.
 
+`deep4downscaling.utils.log.start_run_log(id_dir, command, recipe_file)` starts the log
+file of one run in `id_dir/outputs/logs/` (see [Command line](#command-line)) and returns its
+path.
+
 ## Command line
 
 All commands except `d4d-inspect` call `setup_logging` with the level of the environment
@@ -66,9 +70,34 @@ D4D_LOG_LEVEL=DEBUG d4d-train train.yaml
 D4D_LOG_LEVEL=WARNING d4d-downscale inference.yaml
 ```
 
-`d4d-train` also writes the log to `id_dir/outputs/logs/train.log`. The file is appended to,
-so a resumed or repeated run continues the same file. `d4d-inspect` prints its report with
-`print`, since the report is the result of the command.
+`d4d-train`, `d4d-downscale` and `d4d-explain` also write the log of each run to a new file
+in `id_dir/outputs/logs/`, named after the command and the local time at which the run
+starts:
+
+```
+outputs/logs/
+  train_20261222-143005.log
+  train_20261223-090112.log      # a resumed or repeated training: a new file
+  downscale_20261223-181540.log
+  explain_20261224-102233.log
+```
+
+An existing file is never added to: if two runs start in the same second, the second one
+gets `_2` at the end of its name. The first records of a file say what produced it:
+
+```
+2026-12-22 14:30:05 | INFO     | deep4downscaling | d4d train: deep4downscaling 2.0.0
+2026-12-22 14:30:05 | INFO     | deep4downscaling | Recipe: /path/to/RUN/train.yaml
+2026-12-22 14:30:05 | INFO     | deep4downscaling | Host: gpu-node-01
+2026-12-22 14:30:05 | INFO     | deep4downscaling | SLURM job: 123456
+2026-12-22 14:30:05 | INFO     | deep4downscaling | Log file: /path/to/RUN/outputs/logs/train_20261222-143005.log
+```
+
+The `SLURM job` line is written only when `SLURM_JOB_ID` is set. Records logged before the
+run directory is known (a wrong command line or recipe) go to the terminal only. Runs of
+earlier versions wrote all trainings to one `train.log`; that file is kept as it is.
+
+`d4d-inspect` prints its report with `print`, since the report is the result of the command.
 
 ## Scripts and notebooks
 
@@ -78,7 +107,7 @@ When the classes are used from Python, nothing is shown until logging is configu
 from deep4downscaling.utils.log import setup_logging
 from deep4downscaling.core.trainers.trainer import Trainer
 
-setup_logging("INFO", log_file="path/to/your/project/RUN/outputs/logs/train.log")
+setup_logging("INFO", log_file="path/to/your/project/RUN/outputs/logs/my_script.log")
 ```
 
 `D4D_LOG_LEVEL` is only read by the console commands; in a script, pass the level to

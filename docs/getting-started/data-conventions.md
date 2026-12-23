@@ -128,7 +128,7 @@ Training, inference and explanation share one run directory, `id_dir = <output_d
       predictions/   # NetCDF written by d4d-downscale
       tracker/       # CSV files and figures of the training tracker
       xai/           # attribution maps written by d4d-explain
-      logs/          # train.log
+      logs/          # train_*.log, downscale_*.log, explain_*.log (one per run)
 ```
 
 | Recipe key | Resolved under |

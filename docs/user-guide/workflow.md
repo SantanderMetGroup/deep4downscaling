@@ -82,8 +82,10 @@ required and there is no other way to set it. Everything a run generates goes un
       predictions/           # d4d-downscale output
       tracker/               # training tracker CSV files and figures
       xai/                   # d4d-explain output
-      logs/
-        train.log            # log of d4d-train
+      logs/                  # one file per run, named after its start time
+        train_<YYYYmmdd-HHMMSS>.log      # log of d4d-train
+        downscale_<YYYYmmdd-HHMMSS>.log  # log of d4d-downscale
+        explain_<YYYYmmdd-HHMMSS>.log    # log of d4d-explain
 ```
 
 `model_file` (inference, explanation) is a file name inside `outputs/models/`, and

@@ -16,6 +16,7 @@ that holds the run's recipes and launch scripts (``train.yaml``, ``inference.yam
         predictions/   # downscaled NetCDF output
         tracker/       # d4d-tracker figures + CSV
         xai/           # d4d-explain input-attribution maps
+        logs/          # one log file per run of d4d-train/downscale/explain
 
 Keeping the convention in one module means a future change to the layout is a
 single edit here rather than a scattered set of string literals.
@@ -126,6 +127,23 @@ def xai_dir(id_dir: str) -> str:
         ``id_dir/outputs/xai``.
     """
     return os.path.join(outputs_dir(id_dir), "xai")
+
+
+def logs_dir(id_dir: str) -> str:
+    """
+    Log directory of a run.
+
+    Parameters
+    ----------
+    id_dir : str
+        Run directory.
+
+    Returns
+    -------
+    str
+        ``id_dir/outputs/logs``.
+    """
+    return os.path.join(outputs_dir(id_dir), "logs")
 
 
 def resolve_id_dir(output_dir: str, run_ID: str) -> str:
