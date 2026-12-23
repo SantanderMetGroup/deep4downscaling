@@ -35,7 +35,7 @@ flowchart LR
 | `d4d-downscale inference.yaml` | Checkpoint and Zarr stores | NetCDF in `<output_dir>/<run_ID>/outputs/predictions/` |
 | `d4d-explain explain.yaml` | Checkpoint and Zarr stores | NetCDF in `<output_dir>/<run_ID>/outputs/xai/` |
 
-Ready-to-copy recipes for every model are in the [`recipes/`](https://github.com/SantanderMetGroup/deep4downscaling/tree/devel/recipes) folder of the repository.
+Ready-to-copy recipes for every model are in the [`recipes/`](https://github.com/SantanderMetGroup/deep4downscaling/tree/main/recipes) folder of the repository.
 
 ## Documentation map
 
@@ -69,4 +69,4 @@ See [Installation](getting-started/installation.md) for conda, the tested versio
 
 ## License
 
-MIT, see the [LICENSE](https://github.com/SantanderMetGroup/deep4downscaling/blob/devel/LICENSE) file in the repository.
+MIT, see the [LICENSE](https://github.com/SantanderMetGroup/deep4downscaling/blob/main/LICENSE) file in the repository.
